@@ -963,6 +963,12 @@ describe("DriveLinkIntakeService", () => {
       truncated: false,
       changesUrl: "/share/shr_123/changes",
     }))
+    const openShareFileVersionDownload = vi.fn(async () => ({
+      stream: Readable.from("# 历史版本内容"),
+      fileName: "需求说明-v1.md",
+      size: 19n,
+      contentType: "text/markdown",
+    }))
     const { service } = createService()
     const enriched = new DriveLinkIntakeService({
       ...(service as unknown as { deps: ConstructorParameters<typeof DriveLinkIntakeService>[0] }).deps,
@@ -972,6 +978,7 @@ describe("DriveLinkIntakeService", () => {
         listShareFileVersions,
         getShareFileVersionContent,
         getShareFileChangeDiff,
+        openShareFileVersionDownload,
       },
     })
 
@@ -1006,5 +1013,19 @@ describe("DriveLinkIntakeService", () => {
     await expect(
       enriched.readText({ url: `${publicAppUrl}/files/asset_123`, versionId: "v1" }),
     ).rejects.toThrow("仅分享文档链接支持按历史版本读取")
+
+    const historicalDownload = await enriched.openDownload({
+      url: `${publicAppUrl}/share/shr_123`,
+      versionId: "v1",
+    })
+    expect(historicalDownload.fileName).toBe("需求说明-v1.md")
+    expect(openShareFileVersionDownload).toHaveBeenCalledWith(expect.objectContaining({
+      shareId: "shr_123",
+      versionId: "v1",
+    }))
+
+    await expect(
+      enriched.openDownload({ url: `${publicAppUrl}/files/asset_123`, versionId: "v1" }),
+    ).rejects.toThrow("仅分享文档链接支持下载指定历史版本")
   })
 })

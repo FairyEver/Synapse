@@ -1,10 +1,11 @@
 import { Button } from '@heroui/react'
-import { ChevronsUpDown } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronsUpDown } from 'lucide-react'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   buildCollapsedDiffBlocks,
   buildSplitDiffRows,
   type DiffLineOp,
+  type GapExpansionRange,
   type InlineDiffSegment,
   type SplitDiffRow,
 } from './change-history-diff'
@@ -14,13 +15,29 @@ import { cn } from '@/lib/utils'
 const INITIAL_VISIBLE_ROWS = 250
 const ROW_BATCH_SIZE = 200
 const TBODY_CHUNK_SIZE = 50
+export const GAP_INCREMENTAL_STEP = 20
+const LARGE_GAP_THRESHOLD = 40
+
+export type GapExpandAction = 'top' | 'bottom' | 'all'
 
 type UnifiedEntry =
-  | { readonly kind: 'gap'; readonly key: string; readonly count: number }
+  | {
+      readonly kind: 'gap'
+      readonly key: string
+      readonly count: number
+      readonly canExpandTop: boolean
+      readonly canExpandBottom: boolean
+    }
   | { readonly kind: 'row'; readonly key: string; readonly op: DiffLineOp }
 
 type SplitEntry =
-  | { readonly kind: 'gap'; readonly key: string; readonly count: number }
+  | {
+      readonly kind: 'gap'
+      readonly key: string
+      readonly count: number
+      readonly canExpandTop: boolean
+      readonly canExpandBottom: boolean
+    }
   | { readonly kind: 'row'; readonly key: string; readonly row: SplitDiffRow }
 
 function chunkItems<T>(items: readonly T[], size: number): T[][] {
@@ -68,23 +85,66 @@ function InlineLineText({
 function GapExpandRow({
   colSpan,
   count,
+  canExpandTop,
+  canExpandBottom,
   onExpand,
 }: {
   readonly colSpan: number
   readonly count: number
-  readonly onExpand: () => void
+  readonly canExpandTop: boolean
+  readonly canExpandBottom: boolean
+  readonly onExpand: (action: GapExpandAction) => void
 }) {
+  const isLargeGap = count > LARGE_GAP_THRESHOLD
+  const actionClass =
+    'inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium text-accent transition-colors hover:bg-accent-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
+
   return (
     <tr className='border-y border-separator bg-surface-secondary'>
       <td colSpan={colSpan} className='px-3 py-1.5 font-sans text-xs text-muted'>
-        <button
-          type='button'
-          onClick={onExpand}
-          className='inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 font-medium text-accent transition-colors hover:bg-accent-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
-        >
-          <ChevronsUpDown className='size-3.5 shrink-0' aria-hidden />
-          展开 {count} 行未改动内容
-        </button>
+        <div className='flex flex-wrap items-center gap-1.5'>
+          {isLargeGap ? (
+            <>
+              {canExpandTop ? (
+                <button
+                  type='button'
+                  onClick={() => onExpand('top')}
+                  className={actionClass}
+                >
+                  <ArrowDown className='size-3.5 shrink-0' aria-hidden />
+                  向下展开 {GAP_INCREMENTAL_STEP} 行
+                </button>
+              ) : null}
+              {canExpandBottom ? (
+                <button
+                  type='button'
+                  onClick={() => onExpand('bottom')}
+                  className={actionClass}
+                >
+                  <ArrowUp className='size-3.5 shrink-0' aria-hidden />
+                  向上展开 {GAP_INCREMENTAL_STEP} 行
+                </button>
+              ) : null}
+              <button
+                type='button'
+                onClick={() => onExpand('all')}
+                className={actionClass}
+              >
+                <ChevronsUpDown className='size-3.5 shrink-0' aria-hidden />
+                展开全部 {count} 行未改动内容
+              </button>
+            </>
+          ) : (
+            <button
+              type='button'
+              onClick={() => onExpand('all')}
+              className={actionClass}
+            >
+              <ChevronsUpDown className='size-3.5 shrink-0' aria-hidden />
+              展开 {count} 行未改动内容
+            </button>
+          )}
+        </div>
       </td>
     </tr>
   )
@@ -130,15 +190,15 @@ function ProgressiveLoadFooter({
 export const DriveChangeHistoryDiffView = memo(function DriveChangeHistoryDiffView({
   ops,
   style,
-  expandedGapKeys,
+  gapExpansions,
   keyPrefix,
   onExpandGap,
 }: {
   readonly ops: readonly DiffLineOp[]
   readonly style: ChangeHistoryDiffStyle
-  readonly expandedGapKeys: ReadonlySet<string>
+  readonly gapExpansions: ReadonlyMap<string, GapExpansionRange>
   readonly keyPrefix: string
-  readonly onExpandGap: (gapKey: string) => void
+  readonly onExpandGap: (gapKey: string, action: GapExpandAction) => void
 }) {
   const [visibleRowLimit, setVisibleRowLimit] = useState(INITIAL_VISIBLE_ROWS)
 
@@ -150,10 +210,10 @@ export const DriveChangeHistoryDiffView = memo(function DriveChangeHistoryDiffVi
     () =>
       buildCollapsedDiffBlocks(ops, {
         contextLines: 3,
-        expandedGapKeys,
+        gapExpansions,
         keyPrefix,
       }),
-    [expandedGapKeys, keyPrefix, ops]
+    [gapExpansions, keyPrefix, ops]
   )
 
   const splitEntries = useMemo<readonly SplitEntry[]>(() => {
@@ -161,7 +221,13 @@ export const DriveChangeHistoryDiffView = memo(function DriveChangeHistoryDiffVi
     const entries: SplitEntry[] = []
     blocks.forEach((block, blockIndex) => {
       if (block.kind === 'gap') {
-        entries.push({ kind: 'gap', key: block.key, count: block.count })
+        entries.push({
+          kind: 'gap',
+          key: block.key,
+          count: block.count,
+          canExpandTop: block.canExpandTop,
+          canExpandBottom: block.canExpandBottom,
+        })
         return
       }
       const splitRows = buildSplitDiffRows(block.ops)
@@ -181,7 +247,13 @@ export const DriveChangeHistoryDiffView = memo(function DriveChangeHistoryDiffVi
     const entries: UnifiedEntry[] = []
     blocks.forEach((block, blockIndex) => {
       if (block.kind === 'gap') {
-        entries.push({ kind: 'gap', key: block.key, count: block.count })
+        entries.push({
+          kind: 'gap',
+          key: block.key,
+          count: block.count,
+          canExpandTop: block.canExpandTop,
+          canExpandBottom: block.canExpandBottom,
+        })
         return
       }
       block.ops.forEach((op, rowIndex) => {
@@ -241,7 +313,9 @@ export const DriveChangeHistoryDiffView = memo(function DriveChangeHistoryDiffVi
                       key={entry.key}
                       colSpan={6}
                       count={entry.count}
-                      onExpand={() => onExpandGap(entry.key)}
+                      canExpandTop={entry.canExpandTop}
+                      canExpandBottom={entry.canExpandBottom}
+                      onExpand={(action) => onExpandGap(entry.key, action)}
                     />
                   )
                 }
@@ -388,7 +462,9 @@ export const DriveChangeHistoryDiffView = memo(function DriveChangeHistoryDiffVi
                     key={entry.key}
                     colSpan={4}
                     count={entry.count}
-                    onExpand={() => onExpandGap(entry.key)}
+                    canExpandTop={entry.canExpandTop}
+                    canExpandBottom={entry.canExpandBottom}
+                    onExpand={(action) => onExpandGap(entry.key, action)}
                   />
                 )
               }

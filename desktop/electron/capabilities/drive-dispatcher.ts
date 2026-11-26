@@ -1869,6 +1869,7 @@ function parseDriveFileChangeDiffInput(params: Record<string, unknown>): DriveFi
   const versionId = optionalString(params.versionId)
   const baseVersionId = optionalString(params.baseVersionId)
   const targetVersionId = optionalString(params.targetVersionId)
+  const recentCount = optionalNumber(params.recentCount)
   const source = optionalDriveVersionSource(params.source)
   const createdAfter = optionalString(params.createdAfter)
   const createdBefore = optionalString(params.createdBefore)
@@ -1883,6 +1884,7 @@ function parseDriveFileChangeDiffInput(params: Record<string, unknown>): DriveFi
     ...(versionId ? { versionId } : {}),
     ...(baseVersionId ? { baseVersionId } : {}),
     ...(targetVersionId ? { targetVersionId } : {}),
+    ...(recentCount !== undefined ? { recentCount } : {}),
     ...(source ? { source } : {}),
     ...(createdAfter ? { createdAfter } : {}),
     ...(createdBefore ? { createdBefore } : {}),
@@ -2027,10 +2029,12 @@ function parseDriveLinkMaterializeInput(params: Record<string, unknown>): DriveL
 }
 
 function parseDriveLinkDownloadFileInput(params: Record<string, unknown>): DriveLinkDownloadFileInput {
+  const versionId = optionalString(params.versionId)
   return {
     ...parseDriveLinkResolveInput(params),
     path: optionalString(params.path),
     itemId: optionalString(params.itemId),
+    ...(versionId ? { versionId } : {}),
     outputPath: optionalAbsoluteOutputPath(params),
   }
 }

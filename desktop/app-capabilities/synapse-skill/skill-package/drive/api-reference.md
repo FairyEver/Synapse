@@ -372,6 +372,7 @@ Input:
 - `password` optional.
 - `path` optional.
 - `itemId` optional.
+- `versionId` optional: historical version id (from `app_drive_file_version_list`) to download a specific version of a `/share/...` file. Rejected for `/sites` and `/files`.
 - `outputPath` optional: absolute local output path.
 
 Downloads one linked file or public asset. When `outputPath` is omitted, Synapse writes to the Drive link intake cache; that cache write requires local write permission and is audited with the final local path.
@@ -531,14 +532,15 @@ Input (supply either `target` or `itemId`, not both):
 - `versionId` optional (single-change mode): diff this version against its immediately preceding comparable version. Omit all version/filter parameters to inspect the latest version's change.
 - `baseVersionId` optional (range mode): baseline version id, or `"__empty__"` for before creation.
 - `targetVersionId` optional (range mode): target version id to compare against `baseVersionId`.
-- `source` / `createdAfter` / `createdBefore` optional (period mode): cumulative diff across all matching versions in the window (mutually exclusive with `versionId` / `baseVersionId` / `targetVersionId`).
+- `recentCount` optional (overview mode, `1`–`10`): return `revisions[]` with per-revision `+/-` stats and edited Markdown `sectionHeadings` across the latest N matching revisions in one call (mutually exclusive with `versionId` / `baseVersionId` / `targetVersionId`).
+- `source` / `createdAfter` / `createdBefore` optional (period/overview mode): filter matching versions in the window (mutually exclusive with `versionId` / `baseVersionId` / `targetVersionId`).
 - `contextLines` optional: unchanged context lines per hunk (`0`–`10`, default `3`).
-- `summaryOnly` optional: when `true`, returns stats and hunk headers without unified diff body lines.
+- `summaryOnly` optional: when `true`, returns stats and hunk headers (including Markdown `sectionHeading`) without unified diff body lines.
 - `hunkOffset` optional: zero-based hunk offset (default `0`).
 - `hunkLimit` optional: hunks per page (`1`–`50`, default `20`).
 - `maxBytes` optional: UTF-8 byte cap on returned hunk patches (`512`–`131072`, default `65536`).
 
-Output includes `itemId`, `name`, `previewKind`, `mode` (`single` | `range` | `period`), `baseVersion`, `targetVersion`, `coveredVersionCount`, `isReversed`, `identical`, `stats` (`additions`, `deletions`, `totalHunks`), `hunks`, `page` (`hunkOffset`, `hunkLimit`, `hasMoreHunks`, `nextHunkOffset`), `truncated`, and `changesUrl`. Pagination: offset-based; continue with `page.nextHunkOffset` while `page.hasMoreHunks`.
+Output includes `itemId`, `name`, `previewKind`, `mode` (`single` | `range` | `period` | `overview`), `baseVersion`, `targetVersion`, `coveredVersionCount`, `isReversed`, `identical`, `stats` (`additions`, `deletions`, `totalHunks`), `hunks` (each with optional Markdown `sectionHeading`), optional `revisions` (in `overview` mode), `page` (`hunkOffset`, `hunkLimit`, `hasMoreHunks`, `nextHunkOffset`), `truncated`, and `changesUrl`. Pagination: offset-based; continue with `page.nextHunkOffset` while `page.hasMoreHunks`.
 
 ### `app_drive_file_version_download_create`
 

@@ -7,6 +7,7 @@ export {
   type DiffLineKind,
   type DiffLineOp,
   type DiffStats,
+  type GapExpansionRange,
   type InlineDiffSegment,
   type SplitDiffRow,
 } from '@synapse/shared'

@@ -1597,6 +1597,7 @@ describe("createDriveCapabilityDispatcher", () => {
 
     await expect(dispatcher.dispatch("app.drive.file_change_diff.get", {
       target: { kind: "share", url: "https://synapse.test/share/shr_1" },
+      recentCount: 5,
       createdAfter: "2026-11-20T00:00:00.000Z",
       summaryOnly: false,
       hunkLimit: 10,
@@ -1604,6 +1605,7 @@ describe("createDriveCapabilityDispatcher", () => {
 
     expect(getDriveFileChangeDiff).toHaveBeenCalledWith({
       target: { kind: "share", url: "https://synapse.test/share/shr_1", password: undefined, itemId: undefined, path: undefined },
+      recentCount: 5,
       createdAfter: "2026-11-20T00:00:00.000Z",
       summaryOnly: false,
       hunkLimit: 10,

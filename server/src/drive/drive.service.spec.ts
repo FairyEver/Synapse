@@ -5413,6 +5413,21 @@ describe("DriveService", () => {
     expect(shareDiff.targetVersion.createdBy).toBeNull()
     expect(shareDiff.changesUrl).toBe(`/share/${share.shareId}/changes`)
     expect(shareDiff.stats).toEqual({ additions: 1, deletions: 0, totalHunks: 1 })
+    expect(shareDiff.hunks[0]?.sectionHeading).toBe("# Doc")
+
+    // Overview mode returns recent multi-revision summaries in one call and reuses LRU cache
+    const getStreamSpy = vi.spyOn(storage, "getObjectStream")
+    getStreamSpy.mockClear()
+    const overview = await service.getFileChangeDiff("user-1", file.id, { recentCount: 3 })
+    expect(overview.mode).toBe("overview")
+    expect(overview.coveredVersionCount).toBe(3)
+    expect(overview.revisions).toHaveLength(3)
+    expect(overview.revisions?.map((entry) => entry.version.versionNumber)).toEqual([3, 2, 1])
+    expect(overview.revisions?.[0]?.stats).toEqual({ additions: 1, deletions: 0, totalHunks: 1 })
+    expect(overview.revisions?.[0]?.sectionHeadings).toEqual(["# Doc"])
+    expect(overview.revisions?.[2]?.previousVersion).toBeNull()
+    // All 3 versions were already read into the immutable LRU cache above -> 0 storage hits!
+    expect(getStreamSpy).toHaveBeenCalledTimes(0)
   })
 })
 

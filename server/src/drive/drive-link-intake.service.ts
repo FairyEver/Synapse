@@ -136,6 +136,18 @@ export type DriveLinkIntakeDeps = {
       readonly cookie?: string
       readonly diff?: Omit<DriveFileChangeDiffInput, "target" | "itemId">
     }) => Promise<DriveFileChangeDiffDto>
+    readonly openShareFileVersionDownload?: (input: {
+      readonly shareId: string
+      readonly itemId?: string | null
+      readonly versionId: string
+      readonly password?: string
+      readonly cookie?: string
+    }) => Promise<{
+      readonly stream: NodeJS.ReadableStream
+      readonly fileName: string
+      readonly size?: bigint
+      readonly contentType?: string | null
+    }>
   }
   readonly sites: {
     readonly resolvePublicSite: (siteId: string, input: {
@@ -471,6 +483,9 @@ export class DriveLinkIntakeService {
     readonly contentType?: string | null
   }> {
     const parsed = parseDriveLinkUrl(input.url, this.deps.publicAppUrl)
+    if (input.versionId && parsed.linkType !== "share") {
+      throw new BadRequestException("仅分享文档链接支持下载指定历史版本。")
+    }
     if (parsed.linkType === "public_asset") {
       const access = await this.deps.publicAssets.resolvePublicAsset(parsed.assetId, {})
       if (access.status !== "ok") throw new NotFoundException("公开素材不存在。")
@@ -501,10 +516,23 @@ export class DriveLinkIntakeService {
 
     await this.assertShareLinkAccessible(parsed, input.password)
     const itemId = await this.resolveShareItemIdByPath(parsed, input)
+    const password = driveLinkPassword(input.password, parsed.password)
+    if (input.versionId) {
+      if (!this.deps.drive.openShareFileVersionDownload) {
+        throw new Error("Drive share version download service is unavailable.")
+      }
+      return this.deps.drive.openShareFileVersionDownload({
+        shareId: parsed.shareId,
+        itemId,
+        versionId: input.versionId,
+        password,
+        cookie: undefined,
+      })
+    }
     const transfer = await this.deps.drive.openShareBrowserItemDownload({
       shareId: parsed.shareId,
       itemId,
-      password: driveLinkPassword(input.password, parsed.password),
+      password,
       cookie: undefined,
     })
     if (transfer.kind === "zip") throw new BadRequestException("请选择具体文件下载。")

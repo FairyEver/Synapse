@@ -547,7 +547,7 @@ export interface DriveFileVersionAgentListInput extends DriveFileVersionListInpu
   readonly itemId?: string
 }
 
-export type DriveFileChangeDiffMode = "single" | "range" | "period"
+export type DriveFileChangeDiffMode = "single" | "range" | "period" | "overview"
 
 export interface DriveFileChangeDiffInput {
   readonly target?: DriveDocumentTarget
@@ -555,6 +555,7 @@ export interface DriveFileChangeDiffInput {
   readonly versionId?: string
   readonly baseVersionId?: string
   readonly targetVersionId?: string
+  readonly recentCount?: number
   readonly source?: DriveFileVersionSource
   readonly createdAfter?: string
   readonly createdBefore?: string
@@ -573,8 +574,21 @@ export interface DriveFileChangeDiffHunkDto {
   readonly newLines: number
   readonly additions: number
   readonly deletions: number
+  readonly sectionHeading?: string | null
   readonly header: string
   readonly patch?: string
+}
+
+export interface DriveFileChangeRevisionSummaryDto {
+  readonly version: DriveFileVersionDto
+  readonly previousVersion: DriveFileVersionDto | null
+  readonly identical: boolean
+  readonly stats: {
+    readonly additions: number
+    readonly deletions: number
+    readonly totalHunks: number
+  }
+  readonly sectionHeadings: readonly string[]
 }
 
 export interface DriveFileChangeDiffDto {
@@ -593,6 +607,7 @@ export interface DriveFileChangeDiffDto {
     readonly totalHunks: number
   }
   readonly hunks: readonly DriveFileChangeDiffHunkDto[]
+  readonly revisions?: readonly DriveFileChangeRevisionSummaryDto[]
   readonly page: {
     readonly hunkOffset: number
     readonly hunkLimit: number
@@ -1198,6 +1213,7 @@ export interface DriveLinkMaterializeDto {
 export interface DriveLinkDownloadFileInput extends DriveLinkResolveInput {
   readonly itemId?: string
   readonly path?: string
+  readonly versionId?: string
   readonly outputPath?: string
 }
 

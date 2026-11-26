@@ -402,7 +402,7 @@ export function buildDriveTools(): McpToolDefinition[] {
     },
     {
       name: "drive_file_change_diff_get",
-      description: "Read structured line-level text change history and unified diff hunks for an owned or shared Synapse Drive Markdown, plain-text, or HTML source document (equivalent to the web Change History page). Supply either target ({ kind: 'owned', itemId } or { kind: 'share', url, password?, itemId?, path? }) or itemId. Supports three mutually exclusive modes: single change (versionId, or omit all version/filter params for the latest change), explicit range comparison (targetVersionId with optional baseVersionId or '__empty__' for before creation), or time-period/source cumulative diff (createdAfter, createdBefore, source). Set summaryOnly=true to inspect stats and hunk headers before loading patches. Chinese intent: 查看文档变更历史, 这篇文档最近改了什么, 对比两个版本差异, 最近7天累计改了什么, 查分享文档改动记录. Pagination: offset-based. Continue with page.nextHunkOffset while page.hasMoreHunks.",
+      description: "Read structured line-level text change history and unified diff hunks (with Markdown sectionHeading context) for an owned or shared Synapse Drive Markdown, plain-text, or HTML source document (equivalent to the web Change History page). Supply either target ({ kind: 'owned', itemId } or { kind: 'share', url, password?, itemId?, path? }) or itemId. Supports four modes: single change (versionId, or omit version/filter params for latest change), explicit range comparison (targetVersionId with optional baseVersionId or '__empty__'), time-period/source cumulative diff (createdAfter, createdBefore, source), or multi-revision overview (recentCount=1..10, returning per-revision stats and edited sectionHeadings in one call). Set summaryOnly=true to inspect stats and hunk headers before loading patches. Chinese intent: 查看文档变更历史, 这篇文档最近改了什么, 对比两个版本差异, 最近7天累计改了什么, 查分享文档改动记录. Pagination: offset-based. Continue with page.nextHunkOffset while page.hasMoreHunks.",
       inputSchema: {
         type: "object",
         properties: {
@@ -411,11 +411,12 @@ export function buildDriveTools(): McpToolDefinition[] {
           versionId: stringField("Single-change mode: inspect changes introduced by this version relative to its immediately preceding comparable version."),
           baseVersionId: stringField("Range mode: baseline version id, or '__empty__' to compare from before creation."),
           targetVersionId: stringField("Range mode: target version id to compare against baseVersionId."),
-          source: { type: "string", enum: driveFileVersionSourceValues, description: "Period mode: optional change source filter for cumulative diff." },
-          createdAfter: stringField("Period mode: optional inclusive ISO-8601 lower bound for cumulative diff."),
-          createdBefore: stringField("Period mode: optional inclusive ISO-8601 upper bound for cumulative diff."),
+          recentCount: { type: "number", description: "Overview mode (1-10): return per-revision +/- stats and edited Markdown sectionHeadings for the latest N matching revisions in one call." },
+          source: { type: "string", enum: driveFileVersionSourceValues, description: "Period/overview mode: optional change source filter." },
+          createdAfter: stringField("Period/overview mode: optional inclusive ISO-8601 lower bound."),
+          createdBefore: stringField("Period/overview mode: optional inclusive ISO-8601 upper bound."),
           contextLines: { type: "number", description: "Optional unchanged context lines around each change (0-10, default 3)." },
-          summaryOnly: { type: "boolean", description: "When true, return version metadata, stats, and hunk headers without unified diff line bodies." },
+          summaryOnly: { type: "boolean", description: "When true, return version metadata, stats, and hunk headers (with Markdown sectionHeading) without unified diff line bodies." },
           hunkOffset: { type: "number", description: "Optional zero-based hunk offset for paginating large diffs. Defaults to 0." },
           hunkLimit: { type: "number", description: "Optional maximum hunks per page (1-50, default 20)." },
           maxBytes: { type: "number", description: "Optional UTF-8 byte budget for returned hunk patches (512-131072, default 65536)." },
@@ -621,13 +622,14 @@ export function buildDriveTools(): McpToolDefinition[] {
     },
     {
       name: "drive_link_download_file",
-      description: "Download one file, site asset, or public asset from a Drive link. outputPath is optional; omitted writes to cache.",
+      description: "Download one file, site asset, or public asset from a Drive link. Pass optional versionId (from app_drive_file_version_list) on /share/... links to download a specific historical version. outputPath is optional; omitted writes to cache.",
       inputSchema: {
         type: "object",
         properties: {
           ...driveLinkBaseProperties,
           path: stringField("Optional site or share-relative path."),
           itemId: stringField("Optional Drive item id inside a share."),
+          versionId: stringField("Optional historical version id (from app_drive_file_version_list) to download a specific version of a /share/... file."),
           outputPath: stringField("Optional absolute local output path."),
         },
         required: ["url"],

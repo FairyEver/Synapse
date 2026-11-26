@@ -129,4 +129,64 @@ describe("drive-text-diff (Myers linear-space engine)", () => {
     expect(split[0]?.left?.text).toBe("alpha beta gamma")
     expect(split[0]?.right?.text).toBe("alpha delta gamma")
   })
+
+  it("attaches Markdown sectionHeading to hunks while ignoring headings inside fenced code blocks", () => {
+    const oldDoc = [
+      "# 文档标题",
+      "引言",
+      "## 权限模型",
+      "```md",
+      "# 代码块里的假标题",
+      "```",
+      "旧规则说明",
+      "",
+      "## 缓存策略",
+      "旧缓存 1",
+    ].join("\n")
+    const newDoc = [
+      "# 文档标题",
+      "引言",
+      "## 权限模型",
+      "```md",
+      "# 代码块里的假标题",
+      "```",
+      "新规则说明",
+      "",
+      "## 缓存策略",
+      "新缓存 2",
+    ].join("\n")
+    const ops = computeDriveTextLineDiff(oldDoc, newDoc, { inline: false })
+    const result = buildDriveUnifiedDiffHunks(ops, { contextLines: 0, includeMarkdownHeadings: true })
+    expect(result.hunks).toHaveLength(2)
+    expect(result.hunks[0]?.sectionHeading).toBe("## 权限模型")
+    expect(result.hunks[0]?.header).toContain("## 权限模型")
+    expect(result.hunks[1]?.sectionHeading).toBe("## 缓存策略")
+    expect(result.hunks[1]?.header).toContain("## 缓存策略")
+  })
+
+  it("supports incremental top/bottom partial expansion of large collapsed gaps", () => {
+    const base = Array.from({ length: 100 }, (_, i) => `line-${i + 1}`)
+    const next = [...base]
+    next[0] = "line-1-changed"
+    next[99] = "line-100-changed"
+    const ops = computeDriveTextLineDiff(base.join("\n"), next.join("\n"), { inline: false })
+
+    const initial = buildDriveCollapsedDiffBlocks(ops, { contextLines: 2, keyPrefix: "p" })
+    const initialGap = initial.find((b) => b.kind === "gap")
+    expect(initialGap).toEqual({
+      kind: "gap",
+      key: "p:gap:0",
+      count: 94,
+      canExpandTop: true,
+      canExpandBottom: true,
+    })
+
+    const partial = buildDriveCollapsedDiffBlocks(ops, {
+      contextLines: 2,
+      gapExpansions: new Map([["p:gap:0", { top: 20, bottom: 20 }]]),
+      keyPrefix: "p",
+    })
+    const partialGap = partial.find((b) => b.kind === "gap")
+    expect(partialGap).toMatchObject({ kind: "gap", key: "p:gap:0", count: 54 })
+  })
 })

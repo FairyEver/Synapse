@@ -13,9 +13,21 @@ export interface DiffLineOp {
   readonly segments?: readonly InlineDiffSegment[]
 }
 
+export interface GapExpansionRange {
+  readonly top: number
+  readonly bottom: number
+  readonly all?: boolean
+}
+
 export type CollapsedDiffBlock =
   | { readonly kind: "ops"; readonly ops: readonly DiffLineOp[] }
-  | { readonly kind: "gap"; readonly key: string; readonly count: number }
+  | {
+      readonly kind: "gap"
+      readonly key: string
+      readonly count: number
+      readonly canExpandTop: boolean
+      readonly canExpandBottom: boolean
+    }
 
 export interface SplitDiffRow {
   readonly left: DiffLineOp | null
@@ -40,6 +52,7 @@ export interface UnifiedDiffHunk {
   readonly newLines: number
   readonly additions: number
   readonly deletions: number
+  readonly sectionHeading?: string | null
   readonly header: string
   readonly patch?: string
 }
@@ -50,6 +63,7 @@ export interface BuildUnifiedDiffHunksOptions {
   readonly hunkLimit?: number
   readonly maxBytes?: number
   readonly summaryOnly?: boolean
+  readonly includeMarkdownHeadings?: boolean
 }
 
 export interface BuildUnifiedDiffHunksResult {
@@ -476,7 +490,8 @@ export function buildDriveCollapsedDiffBlocks(
   ops: readonly DiffLineOp[],
   options: {
     readonly contextLines?: number
-    readonly expandedGapKeys: ReadonlySet<string>
+    readonly expandedGapKeys?: ReadonlySet<string>
+    readonly gapExpansions?: ReadonlyMap<string, GapExpansionRange>
     readonly keyPrefix: string
   },
 ): CollapsedDiffBlock[] {
@@ -505,10 +520,27 @@ export function buildDriveCollapsedDiffBlocks(
       while (index < ops.length && !visible[index]) index += 1
       const hidden = ops.slice(start, index)
       const key = `${options.keyPrefix}:gap:${gapIndex++}`
-      if (hidden.length <= 2 || options.expandedGapKeys.has(key)) {
+      const expansion = options.gapExpansions?.get(key)
+      const expandAll = Boolean(options.expandedGapKeys?.has(key) || expansion?.all)
+      const top = Math.max(0, Math.floor(expansion?.top ?? 0))
+      const bottom = Math.max(0, Math.floor(expansion?.bottom ?? 0))
+      const remaining = hidden.length - top - bottom
+      if (expandAll || remaining <= 2) {
         blocks.push({ kind: "ops", ops: hidden })
       } else {
-        blocks.push({ kind: "gap", key, count: hidden.length })
+        if (top > 0) {
+          blocks.push({ kind: "ops", ops: hidden.slice(0, top) })
+        }
+        blocks.push({
+          kind: "gap",
+          key,
+          count: remaining,
+          canExpandTop: start > 0,
+          canExpandBottom: index < ops.length,
+        })
+        if (bottom > 0) {
+          blocks.push({ kind: "ops", ops: hidden.slice(hidden.length - bottom) })
+        }
       }
     }
   }
@@ -557,6 +589,41 @@ function truncateUtf8ToBytes(value: string, maxBytes: number): { readonly text: 
   }
 }
 
+function buildMarkdownHeadingByOpIndex(ops: readonly DiffLineOp[]): Array<string | null> {
+  const headings = new Array<string | null>(ops.length).fill(null)
+  let currentHeading: string | null = null
+  let activeFenceChar: "`" | "~" | null = null
+  let activeFenceLength = 0
+
+  for (let i = 0; i < ops.length; i += 1) {
+    const op = ops[i]!
+    // Track headings along the resulting (eq/add) document timeline; fallback to del if needed.
+    if (op.type !== "del") {
+      const line = op.text
+      const fenceMatch = /^\s{0,3}(`{3,}|~{3,})/u.exec(line)
+      if (fenceMatch) {
+        const marker = fenceMatch[1]!
+        const fenceChar = marker[0] as "`" | "~"
+        if (!activeFenceChar) {
+          activeFenceChar = fenceChar
+          activeFenceLength = marker.length
+        } else if (activeFenceChar === fenceChar && marker.length >= activeFenceLength && /^\s{0,3}[`~]+\s*$/u.test(line)) {
+          activeFenceChar = null
+          activeFenceLength = 0
+        }
+      } else if (!activeFenceChar) {
+        const headingMatch = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/u.exec(line)
+        if (headingMatch) {
+          const text = `${headingMatch[1]} ${headingMatch[2]!.trim()}`
+          currentHeading = text.length > 120 ? `${text.slice(0, 119)}…` : text
+        }
+      }
+    }
+    headings[i] = currentHeading
+  }
+  return headings
+}
+
 export function buildDriveUnifiedDiffHunks(
   ops: readonly DiffLineOp[],
   options: BuildUnifiedDiffHunksOptions = {},
@@ -572,6 +639,7 @@ export function buildDriveUnifiedDiffHunks(
     Math.min(DRIVE_TEXT_DIFF_MAX_BYTES, Math.floor(options.maxBytes ?? DRIVE_TEXT_DIFF_DEFAULT_MAX_BYTES)),
   )
   const summaryOnly = Boolean(options.summaryOnly)
+  const headingsByIndex = options.includeMarkdownHeadings ? buildMarkdownHeadingByOpIndex(ops) : null
 
   const visible = new Array<boolean>(ops.length).fill(false)
   for (let i = 0; i < ops.length; i += 1) {
@@ -582,18 +650,19 @@ export function buildDriveUnifiedDiffHunks(
     }
   }
 
-  const rawHunks: Array<readonly DiffLineOp[]> = []
+  const rawHunks: Array<{ readonly startIndex: number; readonly chunk: readonly DiffLineOp[] }> = []
   let cursor = 0
   while (cursor < ops.length) {
     if (!visible[cursor]) {
       cursor += 1
       continue
     }
+    const startIndex = cursor
     const chunk: DiffLineOp[] = []
     while (cursor < ops.length && visible[cursor]) {
       chunk.push(ops[cursor++]!)
     }
-    rawHunks.push(chunk)
+    rawHunks.push({ startIndex, chunk })
   }
 
   const totalHunks = rawHunks.length
@@ -603,7 +672,7 @@ export function buildDriveUnifiedDiffHunks(
   let stoppedAtIndex = hunkOffset
 
   for (let i = hunkOffset; i < Math.min(totalHunks, hunkOffset + hunkLimit); i += 1) {
-    const chunk = rawHunks[i]!
+    const { startIndex, chunk } = rawHunks[i]!
     let oldStart = 0
     let oldLines = 0
     let newStart = 0
@@ -622,7 +691,11 @@ export function buildDriveUnifiedDiffHunks(
       if (op.type === "add") additions += 1
       else if (op.type === "del") deletions += 1
     }
-    const header = `@@ -${oldStart},${oldLines} +${newStart},${newLines} @@`
+    const sectionHeading = headingsByIndex
+      ? (headingsByIndex[startIndex] ?? headingsByIndex[startIndex + chunk.length - 1] ?? null)
+      : undefined
+    const baseHeader = `@@ -${oldStart},${oldLines} +${newStart},${newLines} @@`
+    const header = sectionHeading ? `${baseHeader} ${sectionHeading}` : baseHeader
     if (summaryOnly) {
       hunks.push({
         index: i,
@@ -632,6 +705,7 @@ export function buildDriveUnifiedDiffHunks(
         newLines,
         additions,
         deletions,
+        ...(sectionHeading !== undefined ? { sectionHeading } : {}),
         header,
       })
       stoppedAtIndex = i + 1
@@ -654,6 +728,7 @@ export function buildDriveUnifiedDiffHunks(
           newLines,
           additions,
           deletions,
+          ...(sectionHeading !== undefined ? { sectionHeading } : {}),
           header,
           patch: clipped.text,
         })
@@ -672,6 +747,7 @@ export function buildDriveUnifiedDiffHunks(
       newLines,
       additions,
       deletions,
+      ...(sectionHeading !== undefined ? { sectionHeading } : {}),
       header,
       patch: patchBody,
     })

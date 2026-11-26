@@ -321,4 +321,48 @@ describe('DriveChangeHistoryPage real browser layout & interaction', () => {
     await page.getByRole('button', { name: /v1\b/ }).click()
     await expect.element(page.getByRole('button', { name: '恢复到此版本' })).toBeVisible()
   })
+
+  it('supports incremental expansion on large unchanged gaps without losing layout integrity', async () => {
+    await page.viewport(1280, 860)
+    const lines = Array.from({ length: 120 }, (_, i) => `稳定段落第 ${i + 1} 行`)
+    const v1Text = lines.join('\n')
+    const v2Lines = [...lines]
+    v2Lines[0] = '稳定段落第 1 行（已修改）'
+    v2Lines[119] = '稳定段落第 120 行（已修改）'
+    const v2Text = v2Lines.join('\n')
+
+    vi.spyOn(driveBrowserApi, 'getOwnerItem').mockResolvedValue(makeSnapshot('large-gap.md'))
+    vi.spyOn(driveFileVersionsApi, 'list').mockResolvedValue({
+      items: [
+        makeVersion(2, { isCurrent: true }),
+        makeVersion(1),
+      ],
+      total: 2,
+      page: { offset: 0, limit: 100, hasMore: false, nextOffset: null },
+    })
+    vi.spyOn(driveFileVersionsApi, 'getContent').mockImplementation(async (_itemId, versionId) => ({
+      itemId: 'item-1',
+      versionId,
+      versionNumber: versionId === 'v2' ? 2 : 1,
+      size: '2048',
+      mimeType: 'text/markdown',
+      text: versionId === 'v2' ? v2Text : v1Text,
+    }))
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    await render(
+      <QueryClientProvider client={client}>
+        <DriveChangeHistoryPage itemId='item-1' />
+      </QueryClientProvider>
+    )
+
+    await expect.element(page.getByRole('button', { name: '向下展开 20 行' })).toBeVisible()
+    await expect.element(page.getByRole('button', { name: '向上展开 20 行' })).toBeVisible()
+    expect(document.body.textContent).not.toContain('完整文档')
+
+    await page.getByRole('button', { name: '向下展开 20 行' }).click()
+    await expect.element(page.getByText('稳定段落第 20 行', { exact: true })).toBeVisible()
+    await expect.element(page.getByRole('button', { name: /展开全部 92 行/ })).toBeVisible()
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(1280)
+  })
 })

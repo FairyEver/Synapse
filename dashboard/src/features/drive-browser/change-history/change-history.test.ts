@@ -91,7 +91,13 @@ describe('change-history diff engine', () => {
       keyPrefix: 'test',
     })
     const gap = collapsed.find((block) => block.kind === 'gap')
-    expect(gap).toEqual({ kind: 'gap', key: 'test:gap:0', count: 12 })
+    expect(gap).toEqual({
+      kind: 'gap',
+      key: 'test:gap:0',
+      count: 12,
+      canExpandTop: false,
+      canExpandBottom: true,
+    })
 
     const expanded = buildCollapsedDiffBlocks(ops, {
       contextLines: 2,

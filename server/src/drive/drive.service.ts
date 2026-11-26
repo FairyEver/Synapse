@@ -36,6 +36,7 @@ import {
   type DriveFolderUploadPrepareResult,
   type DriveFileChangeDiffDto,
   type DriveFileChangeDiffInput,
+  type DriveFileChangeRevisionSummaryDto,
   type DriveFileVersionContentDto,
   type DriveFileVersionDto,
   type DriveFileVersionListInput,
@@ -171,6 +172,46 @@ import {
   type DrivePrepareFolderUploadInput,
   type DrivePrepareUploadInput,
 } from "./drive.types"
+
+const DRIVE_VERSION_CONTENT_CACHE_MAX_BYTES = 32 * 1024 * 1024
+const DRIVE_VERSION_CONTENT_CACHE_MAX_ENTRIES = 256
+const DRIVE_CHANGE_OVERVIEW_MAX_REVISIONS = 10
+
+class DriveVersionContentLruCache {
+  private readonly entries = new Map<string, { readonly value: DriveFileVersionContentDto; readonly bytes: number }>()
+  private totalBytes = 0
+
+  get(key: string): DriveFileVersionContentDto | undefined {
+    const entry = this.entries.get(key)
+    if (!entry) return undefined
+    // Refresh MRU position
+    this.entries.delete(key)
+    this.entries.set(key, entry)
+    return entry.value
+  }
+
+  set(key: string, value: DriveFileVersionContentDto): void {
+    const bytes = Buffer.byteLength(value.text, "utf8")
+    if (bytes > DRIVE_FILE_VERSION_DIFF_MAX_BYTES) return
+    const existing = this.entries.get(key)
+    if (existing) {
+      this.totalBytes -= existing.bytes
+      this.entries.delete(key)
+    }
+    while (
+      this.entries.size >= DRIVE_VERSION_CONTENT_CACHE_MAX_ENTRIES ||
+      (this.totalBytes + bytes > DRIVE_VERSION_CONTENT_CACHE_MAX_BYTES && this.entries.size > 0)
+    ) {
+      const oldestKey = this.entries.keys().next().value as string | undefined
+      if (!oldestKey) break
+      const oldest = this.entries.get(oldestKey)
+      this.entries.delete(oldestKey)
+      if (oldest) this.totalBytes -= oldest.bytes
+    }
+    this.entries.set(key, { value, bytes })
+    this.totalBytes += bytes
+  }
+}
 
 type DrivePrismaClient = PrismaService | Prisma.TransactionClient
 
@@ -1092,6 +1133,8 @@ export class DriveService implements OnApplicationBootstrap {
     })
   }
 
+  private readonly versionContentCache = new DriveVersionContentLruCache()
+
   private async computeDocumentChangeDiff(params: {
     readonly ownerId: string
     readonly item: DriveItemRecordWithStorage
@@ -1107,9 +1150,13 @@ export class DriveService implements OnApplicationBootstrap {
 
     const hasVersionId = Boolean(input.versionId)
     const hasRangeIds = Boolean(input.baseVersionId || input.targetVersionId)
+    const hasRecentCount = input.recentCount !== undefined
     const hasPeriodFilters = Boolean(input.source || input.createdAfter || input.createdBefore)
     if (hasVersionId && hasRangeIds) {
       throw new BadRequestException("不能同时指定 versionId 与 baseVersionId / targetVersionId。")
+    }
+    if (hasRecentCount && (hasVersionId || hasRangeIds)) {
+      throw new BadRequestException("recentCount 概览模式不能与 versionId / baseVersionId / targetVersionId 同时使用。")
     }
     if ((hasVersionId || hasRangeIds) && hasPeriodFilters) {
       throw new BadRequestException("按版本 ID 对比时不能同时传入时间或来源筛选参数。")
@@ -1120,6 +1167,100 @@ export class DriveService implements OnApplicationBootstrap {
       userId: ownerId,
       deletedAt: null,
       deletePending: false,
+    }
+
+    const mapVersion = (row: Awaited<ReturnType<typeof this.requireActiveShareFileVersion>>): DriveFileVersionDto => {
+      const dto = toDriveFileVersionDto(row, item.storageKey)
+      return redactCreatedBy ? { ...dto, createdBy: null } : dto
+    }
+
+    const includeMarkdownHeadings = previewKind === "markdown"
+
+    if (hasRecentCount) {
+      const limit = Math.max(1, Math.min(DRIVE_CHANGE_OVERVIEW_MAX_REVISIONS, Math.floor(input.recentCount!)))
+      const where = hasPeriodFilters ? buildDriveFileVersionWhere(baseActiveWhere, input) : baseActiveWhere
+      const matchedRows = await this.prisma.driveFileVersion.findMany({
+        where,
+        orderBy: { versionNumber: "desc" },
+        take: limit,
+      })
+      if (matchedRows.length === 0) {
+        throw new NotFoundException("当前筛选条件下没有可对比的变更记录。")
+      }
+      const oldestMatched = matchedRows[matchedRows.length - 1]!
+      const precedingRow = await this.findPrecedingComparableVersion(ownerId, item.id, oldestMatched.versionNumber)
+      const uniqueRows = precedingRow ? [...matchedRows, precedingRow] : matchedRows
+      const contentEntries = await Promise.all(
+        uniqueRows.map(async (row) => [row.id, await this.readTextFileVersionContent(item.id, row)] as const),
+      )
+      const textById = new Map(contentEntries.map(([id, content]) => [id, content.text]))
+
+      const revisions: DriveFileChangeRevisionSummaryDto[] = []
+      let totalAdditions = 0
+      let totalDeletions = 0
+      let totalHunks = 0
+      for (let i = 0; i < matchedRows.length; i += 1) {
+        const currentRow = matchedRows[i]!
+        const prevRow = matchedRows[i + 1] ?? precedingRow ?? null
+        const prevText = prevRow ? (textById.get(prevRow.id) ?? "") : ""
+        const curText = textById.get(currentRow.id) ?? ""
+        const ops = computeDriveTextLineDiff(prevText, curText, { inline: false })
+        const stats = getDriveTextDiffStats(ops)
+        const hunksResult = buildDriveUnifiedDiffHunks(ops, {
+          contextLines: input.contextLines,
+          hunkLimit: 50,
+          summaryOnly: true,
+          includeMarkdownHeadings,
+        })
+        const sectionHeadings = [
+          ...new Set(
+            hunksResult.hunks
+              .map((hunk) => hunk.sectionHeading)
+              .filter((heading): heading is string => Boolean(heading)),
+          ),
+        ]
+        totalAdditions += stats.additions
+        totalDeletions += stats.deletions
+        totalHunks += hunksResult.totalHunks
+        revisions.push({
+          version: mapVersion(currentRow),
+          previousVersion: prevRow ? mapVersion(prevRow) : null,
+          identical: stats.additions === 0 && stats.deletions === 0,
+          stats: {
+            additions: stats.additions,
+            deletions: stats.deletions,
+            totalHunks: hunksResult.totalHunks,
+          },
+          sectionHeadings,
+        })
+      }
+
+      return {
+        itemId: item.id,
+        name: item.name,
+        previewKind,
+        mode: "overview",
+        baseVersion: precedingRow ? mapVersion(precedingRow) : null,
+        targetVersion: mapVersion(matchedRows[0]!),
+        coveredVersionCount: matchedRows.length,
+        isReversed: false,
+        identical: totalAdditions === 0 && totalDeletions === 0,
+        stats: {
+          additions: totalAdditions,
+          deletions: totalDeletions,
+          totalHunks,
+        },
+        hunks: [],
+        revisions,
+        page: {
+          hunkOffset: 0,
+          hunkLimit: 0,
+          hasMoreHunks: false,
+          nextHunkOffset: null,
+        },
+        truncated: false,
+        changesUrl,
+      }
     }
 
     let mode: "single" | "range" | "period"
@@ -1210,12 +1351,8 @@ export class DriveService implements OnApplicationBootstrap {
       hunkLimit: input.hunkLimit,
       maxBytes: input.maxBytes,
       summaryOnly: input.summaryOnly,
+      includeMarkdownHeadings,
     })
-
-    const mapVersion = (row: typeof targetRow): DriveFileVersionDto => {
-      const dto = toDriveFileVersionDto(row, item.storageKey)
-      return redactCreatedBy ? { ...dto, createdBy: null } : dto
-    }
 
     const isReversed = baseRow !== null && baseRow.versionNumber > targetRow.versionNumber
     return {
@@ -1266,12 +1403,16 @@ export class DriveService implements OnApplicationBootstrap {
     if (version.size > BigInt(DRIVE_FILE_VERSION_DIFF_MAX_BYTES)) {
       throw new PayloadTooLargeException("历史版本文件超过 1 MB，暂不支持在线对比。")
     }
+    const cacheKey = `${itemId}:${version.id}:${version.storageKey}`
+    const cached = this.versionContentCache.get(cacheKey)
+    if (cached) return cached
+
     const object = await this.storage.getObjectStream({ key: version.storageKey })
     const content = await readStreamTextPrefix(object.stream, DRIVE_FILE_VERSION_DIFF_MAX_BYTES)
     if (content.truncated) {
       throw new PayloadTooLargeException("历史版本文件超过 1 MB，暂不支持在线对比。")
     }
-    return {
+    const dto: DriveFileVersionContentDto = {
       itemId,
       versionId: version.id,
       versionNumber: version.versionNumber,
@@ -1279,6 +1420,8 @@ export class DriveService implements OnApplicationBootstrap {
       mimeType: version.mimeType,
       text: content.text,
     }
+    this.versionContentCache.set(cacheKey, dto)
+    return dto
   }
 
   async openFileVersionDownload(userId: string, itemId: string, versionId: string): Promise<DriveBrowserDownloadResult> {

@@ -61,6 +61,7 @@ import {
   getDiffStats,
   type DiffLineOp,
   type DiffStats,
+  type GapExpansionRange,
 } from './change-history-diff'
 import {
   buildPreviousComparableMap,
@@ -77,7 +78,11 @@ import {
   type ChangeHistoryTimePreset,
   type ChangeHistoryViewMode,
 } from './change-history-model'
-import { DriveChangeHistoryDiffView } from './drive-change-history-diff-view'
+import {
+  DriveChangeHistoryDiffView,
+  GAP_INCREMENTAL_STEP,
+  type GapExpandAction,
+} from './drive-change-history-diff-view'
 
 const VERSION_PAGE_SIZE = 100
 const FEED_BATCH_SIZE = 10
@@ -372,9 +377,9 @@ function DriveChangeHistoryView({
   const [pendingRestorePrevLatestId, setPendingRestorePrevLatestId] = useState<
     string | null
   >(null)
-  const [expandedGapKeys, setExpandedGapKeys] = useState<ReadonlySet<string>>(
-    () => new Set()
-  )
+  const [gapExpansions, setGapExpansions] = useState<
+    ReadonlyMap<string, GapExpansionRange>
+  >(() => new Map())
   const [restoreTarget, setRestoreTarget] = useState<DriveFileVersionDto | null>(
     null
   )
@@ -556,11 +561,16 @@ function DriveChangeHistoryView({
     setPendingRestorePrevLatestId(null)
   }, [comparableAllDesc, pendingRestorePrevLatestId])
 
-  // Reset feed pagination when filter or ordering changes.
+  // Reset feed pagination and expanded gaps when filter, ordering, or mode changes.
   useEffect(() => {
     setFeedLimit(FEED_BATCH_SIZE)
     setActivatedFeedIds(new Set())
+    setGapExpansions(new Map())
   }, [filter, feedOrder])
+
+  useEffect(() => {
+    setGapExpansions(new Map())
+  }, [mode])
 
   const activeTargetId =
     targetVersionId && versionById.has(targetVersionId)
@@ -711,13 +721,29 @@ function DriveChangeHistoryView({
     onError: (error: Error) => toast.danger(error.message),
   })
 
-  const handleExpandGap = useCallback((gapKey: string) => {
-    setExpandedGapKeys((prev) => {
-      const next = new Set(prev)
-      next.add(gapKey)
-      return next
-    })
-  }, [])
+  const handleExpandGap = useCallback(
+    (gapKey: string, action: GapExpandAction) => {
+      setGapExpansions((prev) => {
+        const next = new Map(prev)
+        const existing = next.get(gapKey) ?? { top: 0, bottom: 0 }
+        if (action === 'all') {
+          next.set(gapKey, { ...existing, all: true })
+        } else if (action === 'top') {
+          next.set(gapKey, {
+            ...existing,
+            top: existing.top + GAP_INCREMENTAL_STEP,
+          })
+        } else {
+          next.set(gapKey, {
+            ...existing,
+            bottom: existing.bottom + GAP_INCREMENTAL_STEP,
+          })
+        }
+        return next
+      })
+    },
+    []
+  )
 
   const handleLoadMoreOlder = useCallback(() => {
     void versionsQuery.fetchNextPage()
@@ -1360,7 +1386,7 @@ function DriveChangeHistoryView({
                   : null
               }
               diffStyle={diffStyle}
-              expandedGapKeys={expandedGapKeys}
+              gapExpansions={gapExpansions}
               onDiffStyleChange={setDiffStyle}
               onExpandGap={handleExpandGap}
               onRestore={canRestore ? setRestoreTarget : undefined}
@@ -1383,7 +1409,7 @@ function DriveChangeHistoryView({
                 contentStateById.get(activeTargetVersion.id) ?? null
               }
               diffStyle={diffStyle}
-              expandedGapKeys={expandedGapKeys}
+              gapExpansions={gapExpansions}
               onDiffStyleChange={setDiffStyle}
               onExpandGap={handleExpandGap}
               onRestore={canRestore ? setRestoreTarget : undefined}
@@ -1443,7 +1469,7 @@ function DriveChangeHistoryView({
                       }
                       diffStyle={diffStyle}
                       showControls={false}
-                      expandedGapKeys={expandedGapKeys}
+                      gapExpansions={gapExpansions}
                       onDiffStyleChange={setDiffStyle}
                       onExpandGap={handleExpandGap}
                       onRestore={canRestore ? setRestoreTarget : undefined}
@@ -1573,7 +1599,7 @@ function VersionDiffBody({
   error,
   onRetry,
   diffStyle,
-  expandedGapKeys,
+  gapExpansions,
   keyPrefix,
   onExpandGap,
 }: {
@@ -1583,9 +1609,9 @@ function VersionDiffBody({
   readonly error: string | null
   readonly onRetry: () => void
   readonly diffStyle: ChangeHistoryDiffStyle
-  readonly expandedGapKeys: ReadonlySet<string>
+  readonly gapExpansions: ReadonlyMap<string, GapExpansionRange>
   readonly keyPrefix: string
-  readonly onExpandGap: (gapKey: string) => void
+  readonly onExpandGap: (gapKey: string, action: GapExpandAction) => void
 }) {
   if (loading || (!ops && !error)) {
     return (
@@ -1635,7 +1661,7 @@ function VersionDiffBody({
     <DriveChangeHistoryDiffView
       ops={ops}
       style={diffStyle}
-      expandedGapKeys={expandedGapKeys}
+      gapExpansions={gapExpansions}
       keyPrefix={keyPrefix}
       onExpandGap={onExpandGap}
     />
@@ -1655,7 +1681,7 @@ const SingleDiffCard = memo(function SingleDiffCard({
   previousContentState,
   diffStyle,
   showControls = true,
-  expandedGapKeys,
+  gapExpansions,
   onDiffStyleChange,
   onExpandGap,
   onRestore,
@@ -1672,9 +1698,9 @@ const SingleDiffCard = memo(function SingleDiffCard({
   readonly previousContentState: ContentQueryState | null
   readonly diffStyle: ChangeHistoryDiffStyle
   readonly showControls?: boolean
-  readonly expandedGapKeys: ReadonlySet<string>
+  readonly gapExpansions: ReadonlyMap<string, GapExpansionRange>
   readonly onDiffStyleChange: (style: ChangeHistoryDiffStyle) => void
-  readonly onExpandGap: (gapKey: string) => void
+  readonly onExpandGap: (gapKey: string, action: GapExpandAction) => void
   readonly onRestore?: (version: DriveFileVersionDto) => void
 }) {
   const needsOlderVersion = previous === null && hasMoreOlder
@@ -1804,7 +1830,7 @@ const SingleDiffCard = memo(function SingleDiffCard({
             curState?.refetch()
           }}
           diffStyle={diffStyle}
-          expandedGapKeys={expandedGapKeys}
+          gapExpansions={gapExpansions}
           keyPrefix={`single:${current.id}`}
           onExpandGap={onExpandGap}
         />
@@ -1824,7 +1850,7 @@ const RangeDiffCard = memo(function RangeDiffCard({
   baseContentState,
   targetContentState,
   diffStyle,
-  expandedGapKeys,
+  gapExpansions,
   onDiffStyleChange,
   onExpandGap,
   onRestore,
@@ -1839,9 +1865,9 @@ const RangeDiffCard = memo(function RangeDiffCard({
   readonly baseContentState: ContentQueryState | null
   readonly targetContentState: ContentQueryState | null
   readonly diffStyle: ChangeHistoryDiffStyle
-  readonly expandedGapKeys: ReadonlySet<string>
+  readonly gapExpansions: ReadonlyMap<string, GapExpansionRange>
   readonly onDiffStyleChange: (style: ChangeHistoryDiffStyle) => void
-  readonly onExpandGap: (gapKey: string) => void
+  readonly onExpandGap: (gapKey: string, action: GapExpandAction) => void
   readonly onRestore?: (version: DriveFileVersionDto) => void
 }) {
   const baseState = base ? baseContentState : null
@@ -1976,7 +2002,7 @@ const RangeDiffCard = memo(function RangeDiffCard({
           targetState?.refetch()
         }}
         diffStyle={diffStyle}
-        expandedGapKeys={expandedGapKeys}
+        gapExpansions={gapExpansions}
         keyPrefix={`range:${base?.id ?? EMPTY_BASE_VERSION_ID}:${target.id}`}
         onExpandGap={onExpandGap}
       />

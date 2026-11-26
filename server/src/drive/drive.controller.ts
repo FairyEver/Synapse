@@ -193,6 +193,7 @@ const driveLinkMaterializeSchema = driveLinkResolveSchema.extend({
 const driveLinkDownloadFileSchema = driveLinkResolveSchema.extend({
   path: z.string().min(1).max(1024).optional(),
   itemId: z.string().min(1).optional(),
+  versionId: z.string().min(1).max(128).optional(),
 }).strict()
 const driveLinkAnnotationBaseSchema = driveLinkResolveSchema.extend({
   path: z.string().min(1).max(1024).optional(),
@@ -270,6 +271,7 @@ const driveChangeHistoryDiffSchema = z.object({
   versionId: z.string().min(1).max(128).optional(),
   baseVersionId: z.string().min(1).max(128).optional(),
   targetVersionId: z.string().min(1).max(128).optional(),
+  recentCount: z.number().int().min(1).max(10).optional(),
   source: driveFileVersionSourceSchema.optional(),
   createdAfter: z.string().min(1).max(64).optional(),
   createdBefore: z.string().min(1).max(64).optional(),
@@ -662,6 +664,7 @@ export class DriveUserController {
 
   @Get("/items/:id/versions/:versionId/content")
   @Throttle(driveItemReadThrottle)
+  @Header("Cache-Control", "private, max-age=3600, immutable")
   getFileVersionContent(
     @Param("id") id: string,
     @Param("versionId") versionId: string,
