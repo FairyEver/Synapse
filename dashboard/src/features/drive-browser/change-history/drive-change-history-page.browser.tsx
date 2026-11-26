@@ -132,10 +132,37 @@ describe('DriveChangeHistoryPage real browser layout & interaction', () => {
     const headerRect = header.getBoundingClientRect()
     const asideRect = aside.getBoundingClientRect()
 
-    // Header stays single-row (64px) and never overlaps sticky timeline rail.
-    expect(headerRect.height).toBeLessThanOrEqual(68)
+    // Header stays single-row (56px) and never overlaps sticky timeline rail.
+    expect(headerRect.height).toBeLessThanOrEqual(60)
     expect(asideRect.top).toBeGreaterThanOrEqual(headerRect.bottom)
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(1024)
+
+    // Header controls (Tabs & 统一/分栏) share the exact same 36px baseline height.
+    const tabsListContainer = header.querySelector<HTMLElement>('[role="tablist"]')!.parentElement!
+    const headerDiffGroup = header.querySelector<HTMLElement>('[aria-label="对比视图"]')!
+    expect(Math.abs(tabsListContainer.getBoundingClientRect().height - 36)).toBeLessThanOrEqual(1.5)
+    expect(Math.abs(headerDiffGroup.getBoundingClientRect().height - 36)).toBeLessThanOrEqual(1.5)
+
+    // Filter bar controls share the unified 36px md baseline height and align on the same centerline.
+    const timeGroup = document.querySelector<HTMLElement>('[aria-label="时间段筛选"]')!
+    const customBtn = document.querySelector<HTMLElement>('button[aria-label="自定义时间段"]')!
+    const sourceBtn = document.querySelector<HTMLElement>('button[aria-label="变更来源筛选"]')!
+    const cumulativeBtn = [...document.querySelectorAll<HTMLElement>('button')].find((b) =>
+      b.textContent?.includes('查看该时段累计变更')
+    )!
+    const filterRects = [
+      timeGroup.getBoundingClientRect(),
+      customBtn.getBoundingClientRect(),
+      sourceBtn.getBoundingClientRect(),
+      cumulativeBtn.getBoundingClientRect(),
+    ]
+    for (const rect of filterRects) {
+      expect(Math.abs(rect.height - 36)).toBeLessThanOrEqual(1.5)
+    }
+    const baseMidY = filterRects[0]!.top + filterRects[0]!.height / 2
+    for (const rect of filterRects) {
+      expect(Math.abs(rect.top + rect.height / 2 - baseMidY)).toBeLessThanOrEqual(1.5)
+    }
 
     // Inline word-level diff highlight has a visibly distinct background from its row cell.
     const mark = document.querySelector<HTMLElement>('mark')
@@ -147,6 +174,62 @@ describe('DriveChangeHistoryPage real browser layout & interaction', () => {
     expect(markBg).not.toBe('rgba(0, 0, 0, 0)')
 
     await page.screenshot({ path: '/tmp/synapse-change-history-1024-single.png' })
+  })
+
+  it('supports expanded source dropdown, custom date popover with secondary inputs, reset, and header split-diff toggle', async () => {
+    await page.viewport(1280, 860)
+    await renderChangeHistory({ versionCount: 3 })
+
+    // Header split-diff toggle works and diff card does not duplicate it on desktop.
+    const visibleDiffGroups = [
+      ...document.querySelectorAll<HTMLElement>('[aria-label="对比视图"]'),
+    ].filter((el) => el.getBoundingClientRect().width > 0)
+    expect(visibleDiffGroups).toHaveLength(1)
+    await page.getByRole('radio', { name: '分栏' }).click()
+    await expect
+      .element(page.getByRole('region', { name: '分栏差异对比内容' }))
+      .toBeVisible()
+
+    // Open source dropdown, verify expanded menu bounds & selection, then reset.
+    const sourceTrigger = page.getByRole('button', { name: '变更来源筛选' })
+    await sourceTrigger.click()
+    const uploadMenuItem = page.getByRole('menuitemradio', { name: '上传' })
+    await expect.element(uploadMenuItem).toBeVisible()
+    const menuEl = document.querySelector<HTMLElement>('[role="menu"][aria-label="变更来源"]')!
+    const menuPopover = menuEl.closest<HTMLElement>('[data-slot="dropdown-popover"], [data-slot="popover"]') ?? menuEl.parentElement!
+    await vi.waitFor(() => {
+      expect(menuPopover.hasAttribute('data-entering')).toBe(false)
+      expect(Number(getComputedStyle(menuPopover).opacity)).toBe(1)
+    })
+    const menuRect = menuEl.getBoundingClientRect()
+    expect(menuRect.left).toBeGreaterThanOrEqual(0)
+    expect(menuRect.right).toBeLessThanOrEqual(1280)
+    expect(menuRect.bottom).toBeLessThanOrEqual(860)
+    await page.screenshot({ path: '/tmp/synapse-change-history-1280-source-menu.png' })
+    await uploadMenuItem.click()
+    await expect.element(page.getByRole('button', { name: '重置' })).toBeVisible()
+
+    // Open custom date popover, verify secondary input contrast on white surface & apply.
+    await page.getByRole('button', { name: '自定义时间段' }).click()
+    await expect.element(page.getByText('自定义时间范围')).toBeVisible()
+    const startInput = document.querySelector<HTMLInputElement>('input[aria-label="开始日期"]')!
+    expect(startInput).not.toBeNull()
+    const datePopover = startInput.closest<HTMLElement>('[data-slot="popover-content"], [data-slot="popover"]') ?? startInput.parentElement!
+    await vi.waitFor(() => {
+      expect(datePopover.hasAttribute('data-entering')).toBe(false)
+      expect(Number(getComputedStyle(datePopover).opacity)).toBe(1)
+    })
+    const inputBg = getComputedStyle(startInput).backgroundColor
+    expect(inputBg).not.toBe('rgb(255, 255, 255)')
+    expect(inputBg).not.toBe('rgba(0, 0, 0, 0)')
+    await page.screenshot({ path: '/tmp/synapse-change-history-1280-custom-date.png' })
+    await page.getByRole('button', { name: '应用' }).click()
+    await expect.element(page.getByText('自定义时间范围')).not.toBeInTheDocument()
+
+    // Reset clears both source and custom time filters.
+    await page.getByRole('button', { name: '重置' }).click()
+    await expect.element(page.getByRole('button', { name: '重置' })).not.toBeInTheDocument()
+    await expect.element(page.getByText('来源：全部')).toBeVisible()
   })
 
   it('supports range endpoint chips, swap, reversed indicator, and feed expansion beyond 10 items at 1280px', async () => {

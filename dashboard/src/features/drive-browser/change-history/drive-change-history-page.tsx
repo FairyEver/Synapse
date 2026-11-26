@@ -3,13 +3,18 @@ import {
   Button,
   buttonVariants,
   Chip,
+  Dropdown,
   Input,
+  Label,
   ListBox,
+  Popover,
   Select,
+  Separator,
   Skeleton,
   Tabs,
   ToggleButton,
   ToggleButtonGroup,
+  Toolbar,
   toast,
 } from '@heroui/react'
 import {
@@ -27,8 +32,11 @@ import {
 } from '@synapse/shared'
 import {
   ArrowUpDown,
+  Calendar,
+  ChevronDown,
   Download,
   FileText,
+  Filter,
   GitCompareArrows,
   Loader2,
   RotateCcw,
@@ -105,16 +113,24 @@ function TimelineTime({ value }: { readonly value: string }) {
   )
 }
 
-const TIME_PRESETS: ReadonlyArray<{
-  readonly id: ChangeHistoryTimePreset
+const QUICK_TIME_PRESETS: ReadonlyArray<{
+  readonly id: Exclude<ChangeHistoryTimePreset, 'custom'>
   readonly label: string
 }> = [
-  { id: 'all', label: '创建至今' },
+  { id: 'all', label: '全部' },
   { id: '7d', label: '近 7 天' },
   { id: '14d', label: '近 14 天' },
   { id: '30d', label: '近 30 天' },
-  { id: 'custom', label: '自定义' },
 ]
+
+function formatCompactDateRange(from: string, to: string): string {
+  const shortFrom = from ? from.slice(5) : ''
+  const shortTo = to ? to.slice(5) : ''
+  if (shortFrom && shortTo) return `${shortFrom} ~ ${shortTo}`
+  if (shortFrom) return `${shortFrom} 起`
+  if (shortTo) return `截至 ${shortTo}`
+  return '自定义时段'
+}
 
 const SOURCE_OPTIONS: ReadonlyArray<{
   readonly id: ChangeHistorySourceFilter
@@ -382,6 +398,11 @@ function DriveChangeHistoryView({
   >(() => new Map())
   const [restoreTarget, setRestoreTarget] = useState<DriveFileVersionDto | null>(
     null
+  )
+  const [customDateOpen, setCustomDateOpen] = useState(false)
+  const [draftDateFrom, setDraftDateFrom] = useState('')
+  const [draftDateTo, setDraftDateTo] = useState(() =>
+    toLocalCalendarDate(new Date())
   )
 
   const item = snapshot.current
@@ -814,15 +835,20 @@ function DriveChangeHistoryView({
   if (!supportsTextDiff) {
     return (
       <div className='min-h-screen bg-background'>
-        <header className='border-b border-separator bg-surface px-6 py-3'>
-          <div className='mx-auto flex max-w-[1440px] items-center gap-3'>
+        <header className='border-b border-separator bg-surface px-4 py-2.5 md:px-6 lg:flex lg:h-14 lg:items-center lg:py-0'>
+          <div className='mx-auto flex w-full max-w-[1440px] items-center gap-2.5'>
             <div className='flex size-8 shrink-0 items-center justify-center rounded-xl bg-surface-secondary text-foreground'>
               <FileText className='size-4' aria-hidden />
             </div>
-            <h1 className='truncate text-base font-semibold text-foreground'>
+            <h1
+              title={item.name}
+              className='min-w-0 truncate text-base font-semibold text-foreground'
+            >
               {item.name}
             </h1>
-            <Chip variant='secondary'>变更历史</Chip>
+            <span className='hidden shrink-0 text-xs text-muted sm:inline'>
+              · 变更历史
+            </span>
           </div>
         </header>
         <main className='mx-auto max-w-2xl p-6'>
@@ -896,8 +922,8 @@ function DriveChangeHistoryView({
       </div>
 
       {/* Sticky Header (no back button; opens as dedicated page) */}
-      <header className='sticky top-0 z-20 border-b border-separator bg-surface px-4 py-3 md:px-6 lg:flex lg:h-16 lg:items-center lg:py-0'>
-        <div className='mx-auto flex w-full max-w-[1440px] flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between lg:gap-3'>
+      <header className='sticky top-0 z-20 border-b border-separator bg-surface px-4 py-2.5 md:px-6 lg:flex lg:h-14 lg:items-center lg:py-0'>
+        <div className='mx-auto flex w-full max-w-[1440px] flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between lg:gap-4'>
           <div className='flex min-w-0 items-center gap-2.5 lg:flex-1'>
             <div className='flex size-8 shrink-0 items-center justify-center rounded-xl bg-surface-secondary text-foreground'>
               <FileText className='size-4' aria-hidden />
@@ -908,50 +934,86 @@ function DriveChangeHistoryView({
             >
               {item.name}
             </h1>
-            <Chip variant='secondary' className='shrink-0'>
-              变更历史
-            </Chip>
+            <span className='hidden shrink-0 text-xs text-muted sm:inline'>
+              · 变更历史
+            </span>
           </div>
 
-          <Tabs
-            className='w-fit shrink-0'
-            selectedKey={mode}
-            onSelectionChange={(key) =>
-              setMode(String(key) as ChangeHistoryViewMode)
-            }
+          <Toolbar
+            aria-label='视图与对比设置'
+            className='flex shrink-0 flex-wrap items-center gap-2.5'
           >
-            <Tabs.ListContainer>
-              <Tabs.List aria-label='变更查看模式'>
-                <Tabs.Tab id='single'>
-                  单次修改
-                  <Tabs.Indicator />
-                </Tabs.Tab>
-                <Tabs.Tab id='range'>
-                  范围对比
-                  <Tabs.Indicator />
-                </Tabs.Tab>
-                <Tabs.Tab id='feed'>
-                  按次总览
-                  <Tabs.Indicator />
-                </Tabs.Tab>
-              </Tabs.List>
-            </Tabs.ListContainer>
-          </Tabs>
+            <Tabs
+              className='w-fit shrink-0'
+              selectedKey={mode}
+              onSelectionChange={(key) =>
+                setMode(String(key) as ChangeHistoryViewMode)
+              }
+            >
+              <Tabs.ListContainer>
+                <Tabs.List aria-label='变更查看模式'>
+                  <Tabs.Tab id='single' className='md:h-7'>
+                    单次修改
+                    <Tabs.Indicator />
+                  </Tabs.Tab>
+                  <Tabs.Tab id='range' className='md:h-7'>
+                    范围对比
+                    <Tabs.Indicator />
+                  </Tabs.Tab>
+                  <Tabs.Tab id='feed' className='md:h-7'>
+                    按次总览
+                    <Tabs.Indicator />
+                  </Tabs.Tab>
+                </Tabs.List>
+              </Tabs.ListContainer>
+            </Tabs>
+
+            <Separator
+              orientation='vertical'
+              className='hidden h-5 sm:block'
+            />
+
+            <div className='hidden sm:block'>
+              <ToggleButtonGroup
+                aria-label='对比视图'
+                selectionMode='single'
+                disallowEmptySelection
+                selectedKeys={new Set([diffStyle])}
+                onSelectionChange={(keys) => {
+                  const next = [...keys][0]
+                  if (next === 'unified' || next === 'split') {
+                    setDiffStyle(next)
+                  }
+                }}
+              >
+                <ToggleButton id='unified'>统一</ToggleButton>
+                <ToggleButton id='split'>
+                  <ToggleButtonGroup.Separator />
+                  分栏
+                </ToggleButton>
+              </ToggleButtonGroup>
+            </div>
+          </Toolbar>
         </div>
       </header>
 
-      {/* Filter Bar (on bg-background -> form controls use default primary variant) */}
-      <div className='border-b border-separator bg-background px-4 py-2.5 md:px-6'>
-        <div className='mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3'>
-          <div className='flex min-w-0 max-w-full flex-wrap items-center gap-2.5'>
+      {/* Filter Bar (all controls unified to HeroUI standard md height & pill radius) */}
+      <div className='border-b border-separator bg-background px-4 py-2 md:px-6'>
+        <Toolbar
+          aria-label='版本筛选栏'
+          className='mx-auto flex w-full max-w-[1440px] flex-wrap items-center justify-between gap-2.5'
+        >
+          <div className='flex min-w-0 max-w-full flex-wrap items-center gap-2'>
             <div className='max-w-full overflow-x-auto'>
               <ToggleButtonGroup
                 aria-label='时间段筛选'
                 selectionMode='single'
-                disallowEmptySelection
-                size='sm'
                 className='w-max'
-                selectedKeys={new Set([filter.preset])}
+                selectedKeys={
+                  filter.preset === 'custom'
+                    ? new Set<string>()
+                    : new Set([filter.preset])
+                }
                 onSelectionChange={(keys) => {
                   const next = [...keys][0]
                   if (!next) return
@@ -961,11 +1023,11 @@ function DriveChangeHistoryView({
                   }))
                 }}
               >
-                {TIME_PRESETS.map((preset, index) => (
+                {QUICK_TIME_PRESETS.map((preset, index) => (
                   <ToggleButton
                     key={preset.id}
                     id={preset.id}
-                    className='px-2.5 sm:px-3'
+                    className='px-3 sm:px-3.5'
                   >
                     {index > 0 ? <ToggleButtonGroup.Separator /> : null}
                     {preset.label}
@@ -974,96 +1036,182 @@ function DriveChangeHistoryView({
               </ToggleButtonGroup>
             </div>
 
-            {filter.preset === 'custom' ? (
-              <div className='flex flex-wrap items-center gap-1.5 text-xs text-muted'>
-                <Input
-                  type='date'
-                  aria-label='开始日期'
-                  value={filter.dateFrom}
-                  max={filter.dateTo || undefined}
-                  onChange={(event) => {
-                    const nextFrom = event.target.value
-                    setFilter((prev) => ({
-                      ...prev,
-                      dateFrom: nextFrom,
-                      dateTo:
-                        nextFrom && prev.dateTo && nextFrom > prev.dateTo
-                          ? nextFrom
-                          : prev.dateTo,
-                    }))
-                  }}
-                  className='w-36 tabular-nums'
-                />
-                <span>至</span>
-                <Input
-                  type='date'
-                  aria-label='结束日期'
-                  value={filter.dateTo}
-                  min={filter.dateFrom || undefined}
-                  onChange={(event) => {
-                    const nextTo = event.target.value
-                    setFilter((prev) => ({
-                      ...prev,
-                      dateFrom:
-                        nextTo && prev.dateFrom && nextTo < prev.dateFrom
-                          ? nextTo
-                          : prev.dateFrom,
-                      dateTo: nextTo,
-                    }))
-                  }}
-                  className='w-36 tabular-nums'
-                />
-              </div>
-            ) : null}
-
-            <Select
-              aria-label='变更来源筛选'
-              className='w-32'
-              value={filter.source}
-              onChange={(value) =>
-                setFilter((prev) => ({
-                  ...prev,
-                  source: String(value ?? 'all') as ChangeHistorySourceFilter,
-                }))
-              }
+            <Popover
+              isOpen={customDateOpen}
+              onOpenChange={(open) => {
+                if (open) {
+                  setDraftDateFrom(filter.dateFrom)
+                  setDraftDateTo(filter.dateTo || toLocalCalendarDate(new Date()))
+                }
+                setCustomDateOpen(open)
+              }}
             >
-              <Select.Trigger>
-                <Select.Value />
-                <Select.Indicator />
-              </Select.Trigger>
-              <Select.Popover>
-                <ListBox>
+              <Button
+                type='button'
+                variant={filter.preset === 'custom' ? 'secondary' : 'outline'}
+                aria-label='自定义时间段'
+              >
+                <Calendar data-icon='inline-start' aria-hidden />
+                <span className='tabular-nums'>
+                  {filter.preset === 'custom'
+                    ? formatCompactDateRange(filter.dateFrom, filter.dateTo)
+                    : '自定义时段'}
+                </span>
+                <ChevronDown data-icon='inline-end' aria-hidden />
+              </Button>
+              <Popover.Content placement='bottom start' className='w-72'>
+                <Popover.Dialog className='grid gap-3'>
+                  <Popover.Heading className='text-xs font-semibold text-muted'>
+                    自定义时间范围
+                  </Popover.Heading>
+                  <div className='grid gap-2'>
+                    <label className='grid grid-cols-[2.75rem_minmax(0,1fr)] items-center gap-2 text-xs text-muted'>
+                      <span>开始</span>
+                      <Input
+                        type='date'
+                        variant='secondary'
+                        aria-label='开始日期'
+                        value={draftDateFrom}
+                        max={draftDateTo || undefined}
+                        onChange={(event) => {
+                          const nextFrom = event.target.value
+                          setDraftDateFrom(nextFrom)
+                          if (nextFrom && draftDateTo && nextFrom > draftDateTo) {
+                            setDraftDateTo(nextFrom)
+                          }
+                        }}
+                        className='w-full tabular-nums'
+                      />
+                    </label>
+                    <label className='grid grid-cols-[2.75rem_minmax(0,1fr)] items-center gap-2 text-xs text-muted'>
+                      <span>结束</span>
+                      <Input
+                        type='date'
+                        variant='secondary'
+                        aria-label='结束日期'
+                        value={draftDateTo}
+                        min={draftDateFrom || undefined}
+                        onChange={(event) => {
+                          const nextTo = event.target.value
+                          setDraftDateTo(nextTo)
+                          if (nextTo && draftDateFrom && nextTo < draftDateFrom) {
+                            setDraftDateFrom(nextTo)
+                          }
+                        }}
+                        className='w-full tabular-nums'
+                      />
+                    </label>
+                  </div>
+                  <div className='flex items-center justify-end gap-2'>
+                    <Button
+                      type='button'
+                      variant='ghost'
+                      size='sm'
+                      onPress={() => {
+                        setFilter((prev) => ({
+                          ...prev,
+                          preset: 'all',
+                          dateFrom: '',
+                          dateTo: toLocalCalendarDate(new Date()),
+                        }))
+                        setCustomDateOpen(false)
+                      }}
+                    >
+                      清空
+                    </Button>
+                    <Button
+                      type='button'
+                      variant='primary'
+                      size='sm'
+                      onPress={() => {
+                        setFilter((prev) => ({
+                          ...prev,
+                          preset: 'custom',
+                          dateFrom: draftDateFrom,
+                          dateTo: draftDateTo,
+                        }))
+                        setCustomDateOpen(false)
+                      }}
+                    >
+                      应用
+                    </Button>
+                  </div>
+                </Popover.Dialog>
+              </Popover.Content>
+            </Popover>
+
+            <Dropdown>
+              <Button
+                type='button'
+                variant={filter.source === 'all' ? 'outline' : 'secondary'}
+                aria-label='变更来源筛选'
+              >
+                <Filter data-icon='inline-start' aria-hidden />
+                <span>
+                  {filter.source === 'all'
+                    ? '来源：全部'
+                    : `来源：${SOURCE_OPTIONS.find((o) => o.id === filter.source)?.label ?? '全部'}`}
+                </span>
+                <ChevronDown data-icon='inline-end' aria-hidden />
+              </Button>
+              <Dropdown.Popover placement='bottom start' className='min-w-36'>
+                <Dropdown.Menu
+                  aria-label='变更来源'
+                  selectionMode='single'
+                  disallowEmptySelection
+                  selectedKeys={new Set([filter.source])}
+                  onSelectionChange={(keys) => {
+                    const next = [...keys][0]
+                    if (!next) return
+                    setFilter((prev) => ({
+                      ...prev,
+                      source: String(next) as ChangeHistorySourceFilter,
+                    }))
+                  }}
+                >
                   {SOURCE_OPTIONS.map((option) => (
-                    <ListBox.Item
+                    <Dropdown.Item
                       key={option.id}
                       id={option.id}
                       textValue={option.label}
                     >
-                      {option.label}
-                      <ListBox.ItemIndicator />
-                    </ListBox.Item>
+                      <Label>{option.label}</Label>
+                      <Dropdown.ItemIndicator />
+                    </Dropdown.Item>
                   ))}
-                </ListBox>
-              </Select.Popover>
-            </Select>
+                </Dropdown.Menu>
+              </Dropdown.Popover>
+            </Dropdown>
+
+            {filter.preset !== 'all' || filter.source !== 'all' ? (
+              <Button
+                type='button'
+                variant='ghost'
+                onPress={() =>
+                  setFilter({
+                    preset: 'all',
+                    dateFrom: '',
+                    dateTo: toLocalCalendarDate(new Date()),
+                    source: 'all',
+                  })
+                }
+              >
+                <RotateCcw data-icon='inline-start' aria-hidden />
+                重置
+              </Button>
+            ) : null}
           </div>
 
-          <div className='flex flex-wrap items-center gap-3'>
-            <span className='text-xs tabular-nums text-muted'>
-              命中 {filteredVersionsDesc.length} / {totalVersionCount} 个版本
-            </span>
-            <Button
-              type='button'
-              variant='secondary'
-              size='sm'
-              isDisabled={comparableFilteredDesc.length === 0}
-              onPress={handleApplyCumulativeRange}
-            >
-              <GitCompareArrows className='size-4' aria-hidden />
-              查看该时段累计变更
-            </Button>
-          </div>
-        </div>
+          <Button
+            type='button'
+            variant='secondary'
+            isDisabled={comparableFilteredDesc.length === 0}
+            onPress={handleApplyCumulativeRange}
+          >
+            <GitCompareArrows data-icon='inline-start' aria-hidden />
+            查看该时段累计变更
+          </Button>
+        </Toolbar>
       </div>
 
       {/* Main Workspace */}
@@ -1071,11 +1219,16 @@ function DriveChangeHistoryView({
         {/* Left Commit Timeline Rail */}
         <aside
           aria-label='版本时间线'
-          className='flex flex-col overflow-hidden rounded-2xl border border-separator bg-surface shadow-surface lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)]'
+          className='flex flex-col overflow-hidden rounded-2xl border border-separator bg-surface shadow-surface lg:sticky lg:top-[4.5rem] lg:max-h-[calc(100vh-5.5rem)]'
         >
           <div className='flex items-center justify-between gap-2 border-b border-separator px-4 py-3'>
-            <span className='text-sm font-semibold tabular-nums text-foreground'>
-              变更时间线（{filteredVersionsDesc.length}）
+            <span className='flex items-center gap-1.5 text-sm font-semibold tabular-nums text-foreground'>
+              <span>变更时间线</span>
+              <span className='text-xs font-medium text-muted'>
+                {filter.preset !== 'all' || filter.source !== 'all'
+                  ? `${filteredVersionsDesc.length} / ${totalVersionCount}`
+                  : `${totalVersionCount}`}
+              </span>
             </span>
             {mode === 'feed' ? (
               <Button
@@ -1360,7 +1513,7 @@ function DriveChangeHistoryView({
                 该时间段内没有可对比的变更记录
               </p>
               <p className='mt-1 text-xs text-muted'>
-                可切换至「创建至今」或清空来源筛选查看完整变更历史。
+                可切换至「全部」或重置筛选查看完整变更历史。
               </p>
             </div>
           ) : mode === 'single' && activeSelectedVersion ? (
@@ -1427,6 +1580,7 @@ function DriveChangeHistoryView({
                   </span>
                 </div>
                 <DiffControlsBar
+                  className='sm:hidden'
                   diffStyle={diffStyle}
                   onDiffStyleChange={setDiffStyle}
                 />
@@ -1520,12 +1674,14 @@ function DriveChangeHistoryView({
 function DiffControlsBar({
   diffStyle,
   onDiffStyleChange,
+  className,
 }: {
   readonly diffStyle: ChangeHistoryDiffStyle
   readonly onDiffStyleChange: (style: ChangeHistoryDiffStyle) => void
+  readonly className?: string
 }) {
   return (
-    <div className='flex flex-wrap items-center gap-2'>
+    <div className={cn('flex flex-wrap items-center gap-2', className)}>
       <ToggleButtonGroup
         aria-label='对比视图'
         selectionMode='single'
@@ -1725,7 +1881,7 @@ const SingleDiffCard = memo(function SingleDiffCard({
   return (
     <article
       id={id}
-      className='scroll-mt-28 overflow-hidden rounded-2xl border border-separator bg-surface shadow-surface lg:scroll-mt-20'
+      className='scroll-mt-24 overflow-hidden rounded-2xl border border-separator bg-surface shadow-surface lg:scroll-mt-[4.5rem]'
     >
       <div className='flex flex-wrap items-center justify-between gap-3 border-b border-separator px-4 py-3'>
         <div className='flex min-w-0 flex-col gap-1'>
@@ -1776,6 +1932,7 @@ const SingleDiffCard = memo(function SingleDiffCard({
         <div className='flex flex-wrap items-center gap-2'>
           {showControls ? (
             <DiffControlsBar
+              className='sm:hidden'
               diffStyle={diffStyle}
               onDiffStyleChange={onDiffStyleChange}
             />
@@ -1950,6 +2107,7 @@ const RangeDiffCard = memo(function RangeDiffCard({
             </Button>
           ) : null}
           <DiffControlsBar
+            className='sm:hidden'
             diffStyle={diffStyle}
             onDiffStyleChange={onDiffStyleChange}
           />
