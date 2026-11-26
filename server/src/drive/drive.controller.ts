@@ -2010,6 +2010,110 @@ export class DrivePublicController {
     await this.exportSharePdf({ shareId, itemId, request, response })
   }
 
+  @Get("/api/drive/browser/shares/:shareId/versions")
+  @Throttle(driveItemReadThrottle)
+  @Header("Cache-Control", "no-store")
+  listShareRootFileVersions(
+    @Param("shareId") shareId: string,
+    @Query("offset") offset: string | undefined,
+    @Query("limit") limit: string | undefined,
+    @Req() request: Request,
+  ) {
+    return this.drive.listShareFileVersions({
+      shareId,
+      cookie: readDriveAccessCookie(request, { kind: "share", publicId: shareId }),
+      offset: parseOptionalNonNegativeInteger(offset, "offset"),
+      limit: parseOptionalNonNegativeInteger(limit, "limit"),
+    })
+  }
+
+  @Get("/api/drive/browser/shares/:shareId/items/:itemId/versions")
+  @Throttle(driveItemReadThrottle)
+  @Header("Cache-Control", "no-store")
+  listShareItemFileVersions(
+    @Param("shareId") shareId: string,
+    @Param("itemId") itemId: string,
+    @Query("offset") offset: string | undefined,
+    @Query("limit") limit: string | undefined,
+    @Req() request: Request,
+  ) {
+    return this.drive.listShareFileVersions({
+      shareId,
+      itemId,
+      cookie: readDriveAccessCookie(request, { kind: "share", publicId: shareId }),
+      offset: parseOptionalNonNegativeInteger(offset, "offset"),
+      limit: parseOptionalNonNegativeInteger(limit, "limit"),
+    })
+  }
+
+  @Get("/api/drive/browser/shares/:shareId/versions/:versionId/content")
+  @Throttle(driveItemReadThrottle)
+  @Header("Cache-Control", "no-store")
+  getShareRootFileVersionContent(
+    @Param("shareId") shareId: string,
+    @Param("versionId") versionId: string,
+    @Req() request: Request,
+  ) {
+    return this.drive.getShareFileVersionContent({
+      shareId,
+      versionId,
+      cookie: readDriveAccessCookie(request, { kind: "share", publicId: shareId }),
+    })
+  }
+
+  @Get("/api/drive/browser/shares/:shareId/items/:itemId/versions/:versionId/content")
+  @Throttle(driveItemReadThrottle)
+  @Header("Cache-Control", "no-store")
+  getShareItemFileVersionContent(
+    @Param("shareId") shareId: string,
+    @Param("itemId") itemId: string,
+    @Param("versionId") versionId: string,
+    @Req() request: Request,
+  ) {
+    return this.drive.getShareFileVersionContent({
+      shareId,
+      itemId,
+      versionId,
+      cookie: readDriveAccessCookie(request, { kind: "share", publicId: shareId }),
+    })
+  }
+
+  @Get("/api/drive/browser/shares/:shareId/versions/:versionId/download")
+  @Throttle(driveItemReadThrottle)
+  async downloadShareRootFileVersion(
+    @Param("shareId") shareId: string,
+    @Param("versionId") versionId: string,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    const download = await this.drive.openShareFileVersionDownload({
+      shareId,
+      versionId,
+      cookie: readDriveAccessCookie(request, { kind: "share", publicId: shareId }),
+    })
+    if (download.passwordProtected) setProtectedShareContentCacheHeaders(response)
+    await sendDriveFileDownload(response, download)
+  }
+
+  @Get("/api/drive/browser/shares/:shareId/items/:itemId/versions/:versionId/download")
+  @Throttle(driveItemReadThrottle)
+  async downloadShareItemFileVersion(
+    @Param("shareId") shareId: string,
+    @Param("itemId") itemId: string,
+    @Param("versionId") versionId: string,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    const download = await this.drive.openShareFileVersionDownload({
+      shareId,
+      itemId,
+      versionId,
+      cookie: readDriveAccessCookie(request, { kind: "share", publicId: shareId }),
+    })
+    if (download.passwordProtected) setProtectedShareContentCacheHeaders(response)
+    await sendDriveFileDownload(response, download)
+  }
+
   @Get("/api/drive/browser/shares/:shareId/annotations")
   @Header("Cache-Control", "no-store")
   async listShareRootAnnotations(@Param("shareId") shareId: string, @Req() request: Request) {

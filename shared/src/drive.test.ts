@@ -38,6 +38,7 @@ import {
   buildOwnerDriveDownloadUrl,
   buildOwnerDriveRenderUrl,
   buildShareDriveBrowserUrl,
+  buildShareDriveChangesUrl,
   buildShareDriveDownloadUrl,
   buildShareDriveReaderUrl,
   buildShareDriveRenderUrl,
@@ -224,6 +225,8 @@ describe("drive URL helpers", () => {
   it("builds share browser URLs with root and child item ids", () => {
     expect(buildShareDriveBrowserUrl("shr/a")).toBe("/share/shr%2Fa")
     expect(buildShareDriveBrowserUrl("shr/a", "child/b")).toBe("/share/shr%2Fa/items/child%2Fb")
+    expect(buildShareDriveChangesUrl("shr/a")).toBe("/share/shr%2Fa/changes")
+    expect(buildShareDriveChangesUrl("shr/a", "child/b")).toBe("/share/shr%2Fa/items/child%2Fb/changes")
     expect(buildShareDriveReaderUrl("shr/a")).toBe("/share/shr%2Fa/reader")
     expect(buildShareDriveReaderUrl("shr/a", "child/b")).toBe("/share/shr%2Fa/items/child%2Fb/reader")
     expect(buildShareDriveDownloadUrl("shr/a")).toBe("/share/shr%2Fa/download")

@@ -415,13 +415,13 @@ Before deleting a file, folder, public asset, trash item, or disabling a share, 
 
 Shares use `/share/...` and let others browse files and folders, render previewable HTML, download content, and, when the owner chooses an editable mode, edit supported text files after login. HTML shares are live links to the current Drive file, not static site snapshots.
 
-Share editors cannot see version history through public share links. Editable shares update the owner's Drive file and create normal file versions owned by the file owner.
+Anyone with access to a shared Drive file can view its version history, read text change history diffs, and download historical versions through the share link (including password-protected shares after unlock). Only the file owner can restore a file to a previous version or delete historical versions. Editable shares update the owner's Drive file and create normal file versions owned by the file owner.
 
 Sites use `/sites/<siteId>/` and are read-only static snapshots copied from a Drive folder. Site access settings do not change Drive shares, Drive item permissions, or public asset URLs.
 
 Drive organization changes can move many user files. Always preview first, then apply by `planId` only after the user has confirmed. If apply reports that the Drive changed, refresh the tree and create a new preview.
 
-File versions are full-copy history for owned Drive files. All historical versions are retained until explicitly deleted. Public share links always point to the current file and do not expose version history. Restoring a version creates a new current version; deleting a historical version cannot be undone. Versions marked `deletePending` are cleanup placeholders and are not actionable.
+File versions are full-copy history for owned Drive files. All historical versions are retained until explicitly deleted. Public share links expose read-only version history and text change diffs for shared files, while restoring or deleting versions remains owner-only. Restoring a version creates a new current version; deleting a historical version cannot be undone. Versions marked `deletePending` are cleanup placeholders and are not actionable.
 
 Public asset access logs are admin-only and are not available through MCP. Do not invent or request access-log tools.
 

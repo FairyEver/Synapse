@@ -21,6 +21,7 @@ import {
 } from '@tanstack/react-query'
 import {
   isDriveTextDiffPreviewKind,
+  type DriveBrowserSnapshotDto,
   type DriveFileVersionContentDto,
   type DriveFileVersionDto,
 } from '@synapse/shared'
@@ -32,11 +33,19 @@ import {
   Loader2,
   RotateCcw,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { RelativeTime } from '@/components/relative-time'
 import { useDocumentTitle } from '@/hooks/use-document-title'
 import { cn } from '@/lib/utils'
+import {
+  DriveBrowserPasswordForm,
+  DriveShareEntryLayout,
+  DriveShareEntryLoading,
+  DriveShareErrorState,
+  DriveShareInvalidState,
+} from '../drive-browser-page'
+import { useDriveBrowser } from '../use-drive-browser'
 import { formatDriveBrowserBytes } from '../shared/drive-format'
 import {
   trackedDriveBrowserApi as driveBrowserApi,
@@ -90,22 +99,230 @@ const SOURCE_OPTIONS: ReadonlyArray<{
   { id: 'restore', label: '恢复' },
 ]
 
-export function DriveChangeHistoryPage({
-  itemId,
-}: {
-  readonly itemId: string
-}) {
+export type DriveChangeHistoryPageProps =
+  | {
+      readonly context?: 'owner'
+      readonly itemId: string
+    }
+  | {
+      readonly context: 'share'
+      readonly shareId: string
+      readonly itemId?: string
+      readonly initialPassword?: string
+      readonly onInitialPasswordConsumed?: () => void
+    }
+
+type ChangeHistorySource =
+  | {
+      readonly kind: 'owner'
+      readonly itemId: string
+    }
+  | {
+      readonly kind: 'share'
+      readonly shareId: string
+      readonly shareItemId: string | null
+      readonly itemId: string
+    }
+
+export function DriveChangeHistoryPage(props: DriveChangeHistoryPageProps) {
+  if (props.context === 'share') {
+    return (
+      <DriveTelemetryBoundary scope='share'>
+        <ShareDriveChangeHistoryLoader
+          shareId={props.shareId}
+          itemId={props.itemId}
+          initialPassword={props.initialPassword}
+          onInitialPasswordConsumed={props.onInitialPasswordConsumed}
+        />
+      </DriveTelemetryBoundary>
+    )
+  }
   return (
     <DriveTelemetryBoundary scope='owner'>
-      <DriveChangeHistoryPageContent itemId={itemId} />
+      <OwnerDriveChangeHistoryLoader itemId={props.itemId} />
     </DriveTelemetryBoundary>
   )
 }
 
-function DriveChangeHistoryPageContent({
+function OwnerDriveChangeHistoryLoader({
   itemId,
 }: {
   readonly itemId: string
+}) {
+  const queryClient = useQueryClient()
+  const itemQuery = useQuery({
+    queryKey: ['drive-change-history-item', itemId],
+    queryFn: () => driveBrowserApi.getOwnerItem(itemId, 'standalone'),
+  })
+
+  if (itemQuery.isLoading) {
+    return (
+      <div className='min-h-screen bg-background'>
+        <div className='border-b border-separator bg-surface px-6 py-4'>
+          <Skeleton className='h-6 w-64' />
+        </div>
+        <div className='mx-auto grid max-w-[1440px] gap-4 p-6 lg:grid-cols-[320px_minmax(0,1fr)]'>
+          <Skeleton className='h-96 rounded-2xl' />
+          <Skeleton className='h-96 rounded-2xl' />
+        </div>
+      </div>
+    )
+  }
+
+  if (itemQuery.error instanceof Error || !itemQuery.data?.current) {
+    return (
+      <div className='flex min-h-screen items-center justify-center bg-background p-6'>
+        <div className='w-full max-w-md'>
+          <Alert status='danger'>
+            <Alert.Indicator />
+            <Alert.Content>
+              <Alert.Title>无法加载变更历史</Alert.Title>
+              <Alert.Description>
+                <p>
+                  {itemQuery.error instanceof Error
+                    ? itemQuery.error.message
+                    : '文档不存在或无权访问。'}
+                </p>
+                <div className='mt-3'>
+                  <Button
+                    type='button'
+                    variant='outline'
+                    size='sm'
+                    onPress={() => void itemQuery.refetch()}
+                  >
+                    重试
+                  </Button>
+                </div>
+              </Alert.Description>
+            </Alert.Content>
+          </Alert>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <DriveChangeHistoryView
+      snapshot={itemQuery.data}
+      source={{ kind: 'owner', itemId }}
+      canRestore
+      onRestored={() => {
+        void queryClient.invalidateQueries({
+          queryKey: ['drive-change-history-item', itemId],
+        })
+      }}
+    />
+  )
+}
+
+function ShareDriveChangeHistoryLoader({
+  shareId,
+  itemId,
+  initialPassword,
+  onInitialPasswordConsumed,
+}: {
+  readonly shareId: string
+  readonly itemId?: string
+  readonly initialPassword?: string
+  readonly onInitialPasswordConsumed?: () => void
+}) {
+  const state = useDriveBrowser({
+    context: 'share',
+    shareId,
+    itemId,
+    initialPassword,
+  })
+  const shareTargetKey = `${shareId}:${itemId ?? ''}`
+  const [initialPasswordRejectedKey, setInitialPasswordRejectedKey] = useState<
+    string | null
+  >(null)
+  const consumedInitialPasswordKeyRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (!initialPassword) {
+      consumedInitialPasswordKeyRef.current = null
+      return
+    }
+    if (state.status !== 'ready' && state.status !== 'passwordRequired') return
+    if (consumedInitialPasswordKeyRef.current === shareTargetKey) return
+    consumedInitialPasswordKeyRef.current = shareTargetKey
+    if (
+      state.status === 'passwordRequired' &&
+      initialPasswordRejectedKey !== shareTargetKey
+    ) {
+      setInitialPasswordRejectedKey(shareTargetKey)
+    }
+    onInitialPasswordConsumed?.()
+  }, [
+    initialPassword,
+    initialPasswordRejectedKey,
+    onInitialPasswordConsumed,
+    shareTargetKey,
+    state.status,
+  ])
+
+  useEffect(() => {
+    if (state.status === 'ready' && initialPasswordRejectedKey !== null) {
+      setInitialPasswordRejectedKey(null)
+    }
+  }, [initialPasswordRejectedKey, state.status])
+
+  if (state.status !== 'ready') {
+    return (
+      <DriveShareEntryLayout>
+        {state.status === 'loading' ? <DriveShareEntryLoading /> : null}
+        {state.status === 'invalidShare' ? <DriveShareInvalidState /> : null}
+        {state.status === 'error' ? (
+          <DriveShareErrorState
+            message={state.message}
+            retrying={state.retrying}
+            onRetry={state.retry}
+          />
+        ) : null}
+        {state.status === 'passwordRequired' ? (
+          <DriveBrowserPasswordForm
+            message={state.message}
+            unlocking={state.unlocking}
+            unlockError={
+              state.unlockError ??
+              (initialPasswordRejectedKey === shareTargetKey
+                ? state.message
+                : null)
+            }
+            onUnlock={state.unlock}
+          />
+        ) : null}
+      </DriveShareEntryLayout>
+    )
+  }
+
+  return (
+    <DriveChangeHistoryView
+      snapshot={state.snapshot}
+      source={{
+        kind: 'share',
+        shareId,
+        shareItemId: itemId ?? null,
+        itemId: state.snapshot.current.id,
+      }}
+      canRestore={Boolean(state.snapshot.isOwner)}
+      onRestored={() => {
+        void state.reload().catch(() => undefined)
+      }}
+    />
+  )
+}
+
+function DriveChangeHistoryView({
+  snapshot,
+  source,
+  canRestore,
+  onRestored,
+}: {
+  readonly snapshot: DriveBrowserSnapshotDto
+  readonly source: ChangeHistorySource
+  readonly canRestore: boolean
+  readonly onRestored: () => void
 }) {
   const queryClient = useQueryClient()
   const [mode, setMode] = useState<ChangeHistoryViewMode>('single')
@@ -137,26 +354,37 @@ function DriveChangeHistoryPageContent({
     null
   )
 
-  const itemQuery = useQuery({
-    queryKey: ['drive-change-history-item', itemId],
-    queryFn: () => driveBrowserApi.getOwnerItem(itemId, 'standalone'),
-  })
-
-  const item = itemQuery.data?.current ?? null
+  const item = snapshot.current
   const supportsTextDiff =
-    item !== null &&
-    item.type === 'file' &&
-    isDriveTextDiffPreviewKind(item.previewKind)
+    item.type === 'file' && isDriveTextDiffPreviewKind(item.previewKind)
 
-  useDocumentTitle(item ? `${item.name} · 变更历史` : '变更历史')
+  useDocumentTitle(`${item.name} · 变更历史`)
+
+  const versionsQueryKey = useMemo(
+    () =>
+      source.kind === 'share'
+        ? (['drive-file-versions', 'share', source.shareId, source.shareItemId, source.itemId] as const)
+        : (['drive-file-versions', source.itemId] as const),
+    [source]
+  )
+
+  const getDownloadUrl = (versionId: string) =>
+    source.kind === 'share'
+      ? driveFileVersionsApi.shareDownloadUrl(source.shareId, source.shareItemId, versionId)
+      : driveFileVersionsApi.downloadUrl(source.itemId, versionId)
 
   const versionsQuery = useInfiniteQuery({
-    queryKey: ['drive-file-versions', itemId],
+    queryKey: versionsQueryKey,
     queryFn: ({ pageParam }) =>
-      driveFileVersionsApi.list(itemId, {
-        offset: pageParam,
-        limit: VERSION_PAGE_SIZE,
-      }),
+      source.kind === 'share'
+        ? driveFileVersionsApi.listShare(source.shareId, source.shareItemId, {
+            offset: pageParam,
+            limit: VERSION_PAGE_SIZE,
+          })
+        : driveFileVersionsApi.list(source.itemId, {
+            offset: pageParam,
+            limit: VERSION_PAGE_SIZE,
+          }),
     initialPageParam: 0,
     getNextPageParam: (lastPage) => lastPage.page.nextOffset ?? undefined,
     enabled: supportsTextDiff,
@@ -325,8 +553,14 @@ function DriveChangeHistoryPageContent({
 
   const contentQueries = useQueries({
     queries: neededVersionIds.map((versionId) => ({
-      queryKey: ['drive-file-version-content', itemId, versionId] as const,
-      queryFn: () => driveFileVersionsApi.getContent(itemId, versionId),
+      queryKey:
+        source.kind === 'share'
+          ? (['drive-file-version-content', 'share', source.shareId, source.shareItemId, versionId] as const)
+          : (['drive-file-version-content', source.itemId, versionId] as const),
+      queryFn: () =>
+        source.kind === 'share'
+          ? driveFileVersionsApi.getShareContent(source.shareId, source.shareItemId, versionId)
+          : driveFileVersionsApi.getContent(source.itemId, versionId),
       staleTime: Number.POSITIVE_INFINITY,
       gcTime: 1000 * 60 * 30,
       retry: false,
@@ -359,16 +593,14 @@ function DriveChangeHistoryPageContent({
 
   const restoreMutation = useMutation({
     mutationFn: (versionId: string) =>
-      driveFileVersionsApi.restore(itemId, versionId),
+      driveFileVersionsApi.restore(source.itemId, versionId),
     onSuccess: () => {
       setRestoreTarget(null)
       setPendingRestorePrevLatestId(comparableAllDesc[0]?.id ?? '')
       void queryClient.invalidateQueries({
-        queryKey: ['drive-file-versions', itemId],
+        queryKey: versionsQueryKey,
       })
-      void queryClient.invalidateQueries({
-        queryKey: ['drive-change-history-item', itemId],
-      })
+      onRestored()
       toast.success('已恢复为当前版本')
     },
     onError: (error: Error) => toast.danger(error.message),
@@ -431,52 +663,6 @@ function DriveChangeHistoryPageContent({
       setFeedLimit(feedIndex + 1)
     }
     setPendingScrollFeedVersionId(version.id)
-  }
-
-  if (itemQuery.isLoading) {
-    return (
-      <div className='min-h-screen bg-background'>
-        <div className='border-b border-separator bg-surface px-6 py-4'>
-          <Skeleton className='h-6 w-64' />
-        </div>
-        <div className='mx-auto grid max-w-[1440px] gap-4 p-6 lg:grid-cols-[320px_minmax(0,1fr)]'>
-          <Skeleton className='h-96 rounded-2xl' />
-          <Skeleton className='h-96 rounded-2xl' />
-        </div>
-      </div>
-    )
-  }
-
-  if (itemQuery.error instanceof Error || !item) {
-    return (
-      <div className='flex min-h-screen items-center justify-center bg-background p-6'>
-        <div className='w-full max-w-md'>
-          <Alert status='danger'>
-            <Alert.Indicator />
-            <Alert.Content>
-              <Alert.Title>无法加载变更历史</Alert.Title>
-              <Alert.Description>
-                <p>
-                  {itemQuery.error instanceof Error
-                    ? itemQuery.error.message
-                    : '文档不存在或无权访问。'}
-                </p>
-                <div className='mt-3'>
-                  <Button
-                    type='button'
-                    variant='outline'
-                    size='sm'
-                    onPress={() => void itemQuery.refetch()}
-                  >
-                    重试
-                  </Button>
-                </div>
-              </Alert.Description>
-            </Alert.Content>
-          </Alert>
-        </div>
-      </div>
-    )
   }
 
   if (!supportsTextDiff) {
@@ -1033,7 +1219,7 @@ function DriveChangeHistoryPageContent({
             </div>
           ) : mode === 'single' && activeSelectedVersion ? (
             <SingleDiffCard
-              itemId={itemId}
+              getDownloadUrl={getDownloadUrl}
               current={activeSelectedVersion}
               previous={selectedPrevious}
               hasMoreOlder={hasMoreOlder}
@@ -1047,11 +1233,11 @@ function DriveChangeHistoryPageContent({
               onDiffStyleChange={setDiffStyle}
               onToggleShowFull={() => setShowFull((prev) => !prev)}
               onExpandGap={handleExpandGap}
-              onRestore={setRestoreTarget}
+              onRestore={canRestore ? setRestoreTarget : undefined}
             />
           ) : mode === 'range' && activeTargetVersion ? (
             <RangeDiffCard
-              itemId={itemId}
+              getDownloadUrl={getDownloadUrl}
               base={activeBaseVersion}
               target={activeTargetVersion}
               incompleteRangeBase={incompleteRangeBase && hasMoreOlder}
@@ -1065,7 +1251,7 @@ function DriveChangeHistoryPageContent({
               onDiffStyleChange={setDiffStyle}
               onToggleShowFull={() => setShowFull((prev) => !prev)}
               onExpandGap={handleExpandGap}
-              onRestore={setRestoreTarget}
+              onRestore={canRestore ? setRestoreTarget : undefined}
             />
           ) : (
             <>
@@ -1091,7 +1277,7 @@ function DriveChangeHistoryPageContent({
                 <SingleDiffCard
                   key={version.id}
                   id={`change-feed-${version.id}`}
-                  itemId={itemId}
+                  getDownloadUrl={getDownloadUrl}
                   current={version}
                   previous={findPreviousComparableVersion(
                     allVersionsDesc,
@@ -1109,7 +1295,7 @@ function DriveChangeHistoryPageContent({
                   onDiffStyleChange={setDiffStyle}
                   onToggleShowFull={() => setShowFull((prev) => !prev)}
                   onExpandGap={handleExpandGap}
-                  onRestore={setRestoreTarget}
+                  onRestore={canRestore ? setRestoreTarget : undefined}
                 />
               ))}
 
@@ -1133,7 +1319,7 @@ function DriveChangeHistoryPageContent({
         </section>
       </main>
 
-      {restoreTarget ? (
+      {canRestore && restoreTarget ? (
         <ConfirmDialog
           contentProps={{ 'data-drive-telemetry-scope': 'portal' }}
           open
@@ -1287,7 +1473,7 @@ function VersionDiffBody({
 
 function SingleDiffCard({
   id,
-  itemId,
+  getDownloadUrl,
   current,
   previous,
   hasMoreOlder,
@@ -1305,7 +1491,7 @@ function SingleDiffCard({
   onRestore,
 }: {
   readonly id?: string
-  readonly itemId: string
+  readonly getDownloadUrl: (versionId: string) => string
   readonly current: DriveFileVersionDto
   readonly previous: DriveFileVersionDto | null
   readonly hasMoreOlder: boolean
@@ -1320,7 +1506,7 @@ function SingleDiffCard({
   readonly onDiffStyleChange: (style: ChangeHistoryDiffStyle) => void
   readonly onToggleShowFull: () => void
   readonly onExpandGap: (gapKey: string) => void
-  readonly onRestore: (version: DriveFileVersionDto) => void
+  readonly onRestore?: (version: DriveFileVersionDto) => void
 }) {
   const needsOlderVersion = previous === null && hasMoreOlder
   const prevState = previous ? contentStateById.get(previous.id) : null
@@ -1405,13 +1591,13 @@ function SingleDiffCard({
             />
           ) : null}
           <a
-            href={driveFileVersionsApi.downloadUrl(itemId, current.id)}
+            href={getDownloadUrl(current.id)}
             className={buttonVariants({ variant: 'ghost', size: 'sm' })}
           >
             <Download className='size-4' aria-hidden />
             下载 v{current.versionNumber}
           </a>
-          {!current.isCurrent ? (
+          {!current.isCurrent && onRestore ? (
             <Button
               type='button'
               variant='outline'
@@ -1465,7 +1651,7 @@ function SingleDiffCard({
 }
 
 function RangeDiffCard({
-  itemId,
+  getDownloadUrl,
   base,
   target,
   incompleteRangeBase,
@@ -1481,7 +1667,7 @@ function RangeDiffCard({
   onExpandGap,
   onRestore,
 }: {
-  readonly itemId: string
+  readonly getDownloadUrl: (versionId: string) => string
   readonly base: DriveFileVersionDto | null
   readonly target: DriveFileVersionDto
   readonly incompleteRangeBase: boolean
@@ -1495,7 +1681,7 @@ function RangeDiffCard({
   readonly onDiffStyleChange: (style: ChangeHistoryDiffStyle) => void
   readonly onToggleShowFull: () => void
   readonly onExpandGap: (gapKey: string) => void
-  readonly onRestore: (version: DriveFileVersionDto) => void
+  readonly onRestore?: (version: DriveFileVersionDto) => void
 }) {
   const baseState = base ? contentStateById.get(base.id) : null
   const targetState = contentStateById.get(target.id)
@@ -1583,13 +1769,13 @@ function RangeDiffCard({
             onToggleShowFull={onToggleShowFull}
           />
           <a
-            href={driveFileVersionsApi.downloadUrl(itemId, target.id)}
+            href={getDownloadUrl(target.id)}
             className={buttonVariants({ variant: 'ghost', size: 'sm' })}
           >
             <Download className='size-4' aria-hidden />
             下载 v{target.versionNumber}
           </a>
-          {!target.isCurrent ? (
+          {!target.isCurrent && onRestore ? (
             <Button
               type='button'
               variant='outline'

@@ -17,6 +17,7 @@ import {
 } from '@tanstack/react-query'
 import {
   buildOwnerDriveChangesUrl,
+  buildShareDriveChangesUrl,
   type DriveFileVersionDto,
   type DriveFileVersionSource,
 } from '@synapse/shared'
@@ -46,9 +47,17 @@ type ConfirmTarget =
       version: DriveFileVersionDto
     }
   | null
+export type DriveFileVersionShareContext = {
+  readonly shareId: string
+  readonly itemId?: string | null
+}
+
 export function DriveFileVersionsDialog({
   itemId,
   open,
+  shareContext,
+  canRestore,
+  canDelete,
   canViewChangeHistory = false,
   hasUnsavedChanges = false,
   onChanged,
@@ -56,6 +65,9 @@ export function DriveFileVersionsDialog({
 }: {
   readonly itemId: string
   readonly open: boolean
+  readonly shareContext?: DriveFileVersionShareContext
+  readonly canRestore?: boolean
+  readonly canDelete?: boolean
   readonly canViewChangeHistory?: boolean
   readonly hasUnsavedChanges?: boolean
   readonly onChanged?: () => void | Promise<unknown>
@@ -63,13 +75,31 @@ export function DriveFileVersionsDialog({
 }) {
   const queryClient = useQueryClient()
   const [confirmTarget, setConfirmTarget] = useState<ConfirmTarget>(null)
+  const isShare = Boolean(shareContext)
+  const effectiveCanRestore = canRestore ?? !isShare
+  const effectiveCanDelete = canDelete ?? !isShare
+  const versionsQueryKey = shareContext
+    ? ['drive-file-versions', 'share', shareContext.shareId, shareContext.itemId ?? null, itemId]
+    : ['drive-file-versions', itemId]
+  const changeHistoryUrl = shareContext
+    ? buildShareDriveChangesUrl(shareContext.shareId, shareContext.itemId)
+    : buildOwnerDriveChangesUrl(itemId)
+  const getDownloadUrl = (versionId: string) =>
+    shareContext
+      ? driveFileVersionsApi.shareDownloadUrl(shareContext.shareId, shareContext.itemId, versionId)
+      : driveFileVersionsApi.downloadUrl(itemId, versionId)
   const versionsQuery = useInfiniteQuery({
-    queryKey: ['drive-file-versions', itemId],
+    queryKey: versionsQueryKey,
     queryFn: ({ pageParam }) =>
-      driveFileVersionsApi.list(itemId, {
-        offset: pageParam,
-        limit: versionPageSize,
-      }),
+      shareContext
+        ? driveFileVersionsApi.listShare(shareContext.shareId, shareContext.itemId, {
+            offset: pageParam,
+            limit: versionPageSize,
+          })
+        : driveFileVersionsApi.list(itemId, {
+            offset: pageParam,
+            limit: versionPageSize,
+          }),
     initialPageParam: 0,
     getNextPageParam: (lastPage) => lastPage.page.nextOffset ?? undefined,
     enabled: open,
@@ -77,7 +107,7 @@ export function DriveFileVersionsDialog({
   const versions = versionsQuery.data?.pages.flatMap((page) => page.items) ?? []
   const invalidateVersionState = () => {
     void queryClient.invalidateQueries({
-      queryKey: ['drive-file-versions', itemId],
+      queryKey: versionsQueryKey,
     })
     void queryClient.invalidateQueries({ queryKey: ['drive-browser'] })
     void Promise.resolve(onChanged?.()).catch(() => undefined)
@@ -140,6 +170,10 @@ export function DriveFileVersionsDialog({
                 versions={versions}
                 totalCount={versionsQuery.data?.pages[0]?.total}
                 canViewChangeHistory={canViewChangeHistory}
+                changeHistoryUrl={changeHistoryUrl}
+                getDownloadUrl={getDownloadUrl}
+                canRestore={effectiveCanRestore}
+                canDelete={effectiveCanDelete}
                 loading={versionsQuery.isLoading}
                 error={
                   versions.length === 0 &&
@@ -203,6 +237,10 @@ export function DriveFileVersionContent({
   versions,
   totalCount,
   canViewChangeHistory = false,
+  changeHistoryUrl,
+  getDownloadUrl,
+  canRestore = true,
+  canDelete = true,
   loading,
   error,
   loadMoreError,
@@ -217,6 +255,10 @@ export function DriveFileVersionContent({
   readonly versions: readonly DriveFileVersionDto[]
   readonly totalCount?: number
   readonly canViewChangeHistory?: boolean
+  readonly changeHistoryUrl?: string
+  readonly getDownloadUrl?: (versionId: string) => string
+  readonly canRestore?: boolean
+  readonly canDelete?: boolean
   readonly loading: boolean
   readonly error: string | null
   readonly loadMoreError: string | null
@@ -281,7 +323,7 @@ export function DriveFileVersionContent({
             共 {displayTotal} 个版本
           </span>
           <a
-            href={buildOwnerDriveChangesUrl(itemId)}
+            href={changeHistoryUrl ?? buildOwnerDriveChangesUrl(itemId)}
             target='_blank'
             rel='noopener noreferrer'
             data-drive-telemetry-event='web.drive.version.change-history-open'
@@ -299,6 +341,13 @@ export function DriveFileVersionContent({
             key={version.id}
             itemId={itemId}
             version={version}
+            downloadUrl={
+              getDownloadUrl
+                ? getDownloadUrl(version.id)
+                : driveFileVersionsApi.downloadUrl(itemId, version.id)
+            }
+            canRestore={canRestore}
+            canDelete={canDelete}
             onRestore={onRestore}
             onDelete={onDelete}
           />
@@ -372,11 +421,17 @@ function DriveFileVersionTableSkeleton() {
 function DriveFileVersionRow({
   itemId,
   version,
+  downloadUrl,
+  canRestore,
+  canDelete,
   onRestore,
   onDelete,
 }: {
   readonly itemId: string
   readonly version: DriveFileVersionDto
+  readonly downloadUrl?: string
+  readonly canRestore: boolean
+  readonly canDelete: boolean
   readonly onRestore: (version: DriveFileVersionDto) => void
   readonly onDelete: (version: DriveFileVersionDto) => void
 }) {
@@ -408,14 +463,14 @@ function DriveFileVersionRow({
           {canDownload ? (
             <DriveVersionActionButton
               telemetryEvent='web.drive.version.download'
-              href={driveFileVersionsApi.downloadUrl(itemId, version.id)}
+              href={downloadUrl ?? driveFileVersionsApi.downloadUrl(itemId, version.id)}
               label={`下载 v${version.versionNumber}`}
               tooltip='下载'
             >
               <Download className='size-4' />
             </DriveVersionActionButton>
           ) : null}
-          {canModify ? (
+          {canRestore && canModify ? (
             <DriveVersionActionButton
               telemetryEvent='web.drive.version.restore-open'
               label={`恢复 v${version.versionNumber}`}
@@ -425,7 +480,7 @@ function DriveFileVersionRow({
               <RotateCcw />
             </DriveVersionActionButton>
           ) : null}
-          {canModify ? (
+          {canDelete && canModify ? (
             <DriveVersionActionButton
               telemetryEvent='web.drive.version.delete-open'
               destructive

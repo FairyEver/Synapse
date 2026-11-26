@@ -917,6 +917,7 @@ export type DriveShareListPageDto = DrivePublicLinksPageDto<DriveShareListItemDt
 export interface DriveBrowserSnapshotDto {
   readonly context: DriveBrowserAccessContext
   readonly surface: DriveBrowserSurface
+  readonly isOwner?: boolean
   readonly current: DriveBrowserItemDto
   readonly breadcrumbs: readonly DriveBrowserBreadcrumbDto[]
   readonly children: readonly DriveBrowserItemDto[]
@@ -1578,6 +1579,10 @@ export function buildConsoleDriveItemBrowserUrl(itemId: string): string {
 export function buildShareDriveBrowserUrl(shareId: string, itemId?: string | null): string {
   const rootUrl = `${DRIVE_SHARE_BROWSER_PATH_PREFIX}/${encodeURIComponent(shareId)}`
   return itemId ? `${rootUrl}/items/${encodeURIComponent(itemId)}` : rootUrl
+}
+
+export function buildShareDriveChangesUrl(shareId: string, itemId?: string | null): string {
+  return `${buildShareDriveBrowserUrl(shareId, itemId)}/changes`
 }
 
 export function buildShareDriveReaderUrl(shareId: string, itemId?: string | null): string {

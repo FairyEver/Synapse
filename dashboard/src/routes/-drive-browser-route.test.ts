@@ -9,7 +9,9 @@ describe('independent Drive browser entrypoints', () => {
     '/drive/items/document/changes',
     '/drive/items/folder',
     '/share/public-share',
+    '/share/public-share/changes',
     '/share/public-share/items/child',
+    '/share/public-share/items/child/changes',
   ])('serves the independent user/share reader for %s', (href) => {
     expect(resolveWebEntrypoint(href)).toEqual({ kind: 'html', filename: 'index.html' })
   })

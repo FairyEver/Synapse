@@ -48,6 +48,9 @@ describe("DriveController", () => {
     hideTrashedItem: vi.fn(),
     listFileVersions: vi.fn(),
     getFileVersionContent: vi.fn(),
+    listShareFileVersions: vi.fn(),
+    getShareFileVersionContent: vi.fn(),
+    openShareFileVersionDownload: vi.fn(),
     restoreFileVersion: vi.fn(),
     deleteFileVersion: vi.fn(),
     openFileVersionDownload: vi.fn(),
@@ -187,6 +190,9 @@ describe("DriveController", () => {
     drive.hideTrashedItem.mockReset()
     drive.listFileVersions.mockReset()
     drive.getFileVersionContent.mockReset()
+    drive.listShareFileVersions.mockReset()
+    drive.getShareFileVersionContent.mockReset()
+    drive.openShareFileVersionDownload.mockReset()
     drive.restoreFileVersion.mockReset()
     drive.deleteFileVersion.mockReset()
     drive.openFileVersionDownload.mockReset()
@@ -1735,6 +1741,99 @@ describe("DriveController", () => {
       itemId: "folder-2",
       childrenPage: { offset: 100, limit: 100 },
     }))
+  })
+
+  it("exposes read-only share file version list, content, and download endpoints for root and child items", async () => {
+    drive.listShareFileVersions.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: { offset: 5, limit: 20, hasMore: false, nextOffset: null },
+    })
+    drive.getShareFileVersionContent.mockResolvedValue({
+      itemId: "file-1",
+      versionId: "ver-1",
+      versionNumber: 1,
+      size: "3",
+      mimeType: "text/markdown",
+      text: "old",
+    })
+    drive.openShareFileVersionDownload.mockImplementation(async () => ({
+      stream: Readable.from("old"),
+      fileName: "spec-v1.md",
+      size: 3n,
+      contentType: "text/markdown",
+      passwordProtected: true,
+    }))
+
+    const listRoot = await request(app!.getHttpServer())
+      .get("/api/drive/browser/shares/shr_doc/versions?offset=5&limit=20")
+      .set("Cookie", `${driveAccessCookieName("share", "shr_doc")}=cookie-token`)
+      .expect(200)
+    expect(listRoot.headers["cache-control"]).toBe("no-store")
+    expect(drive.listShareFileVersions).toHaveBeenCalledWith({
+      shareId: "shr_doc",
+      cookie: "cookie-token",
+      offset: 5,
+      limit: 20,
+    })
+
+    await request(app!.getHttpServer())
+      .get("/api/drive/browser/shares/shr_folder/items/child-1/versions?offset=0&limit=10")
+      .set("Cookie", `${driveAccessCookieName("share", "shr_folder")}=folder-token`)
+      .expect(200)
+    expect(drive.listShareFileVersions).toHaveBeenCalledWith({
+      shareId: "shr_folder",
+      itemId: "child-1",
+      cookie: "folder-token",
+      offset: 0,
+      limit: 10,
+    })
+
+    const contentRes = await request(app!.getHttpServer())
+      .get("/api/drive/browser/shares/shr_doc/versions/ver-1/content")
+      .set("Cookie", `${driveAccessCookieName("share", "shr_doc")}=cookie-token`)
+      .expect(200)
+    expect(contentRes.headers["cache-control"]).toBe("no-store")
+    expect(drive.getShareFileVersionContent).toHaveBeenCalledWith({
+      shareId: "shr_doc",
+      versionId: "ver-1",
+      cookie: "cookie-token",
+    })
+
+    await request(app!.getHttpServer())
+      .get("/api/drive/browser/shares/shr_folder/items/child-1/versions/ver-1/content")
+      .expect(200)
+    expect(drive.getShareFileVersionContent).toHaveBeenCalledWith({
+      shareId: "shr_folder",
+      itemId: "child-1",
+      versionId: "ver-1",
+      cookie: undefined,
+    })
+
+    const dlRoot = await request(app!.getHttpServer())
+      .get("/api/drive/browser/shares/shr_doc/versions/ver-1/download")
+      .set("Cookie", `${driveAccessCookieName("share", "shr_doc")}=cookie-token`)
+      .expect(200)
+    expect(dlRoot.headers["cache-control"]).toBe("private, no-store")
+    expect(dlRoot.text).toBe("old")
+
+    await request(app!.getHttpServer())
+      .get("/api/drive/browser/shares/shr_folder/items/child-1/versions/ver-1/download")
+      .expect(200)
+    expect(drive.openShareFileVersionDownload).toHaveBeenCalledWith({
+      shareId: "shr_folder",
+      itemId: "child-1",
+      versionId: "ver-1",
+      cookie: undefined,
+    })
+
+    // Share surface never exposes restore or delete endpoints.
+    await request(app!.getHttpServer())
+      .post("/api/drive/browser/shares/shr_doc/versions/ver-1/restore")
+      .expect(404)
+    await request(app!.getHttpServer())
+      .delete("/api/drive/browser/shares/shr_doc/versions/ver-1")
+      .expect(404)
   })
 
   it("renders the compatibility password form without loading the share snapshot", async () => {

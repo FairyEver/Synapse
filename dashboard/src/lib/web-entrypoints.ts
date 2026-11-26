@@ -18,7 +18,7 @@ export function resolveWebEntrypoint(href: string): WebEntrypoint {
   if (path === '/desktop/update') return url.search ? { kind: 'not-found' } : { kind: 'html', filename: 'desktop-update.html' }
   if (path === '/admin' || path.startsWith('/admin/')) return { kind: 'html', filename: 'admin.html' }
   if (path === '/dashboard' || path.startsWith('/dashboard/')) return { kind: 'redirect', location: `/console${path.slice('/dashboard'.length) || '/'}${url.search}` }
-  if (/^\/drive\/items\/[^/]+(?:\/changes)?$/u.test(path) || /^\/share\/[^/]+(?:\/items\/[^/]+)?$/u.test(path) || /^\/notifications\/[^/]+\/open$/u.test(path)) return { kind: 'html', filename: 'index.html' }
+  if (/^\/drive\/items\/[^/]+(?:\/changes)?$/u.test(path) || /^\/share\/[^/]+(?:\/items\/[^/]+)?(?:\/changes)?$/u.test(path) || /^\/notifications\/[^/]+\/open$/u.test(path)) return { kind: 'html', filename: 'index.html' }
   if (path === '/' || path === '/console') return { kind: 'html', filename: 'index.html' }
   if (path.startsWith('/console/') && !path.split('/').some((part) => part.startsWith('@') || part.includes('.')) && !path.startsWith('/console/src/')) return { kind: 'html', filename: 'index.html' }
   return { kind: 'pass' }

@@ -28,7 +28,7 @@ The design must support current upload overwrite behavior and reserve a clean pa
 
 - Do not implement online file editing in this stage.
 - Do not implement collaborative editing, locks, conflict merge UI, or file diff UI.
-- Do not expose historical versions through existing public share links.
+- (Updated 2026-11-26) Anyone with access to a shared Drive file may read its historical versions, view text change history, and download historical versions through the share link; restoring or deleting historical versions remains strictly restricted to the file owner.
 - Do not include historical versions in normal folder zip downloads.
 - Do not add team-drive version policies.
 - Do not add a complex end-user retention policy UI in the first version.

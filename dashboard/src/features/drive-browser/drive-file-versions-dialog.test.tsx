@@ -150,6 +150,41 @@ describe('DriveFileVersionContent', () => {
     expect(html).not.toContain('取消保留')
   })
 
+  it('hides restore and delete actions in read-only share mode while keeping download and share change-history link', () => {
+    const html = renderVersionContent({
+      versions: [
+        version({ id: 'version-current', versionNumber: 2, isCurrent: true }),
+        version({ id: 'version-old', versionNumber: 1 }),
+      ],
+      totalCount: 2,
+      canViewChangeHistory: true,
+      changeHistoryUrl: '/share/shr-1/changes',
+      getDownloadUrl: (versionId) => `/api/drive/browser/shares/shr-1/versions/${versionId}/download`,
+      canRestore: false,
+      canDelete: false,
+    })
+
+    expect(html).toContain('href="/share/shr-1/changes"')
+    expect(html).toContain('href="/api/drive/browser/shares/shr-1/versions/version-old/download"')
+    expect(html).toContain('下载')
+    expect(html).not.toContain('恢复 v1')
+    expect(html).not.toContain('删除 v1')
+  })
+
+  it('allows restore without delete when the owner views versions from a share', () => {
+    const html = renderVersionContent({
+      versions: [version({ id: 'version-old', versionNumber: 1 })],
+      totalCount: 1,
+      canViewChangeHistory: true,
+      changeHistoryUrl: '/share/shr-1/changes',
+      canRestore: true,
+      canDelete: false,
+    })
+
+    expect(html).toContain('恢复 v1')
+    expect(html).not.toContain('删除 v1')
+  })
+
   it('hides actions for versions pending cleanup', () => {
     const html = renderVersions([
       version({ id: 'version-pending', versionNumber: 3, deletePending: true }),

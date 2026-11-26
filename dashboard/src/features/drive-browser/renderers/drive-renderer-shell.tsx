@@ -379,6 +379,18 @@ function DriveRendererShellChrome({
         <DriveFileVersionsDialog
           itemId={versionItemId}
           open={versionsOpen}
+          shareContext={
+            snapshot.context === 'share' && annotationContext?.context === 'share'
+              ? {
+                  shareId: annotationContext.shareId,
+                  itemId: annotationContext.itemId,
+                }
+              : undefined
+          }
+          canRestore={
+            snapshot.context === 'owner' || Boolean(snapshot.isOwner)
+          }
+          canDelete={snapshot.context === 'owner'}
           canViewChangeHistory={isDriveTextDiffPreviewKind(
             snapshot.current.previewKind
           )}

@@ -25,6 +25,7 @@ import { Route as AuthenticatedSkillHubIndexRouteImport } from './routes/_authen
 import { Route as AuthenticatedSettingsIndexRouteImport } from './routes/_authenticated/settings/index'
 import { Route as AuthenticatedMyDevicesIndexRouteImport } from './routes/_authenticated/my-devices/index'
 import { Route as AuthenticatedChannelsIndexRouteImport } from './routes/_authenticated/channels/index'
+import { Route as ShareShareIdChangesRouteImport } from './routes/share/$shareId_.changes'
 import { Route as NotificationsNotificationIdOpenRouteImport } from './routes/notifications/$notificationId/open'
 import { Route as AuthenticatedWebhooksWebhookIdRouteImport } from './routes/_authenticated/webhooks/$webhookId'
 import { Route as AuthenticatedSkillHubSkillIdRouteImport } from './routes/_authenticated/skill-hub/$skillId'
@@ -32,6 +33,7 @@ import { Route as AuthenticatedSettingsApiKeysRouteImport } from './routes/_auth
 import { Route as authAuthDesktopRouteImport } from './routes/(auth)/auth/desktop'
 import { Route as ShareShareIdItemsBrowserItemIdRouteImport } from './routes/share/$shareId_/items/$browserItemId'
 import { Route as AuthenticatedDriveItemsBrowserItemIdRouteImport } from './routes/_authenticated/drive/items/$browserItemId'
+import { Route as ShareShareIdItemsBrowserItemIdChangesRouteImport } from './routes/share/$shareId_/items/$browserItemId_.changes'
 import { Route as AuthenticatedDriveItemsBrowserItemIdChangesRouteImport } from './routes/_authenticated/drive/items/$browserItemId_.changes'
 
 const AuthenticatedRouteRoute = AuthenticatedRouteRouteImport.update({
@@ -122,6 +124,11 @@ const AuthenticatedChannelsIndexRoute =
     path: '/channels/',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const ShareShareIdChangesRoute = ShareShareIdChangesRouteImport.update({
+  id: '/share/$shareId_/changes',
+  path: '/share/$shareId/changes',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const NotificationsNotificationIdOpenRoute =
   NotificationsNotificationIdOpenRouteImport.update({
     id: '/notifications/$notificationId/open',
@@ -163,6 +170,12 @@ const AuthenticatedDriveItemsBrowserItemIdRoute =
     path: '/drive/items/$browserItemId',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const ShareShareIdItemsBrowserItemIdChangesRoute =
+  ShareShareIdItemsBrowserItemIdChangesRouteImport.update({
+    id: '/share/$shareId_/items/$browserItemId_/changes',
+    path: '/share/$shareId/items/$browserItemId/changes',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const AuthenticatedDriveItemsBrowserItemIdChangesRoute =
   AuthenticatedDriveItemsBrowserItemIdChangesRouteImport.update({
     id: '/drive/items/$browserItemId_/changes',
@@ -183,6 +196,7 @@ export interface FileRoutesByFullPath {
   '/skill-hub/$skillId': typeof AuthenticatedSkillHubSkillIdRoute
   '/webhooks/$webhookId': typeof AuthenticatedWebhooksWebhookIdRoute
   '/notifications/$notificationId/open': typeof NotificationsNotificationIdOpenRoute
+  '/share/$shareId/changes': typeof ShareShareIdChangesRoute
   '/channels/': typeof AuthenticatedChannelsIndexRoute
   '/my-devices/': typeof AuthenticatedMyDevicesIndexRoute
   '/settings/': typeof AuthenticatedSettingsIndexRoute
@@ -194,6 +208,7 @@ export interface FileRoutesByFullPath {
   '/drive/items/$browserItemId': typeof AuthenticatedDriveItemsBrowserItemIdRoute
   '/share/$shareId/items/$browserItemId': typeof ShareShareIdItemsBrowserItemIdRoute
   '/drive/items/$browserItemId/changes': typeof AuthenticatedDriveItemsBrowserItemIdChangesRoute
+  '/share/$shareId/items/$browserItemId/changes': typeof ShareShareIdItemsBrowserItemIdChangesRoute
 }
 export interface FileRoutesByTo {
   '/forgot-password': typeof authForgotPasswordRoute
@@ -207,6 +222,7 @@ export interface FileRoutesByTo {
   '/skill-hub/$skillId': typeof AuthenticatedSkillHubSkillIdRoute
   '/webhooks/$webhookId': typeof AuthenticatedWebhooksWebhookIdRoute
   '/notifications/$notificationId/open': typeof NotificationsNotificationIdOpenRoute
+  '/share/$shareId/changes': typeof ShareShareIdChangesRoute
   '/channels': typeof AuthenticatedChannelsIndexRoute
   '/my-devices': typeof AuthenticatedMyDevicesIndexRoute
   '/settings': typeof AuthenticatedSettingsIndexRoute
@@ -218,6 +234,7 @@ export interface FileRoutesByTo {
   '/drive/items/$browserItemId': typeof AuthenticatedDriveItemsBrowserItemIdRoute
   '/share/$shareId/items/$browserItemId': typeof ShareShareIdItemsBrowserItemIdRoute
   '/drive/items/$browserItemId/changes': typeof AuthenticatedDriveItemsBrowserItemIdChangesRoute
+  '/share/$shareId/items/$browserItemId/changes': typeof ShareShareIdItemsBrowserItemIdChangesRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -234,6 +251,7 @@ export interface FileRoutesById {
   '/_authenticated/skill-hub/$skillId': typeof AuthenticatedSkillHubSkillIdRoute
   '/_authenticated/webhooks/$webhookId': typeof AuthenticatedWebhooksWebhookIdRoute
   '/notifications/$notificationId/open': typeof NotificationsNotificationIdOpenRoute
+  '/share/$shareId_/changes': typeof ShareShareIdChangesRoute
   '/_authenticated/channels/': typeof AuthenticatedChannelsIndexRoute
   '/_authenticated/my-devices/': typeof AuthenticatedMyDevicesIndexRoute
   '/_authenticated/settings/': typeof AuthenticatedSettingsIndexRoute
@@ -245,6 +263,7 @@ export interface FileRoutesById {
   '/_authenticated/drive/items/$browserItemId': typeof AuthenticatedDriveItemsBrowserItemIdRoute
   '/share/$shareId_/items/$browserItemId': typeof ShareShareIdItemsBrowserItemIdRoute
   '/_authenticated/drive/items/$browserItemId_/changes': typeof AuthenticatedDriveItemsBrowserItemIdChangesRoute
+  '/share/$shareId_/items/$browserItemId_/changes': typeof ShareShareIdItemsBrowserItemIdChangesRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -261,6 +280,7 @@ export interface FileRouteTypes {
     | '/skill-hub/$skillId'
     | '/webhooks/$webhookId'
     | '/notifications/$notificationId/open'
+    | '/share/$shareId/changes'
     | '/channels/'
     | '/my-devices/'
     | '/settings/'
@@ -272,6 +292,7 @@ export interface FileRouteTypes {
     | '/drive/items/$browserItemId'
     | '/share/$shareId/items/$browserItemId'
     | '/drive/items/$browserItemId/changes'
+    | '/share/$shareId/items/$browserItemId/changes'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/forgot-password'
@@ -285,6 +306,7 @@ export interface FileRouteTypes {
     | '/skill-hub/$skillId'
     | '/webhooks/$webhookId'
     | '/notifications/$notificationId/open'
+    | '/share/$shareId/changes'
     | '/channels'
     | '/my-devices'
     | '/settings'
@@ -296,6 +318,7 @@ export interface FileRouteTypes {
     | '/drive/items/$browserItemId'
     | '/share/$shareId/items/$browserItemId'
     | '/drive/items/$browserItemId/changes'
+    | '/share/$shareId/items/$browserItemId/changes'
   id:
     | '__root__'
     | '/_authenticated'
@@ -311,6 +334,7 @@ export interface FileRouteTypes {
     | '/_authenticated/skill-hub/$skillId'
     | '/_authenticated/webhooks/$webhookId'
     | '/notifications/$notificationId/open'
+    | '/share/$shareId_/changes'
     | '/_authenticated/channels/'
     | '/_authenticated/my-devices/'
     | '/_authenticated/settings/'
@@ -322,6 +346,7 @@ export interface FileRouteTypes {
     | '/_authenticated/drive/items/$browserItemId'
     | '/share/$shareId_/items/$browserItemId'
     | '/_authenticated/drive/items/$browserItemId_/changes'
+    | '/share/$shareId_/items/$browserItemId_/changes'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -333,7 +358,9 @@ export interface RootRouteChildren {
   ShareShareIdRoute: typeof ShareShareIdRoute
   authAuthDesktopRoute: typeof authAuthDesktopRoute
   NotificationsNotificationIdOpenRoute: typeof NotificationsNotificationIdOpenRoute
+  ShareShareIdChangesRoute: typeof ShareShareIdChangesRoute
   ShareShareIdItemsBrowserItemIdRoute: typeof ShareShareIdItemsBrowserItemIdRoute
+  ShareShareIdItemsBrowserItemIdChangesRoute: typeof ShareShareIdItemsBrowserItemIdChangesRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -450,6 +477,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedChannelsIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/share/$shareId_/changes': {
+      id: '/share/$shareId_/changes'
+      path: '/share/$shareId/changes'
+      fullPath: '/share/$shareId/changes'
+      preLoaderRoute: typeof ShareShareIdChangesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/notifications/$notificationId/open': {
       id: '/notifications/$notificationId/open'
       path: '/notifications/$notificationId/open'
@@ -498,6 +532,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/drive/items/$browserItemId'
       preLoaderRoute: typeof AuthenticatedDriveItemsBrowserItemIdRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/share/$shareId_/items/$browserItemId_/changes': {
+      id: '/share/$shareId_/items/$browserItemId_/changes'
+      path: '/share/$shareId/items/$browserItemId/changes'
+      fullPath: '/share/$shareId/items/$browserItemId/changes'
+      preLoaderRoute: typeof ShareShareIdItemsBrowserItemIdChangesRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/_authenticated/drive/items/$browserItemId_/changes': {
       id: '/_authenticated/drive/items/$browserItemId_/changes'
@@ -572,7 +613,10 @@ const rootRouteChildren: RootRouteChildren = {
   ShareShareIdRoute: ShareShareIdRoute,
   authAuthDesktopRoute: authAuthDesktopRoute,
   NotificationsNotificationIdOpenRoute: NotificationsNotificationIdOpenRoute,
+  ShareShareIdChangesRoute: ShareShareIdChangesRoute,
   ShareShareIdItemsBrowserItemIdRoute: ShareShareIdItemsBrowserItemIdRoute,
+  ShareShareIdItemsBrowserItemIdChangesRoute:
+    ShareShareIdItemsBrowserItemIdChangesRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

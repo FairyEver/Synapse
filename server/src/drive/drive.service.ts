@@ -923,6 +923,109 @@ export class DriveService implements OnApplicationBootstrap {
     }
     const version = await this.requireOwnedFileVersion(userId, item.id, versionId)
     this.assertFileVersionNotCleanupPending(version)
+    return this.readTextFileVersionContent(item.id, version)
+  }
+
+  async listShareFileVersions(input: {
+    readonly shareId: string
+    readonly itemId?: string | null
+    readonly cookie?: string
+    readonly offset?: number
+    readonly limit?: number
+  }): Promise<DriveFileVersionListPageDto> {
+    const { share, current } = await this.resolveShareFileForVersions(input)
+    const page = normalizeDrivePublicLinksPage({ offset: input.offset, limit: input.limit })
+    const where = {
+      itemId: current.id,
+      userId: share.ownerId,
+      deletedAt: null,
+      deletePending: false,
+    }
+    const [versions, total] = await this.prisma.$transaction([
+      this.prisma.driveFileVersion.findMany({
+        where,
+        orderBy: { versionNumber: "desc" },
+        skip: page.offset,
+        take: page.limit + 1,
+      }),
+      this.prisma.driveFileVersion.count({ where }),
+    ])
+    return {
+      items: versions.slice(0, page.limit).map((version) => ({
+        ...toDriveFileVersionDto(version, current.storageKey),
+        createdBy: null,
+      })),
+      total,
+      page: buildDrivePublicLinksPage(page, versions.length),
+    }
+  }
+
+  async getShareFileVersionContent(input: {
+    readonly shareId: string
+    readonly itemId?: string | null
+    readonly versionId: string
+    readonly cookie?: string
+  }): Promise<DriveFileVersionContentDto> {
+    const { share, current } = await this.resolveShareFileForVersions(input)
+    const previewKind = resolveDriveBrowserPreviewKind(toDriveBrowserSourceItem(current))
+    if (!isDriveTextDiffPreviewKind(previewKind)) {
+      throw new BadRequestException("该文件类型暂不支持查看文本变更历史。")
+    }
+    const version = await this.requireActiveShareFileVersion(share.ownerId, current.id, input.versionId)
+    return this.readTextFileVersionContent(current.id, version)
+  }
+
+  async openShareFileVersionDownload(input: {
+    readonly shareId: string
+    readonly itemId?: string | null
+    readonly versionId: string
+    readonly cookie?: string
+  }): Promise<DriveBrowserDownloadResult & { readonly passwordProtected: boolean }> {
+    const { share, current } = await this.resolveShareFileForVersions(input)
+    const version = await this.requireActiveShareFileVersion(share.ownerId, current.id, input.versionId)
+    const object = await this.storage.getObjectStream({ key: version.storageKey })
+    return {
+      stream: object.stream,
+      fileName: versionFileName(current.name, version.versionNumber),
+      size: object.size ?? version.size,
+      contentType: object.contentType ?? version.mimeType,
+      passwordProtected: share.passwordEnabled,
+    }
+  }
+
+  private async resolveShareFileForVersions(input: {
+    readonly shareId: string
+    readonly itemId?: string | null
+    readonly cookie?: string
+  }): Promise<{ readonly share: DrivePublicShareValue; readonly current: DriveItemRecordWithStorage }> {
+    const access = await this.resolvePublicShareAccess({
+      shareId: input.shareId,
+      cookie: input.cookie,
+    })
+    if (access.status === "password_required") throw createDriveShareUnlockRequiredException()
+    const { current } = await this.resolveShareBrowserCurrent(access.value, input.itemId)
+    if (current.type !== DRIVE_ITEM_TYPE.file) throw new BadRequestException("目标不是文件。")
+    return { share: access.value, current }
+  }
+
+  private async requireActiveShareFileVersion(ownerId: string, itemId: string, versionId: string) {
+    const version = await this.prisma.driveFileVersion.findFirst({
+      where: { id: versionId, itemId, userId: ownerId, deletedAt: null, deletePending: false },
+    })
+    if (!version) throw new NotFoundException("历史版本不存在。")
+    return version
+  }
+
+  private async readTextFileVersionContent(
+    itemId: string,
+    version: {
+      readonly id: string
+      readonly versionNumber: number
+      readonly size: bigint
+      readonly mimeType: string | null
+      readonly storageKey: string
+    },
+  ): Promise<DriveFileVersionContentDto> {
     if (version.size > BigInt(DRIVE_FILE_VERSION_DIFF_MAX_BYTES)) {
       throw new PayloadTooLargeException("历史版本文件超过 1 MB，暂不支持在线对比。")
     }
@@ -932,7 +1035,7 @@ export class DriveService implements OnApplicationBootstrap {
       throw new PayloadTooLargeException("历史版本文件超过 1 MB，暂不支持在线对比。")
     }
     return {
-      itemId: item.id,
+      itemId,
       versionId: version.id,
       versionNumber: version.versionNumber,
       size: version.size.toString(),
@@ -2305,6 +2408,7 @@ export class DriveService implements OnApplicationBootstrap {
       return {
         context: "owner",
         surface: input.surface,
+        isOwner: true,
         current: buildDriveBrowserItemDto({ item: toDriveBrowserSourceItem(current), route }),
         breadcrumbs: await this.buildOwnedBrowserBreadcrumbs(root.userId, root, current, route),
         children: children.items.map((item) => buildDriveBrowserItemDto({ item: toDriveBrowserSourceItem(item), route })),
@@ -2339,6 +2443,7 @@ export class DriveService implements OnApplicationBootstrap {
     return {
       context: "owner",
       surface: "console",
+      isOwner: true,
       current: buildConsoleDriveRootItemDto(),
       breadcrumbs: [buildConsoleDriveRootBreadcrumb()],
       children: pageItems.map((item) => buildDriveBrowserItemDto({
@@ -2442,6 +2547,7 @@ export class DriveService implements OnApplicationBootstrap {
     return {
       context: "share",
       surface: "standalone",
+      isOwner: Boolean(input.actorUserId && input.actorUserId === share.ownerId),
       current: buildDriveBrowserItemDto({ item: toDriveBrowserSourceItem(current), route }),
       breadcrumbs: await this.buildShareBrowserBreadcrumbs(share.ownerId, root, current, route),
       children: children.items.map((item) => buildDriveBrowserItemDto({ item: toDriveBrowserSourceItem(item), route })),

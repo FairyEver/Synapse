@@ -1503,6 +1503,13 @@ const driveFileVersionPath = (itemId: string, versionId?: string) => {
   return versionId ? `${itemPath}/${encodeURIComponent(versionId)}` : itemPath
 }
 
+const driveShareFileVersionPath = (shareId: string, itemId?: string | null, versionId?: string) => {
+  const basePath = itemId
+    ? `${driveBrowserApiBasePath}/shares/${encodeURIComponent(shareId)}/items/${encodeURIComponent(itemId)}/versions`
+    : `${driveBrowserApiBasePath}/shares/${encodeURIComponent(shareId)}/versions`
+  return versionId ? `${basePath}/${encodeURIComponent(versionId)}` : basePath
+}
+
 export const driveFileVersionsApi = {
   list: (itemId: string, options: DriveFileVersionListOptions = {}) =>
     request<DriveFileVersionListPageDto>(
@@ -1522,6 +1529,16 @@ export const driveFileVersionsApi = {
     }),
   downloadUrl: (itemId: string, versionId: string) =>
     `${driveFileVersionPath(itemId, versionId)}/download`,
+  listShare: (shareId: string, itemId: string | null | undefined, options: DriveFileVersionListOptions = {}) =>
+    request<DriveFileVersionListPageDto>(
+      `${driveShareFileVersionPath(shareId, itemId)}${querySuffix(options)}`
+    ),
+  getShareContent: (shareId: string, itemId: string | null | undefined, versionId: string) =>
+    request<DriveFileVersionContentDto>(
+      `${driveShareFileVersionPath(shareId, itemId, versionId)}/content`
+    ),
+  shareDownloadUrl: (shareId: string, itemId: string | null | undefined, versionId: string) =>
+    `${driveShareFileVersionPath(shareId, itemId, versionId)}/download`,
 }
 
 export const adminApi = {

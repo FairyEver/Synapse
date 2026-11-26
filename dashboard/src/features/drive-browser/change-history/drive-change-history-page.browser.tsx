@@ -5,10 +5,12 @@ import { render } from 'vitest-browser-react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { DriveBrowserSnapshotDto, DriveFileVersionDto } from '@synapse/shared'
 import { driveBrowserApi, driveFileVersionsApi } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
 import { DriveChangeHistoryPage } from './drive-change-history-page'
 
 afterEach(() => {
   vi.restoreAllMocks()
+  useAuthStore.getState().auth.reset()
   window.scrollTo(0, 0)
 })
 
@@ -217,5 +219,106 @@ describe('DriveChangeHistoryPage real browser layout & interaction', () => {
     expect(diffRegion.scrollWidth).toBeLessThanOrEqual(diffRegion.clientWidth)
 
     await page.screenshot({ path: '/tmp/synapse-change-history-390.png' })
+  })
+
+  it('allows shared non-owner viewers to inspect change history and download versions without showing restore', async () => {
+    await page.viewport(1280, 860)
+    const versions = [
+      makeVersion(3, { isCurrent: true, createdBy: null }),
+      makeVersion(2, { createdBy: null }),
+      makeVersion(1, { createdBy: null }),
+    ]
+    vi.spyOn(driveBrowserApi, 'getShareRoot').mockResolvedValue({
+      ...makeSnapshot('shared-guide.md'),
+      context: 'share',
+      isOwner: false,
+    })
+    vi.spyOn(driveFileVersionsApi, 'listShare').mockResolvedValue({
+      items: versions,
+      total: versions.length,
+      page: { offset: 0, limit: 100, hasMore: false, nextOffset: null },
+    })
+    vi.spyOn(driveFileVersionsApi, 'getShareContent').mockImplementation(
+      async (_shareId, _itemId, versionId) => {
+        const num = Number(versionId.replace('v', ''))
+        return {
+          itemId: 'item-1',
+          versionId,
+          versionNumber: num,
+          size: '256',
+          mimeType: 'text/markdown',
+          text: `# Shared Guide\n\nVersion ${num} content`,
+        }
+      }
+    )
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    await render(
+      <QueryClientProvider client={client}>
+        <DriveChangeHistoryPage context='share' shareId='shr-public' />
+      </QueryClientProvider>
+    )
+
+    await expect.element(page.getByText('v2 → v3')).toBeVisible()
+    await page.getByRole('button', { name: /v2\b/ }).click()
+    await expect.element(page.getByText('v1 → v2')).toBeVisible()
+    expect(document.body.textContent).not.toContain('恢复到此版本')
+    const downloadLink = document.querySelector<HTMLAnchorElement>(
+      'a[href="/api/drive/browser/shares/shr-public/versions/v2/download"]'
+    )
+    expect(downloadLink).not.toBeNull()
+  })
+
+  it('shows restore on a shared change history page only when the signed-in viewer is the owner', async () => {
+    await page.viewport(1280, 860)
+    useAuthStore.getState().auth.setUser({
+      userId: 'user-1',
+      email: 'owner@example.com',
+      handle: 'owner',
+      nickname: 'Owner',
+      sessionId: 'sess-1',
+    })
+    const versions = [
+      makeVersion(2, { isCurrent: true }),
+      makeVersion(1),
+    ]
+    vi.spyOn(driveBrowserApi, 'getShareRoot').mockResolvedValue({
+      ...makeSnapshot('owner-shared.md'),
+      context: 'share',
+      isOwner: true,
+    })
+    vi.spyOn(driveFileVersionsApi, 'listShare').mockResolvedValue({
+      items: versions,
+      total: versions.length,
+      page: { offset: 0, limit: 100, hasMore: false, nextOffset: null },
+    })
+    vi.spyOn(driveFileVersionsApi, 'getShareContent').mockImplementation(
+      async (_shareId, _itemId, versionId) => {
+        const num = Number(versionId.replace('v', ''))
+        return {
+          itemId: 'item-1',
+          versionId,
+          versionNumber: num,
+          size: '128',
+          mimeType: 'text/markdown',
+          text: `Version ${num}`,
+        }
+      }
+    )
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    await render(
+      <QueryClientProvider client={client}>
+        <DriveChangeHistoryPage context='share' shareId='shr-owner' />
+      </QueryClientProvider>
+    )
+
+    await expect.element(page.getByText('v1 → v2')).toBeVisible()
+    await page.getByRole('button', { name: /v1\b/ }).click()
+    await expect.element(page.getByRole('button', { name: '恢复到此版本' })).toBeVisible()
   })
 })

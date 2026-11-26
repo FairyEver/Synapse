@@ -16,7 +16,7 @@ describe('Dashboard web entrypoints', () => {
       expect(resolveWebEntrypoint(`/${prefix}/drive/${kind}/doc/download`)).toEqual({ kind: 'not-found' })
     })
   })
-  it.each(['/drive/items/doc', '/drive/items/doc?surface=standalone', '/drive/items/doc/changes', '/share/token', '/share/token/items/child', '/notifications/notice/open'])('retains independent readers and notification links: %s', (url) => {
+  it.each(['/drive/items/doc', '/drive/items/doc?surface=standalone', '/drive/items/doc/changes', '/share/token', '/share/token/changes', '/share/token/items/child', '/share/token/items/child/changes', '/notifications/notice/open'])('retains independent readers and notification links: %s', (url) => {
     expect(resolveWebEntrypoint(url)).toEqual({ kind: 'html', filename: 'index.html' })
   })
   it('keeps the admin document separate from the user console', () => {

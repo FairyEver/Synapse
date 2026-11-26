@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { bootstrapDashboard } from './dashboard-bootstrap'
 
 describe('dashboard bootstrap ordering', () => {
-  it.each(['/share/root', '/share/root/items/file', '/share/root/?password=secret'])('starts %s without waiting for the session', async (href) => {
+  it.each(['/share/root', '/share/root/changes', '/share/root/items/file', '/share/root/items/file/changes', '/share/root/?password=secret'])('starts %s without waiting for the session', async (href) => {
     const calls: string[] = []
     let ready!: () => void
     const session = new Promise<void>((resolve) => { ready = resolve })

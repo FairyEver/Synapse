@@ -264,7 +264,7 @@ export function DriveSingleFileReaderView({
     </div>
   )
 }
-function DriveShareEntryLayout({
+export function DriveShareEntryLayout({
   children,
 }: {
   readonly children: React.ReactNode
@@ -284,7 +284,7 @@ function DriveShareEntryLayout({
     </main>
   )
 }
-function DriveBrowserPasswordForm({
+export function DriveBrowserPasswordForm({
   message,
   unlocking,
   unlockError,
@@ -352,7 +352,7 @@ function DriveBrowserPasswordForm({
     </form>
   )
 }
-function DriveShareEntryLoading() {
+export function DriveShareEntryLoading() {
   return (
     <Card className='gap-5' aria-busy='true'>
       <Card.Header>
@@ -368,7 +368,7 @@ function DriveShareEntryLoading() {
     </Card>
   )
 }
-function DriveShareInvalidState() {
+export function DriveShareInvalidState() {
   return (
     <Card className='gap-2'>
       <Card.Header>
@@ -378,7 +378,7 @@ function DriveShareInvalidState() {
     </Card>
   )
 }
-function DriveShareErrorState({
+export function DriveShareErrorState({
   message,
   retrying,
   onRetry,

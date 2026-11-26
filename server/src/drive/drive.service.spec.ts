@@ -1095,6 +1095,99 @@ describe("DriveService", () => {
     await expect(service.getFileVersionContent("user-1", binary.id, binaryVersion.id)).rejects.toThrow("该文件类型暂不支持查看文本变更历史")
   })
 
+  it("allows share viewers to read version history, text content, and download while hiding createdBy and blocking restore for non-owners", async () => {
+    const prisma = createPrismaMemory()
+    const storage: DriveStoragePort = {
+      ...storageMock,
+      getObjectStream: vi.fn(async () => {
+        const text = "# Shared Doc\nv1"
+        return { stream: Readable.from(text), size: BigInt(Buffer.byteLength(text)), contentType: "text/markdown" }
+      }),
+    }
+    const service = new DriveService(prisma as unknown as PrismaService, storage)
+    await prisma.user.create({ data: { id: "user-1", email: "owner@example.com", passwordHash: "hash" } })
+    await prisma.user.create({ data: { id: "reader-1", email: "reader@example.com", passwordHash: "hash" } })
+
+    const folder = await service.createFolder("user-1", { parentId: null, name: "docs" })
+    const item = await createCompletedUpload(service, "user-1", { parentId: folder.id, name: "guide.md", mimeType: "text/markdown" })
+    const ownerVersions = await service.listFileVersions("user-1", item.id, { offset: 0, limit: 20 })
+    const v1 = ownerVersions.items[0]!
+    await prisma.driveFileVersion.update({
+      where: { id: v1.id },
+      data: { createdBy: "user-1" },
+    })
+
+    const publicShare = await service.createShare("user-1", folder.id, "https://synapse.test", {
+      accessMode: "link_read",
+      editorEmails: [],
+      expiresIn: "30d",
+      passwordEnabled: false,
+    })
+
+    // Non-owner and owner snapshot isOwner flags
+    const anonSnap = await service.getShareBrowserSnapshot({ shareId: publicShare.shareId, itemId: item.id })
+    const readerSnap = await service.getShareBrowserSnapshot({ shareId: publicShare.shareId, itemId: item.id, actorUserId: "reader-1" })
+    const ownerSnap = await service.getShareBrowserSnapshot({ shareId: publicShare.shareId, itemId: item.id, actorUserId: "user-1" })
+    expect(anonSnap.isOwner).toBe(false)
+    expect(readerSnap.isOwner).toBe(false)
+    expect(ownerSnap.isOwner).toBe(true)
+
+    // Share viewers can list versions (with createdBy scrubbed), read text content, and download
+    const shareVersions = await service.listShareFileVersions({ shareId: publicShare.shareId, itemId: item.id })
+    expect(shareVersions.total).toBe(1)
+    expect(shareVersions.items[0]).toMatchObject({
+      id: v1.id,
+      versionNumber: 1,
+      isCurrent: true,
+      createdBy: null,
+    })
+
+    const content = await service.getShareFileVersionContent({
+      shareId: publicShare.shareId,
+      itemId: item.id,
+      versionId: v1.id,
+    })
+    expect(content).toEqual({
+      itemId: item.id,
+      versionId: v1.id,
+      versionNumber: 1,
+      size: "11",
+      mimeType: "text/markdown",
+      text: "# Shared Doc\nv1",
+    })
+
+    const download = await service.openShareFileVersionDownload({
+      shareId: publicShare.shareId,
+      itemId: item.id,
+      versionId: v1.id,
+    })
+    expect(download.fileName).toBe("v1-guide.md")
+    expect(download.passwordProtected).toBe(false)
+    expect(await streamToText(download.stream)).toBe("# Shared Doc\nv1")
+
+    // Non-owner cannot restore the file via owner restore API
+    await expect(service.restoreFileVersion("reader-1", item.id, v1.id)).rejects.toBeInstanceOf(NotFoundException)
+
+    // Password-protected share rejects version access until unlocked with a valid share cookie
+    const protectedShare = await service.createShare("user-1", item.id, "https://synapse.test", {
+      accessMode: "link_read",
+      editorEmails: [],
+      expiresIn: "30d",
+      passwordEnabled: true,
+    })
+    await expect(service.listShareFileVersions({ shareId: protectedShare.shareId })).rejects.toThrow("需要先解锁分享。")
+    const access = await service.resolvePublicShareAccess({
+      shareId: protectedShare.shareId,
+      password: protectedShare.password ?? undefined,
+    })
+    expect(access.status).toBe("ok")
+    const unlockedVersions = await service.listShareFileVersions({
+      shareId: protectedShare.shareId,
+      cookie: access.status === "ok" ? access.cookie : undefined,
+    })
+    expect(unlockedVersions.total).toBe(1)
+  })
+
   it("retries pending historical version deletes", async () => {
     const prisma = createPrismaMemory()
     const storage: DriveStoragePort = {

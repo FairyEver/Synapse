@@ -354,11 +354,15 @@ describe('drive browser view model', () => {
     })
   })
 
-  it('only exposes file version management for owner files', () => {
+  it('exposes file version history for owner and shared files, but not folders', () => {
     expect(getDriveFileVersionItemId(createSnapshot({ context: 'owner' }))).toBe('file')
-    expect(getDriveFileVersionItemId(createSnapshot({ context: 'share' }))).toBeNull()
+    expect(getDriveFileVersionItemId(createSnapshot({ context: 'share' }))).toBe('file')
     expect(getDriveFileVersionItemId(createSnapshot({
       context: 'owner',
+      current: { ...baseCurrent(), type: 'folder' },
+    }))).toBeNull()
+    expect(getDriveFileVersionItemId(createSnapshot({
+      context: 'share',
       current: { ...baseCurrent(), type: 'folder' },
     }))).toBeNull()
   })
