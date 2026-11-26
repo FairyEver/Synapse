@@ -33,9 +33,13 @@ import {
   Loader2,
   RotateCcw,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { RelativeTime } from '@/components/relative-time'
+import {
+  RelativeTime,
+  formatExactDateTime,
+  formatRelativeDateTime,
+} from '@/components/relative-time'
 import { useDocumentTitle } from '@/hooks/use-document-title'
 import { cn } from '@/lib/utils'
 import {
@@ -59,11 +63,12 @@ import {
   type DiffStats,
 } from './change-history-diff'
 import {
+  buildPreviousComparableMap,
   driveChangeSourceLabel,
   EMPTY_BASE_VERSION_ID,
   filterChangeHistoryVersions,
-  findPreviousComparableVersion,
   resolveRangeCumulativeBounds,
+  resolveServerVersionFilterParams,
   toLocalCalendarDate,
   type ChangeHistoryDiffStyle,
   type ChangeHistoryFeedOrder,
@@ -76,6 +81,24 @@ import { DriveChangeHistoryDiffView } from './drive-change-history-diff-view'
 
 const VERSION_PAGE_SIZE = 100
 const FEED_BATCH_SIZE = 10
+const FEED_EAGER_ACTIVE_COUNT = 4
+const FEED_JUMP_EXPAND_MAX = 20
+
+function TimelineTime({ value }: { readonly value: string }) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return <span>-</span>
+  const exact = formatExactDateTime(date)
+  return (
+    <time
+      dateTime={date.toISOString()}
+      title={exact}
+      aria-label={exact}
+      className='whitespace-nowrap'
+    >
+      {formatRelativeDateTime(date)}
+    </time>
+  )
+}
 
 const TIME_PRESETS: ReadonlyArray<{
   readonly id: ChangeHistoryTimePreset
@@ -340,6 +363,9 @@ function DriveChangeHistoryView({
   const [diffStyle, setDiffStyle] = useState<ChangeHistoryDiffStyle>('unified')
   const [feedOrder, setFeedOrder] = useState<ChangeHistoryFeedOrder>('desc')
   const [feedLimit, setFeedLimit] = useState(FEED_BATCH_SIZE)
+  const [activatedFeedIds, setActivatedFeedIds] = useState<ReadonlySet<string>>(
+    () => new Set()
+  )
   const [pendingScrollFeedVersionId, setPendingScrollFeedVersionId] = useState<
     string | null
   >(null)
@@ -359,18 +385,50 @@ function DriveChangeHistoryView({
 
   useDocumentTitle(`${item.name} · 变更历史`)
 
+  const serverFilterParams = useMemo(
+    () => resolveServerVersionFilterParams(filter),
+    [filter]
+  )
+
   const versionsQueryKey = useMemo(
     () =>
       source.kind === 'share'
-        ? (['drive-file-versions', 'share', source.shareId, source.shareItemId, source.itemId] as const)
-        : (['drive-file-versions', source.itemId] as const),
-    [source]
+        ? ([
+            'drive-file-versions',
+            'share',
+            source.shareId,
+            source.shareItemId,
+            source.itemId,
+            serverFilterParams.source ?? '',
+            serverFilterParams.createdAfter ?? '',
+            serverFilterParams.createdBefore ?? '',
+          ] as const)
+        : ([
+            'drive-file-versions',
+            source.itemId,
+            serverFilterParams.source ?? '',
+            serverFilterParams.createdAfter ?? '',
+            serverFilterParams.createdBefore ?? '',
+          ] as const),
+    [
+      serverFilterParams.createdAfter,
+      serverFilterParams.createdBefore,
+      serverFilterParams.source,
+      source,
+    ]
   )
 
-  const getDownloadUrl = (versionId: string) =>
-    source.kind === 'share'
-      ? driveFileVersionsApi.shareDownloadUrl(source.shareId, source.shareItemId, versionId)
-      : driveFileVersionsApi.downloadUrl(source.itemId, versionId)
+  const getDownloadUrl = useCallback(
+    (versionId: string) =>
+      source.kind === 'share'
+        ? driveFileVersionsApi.shareDownloadUrl(
+            source.shareId,
+            source.shareItemId,
+            versionId
+          )
+        : driveFileVersionsApi.downloadUrl(source.itemId, versionId),
+    [source]
+  )
 
   const versionsQuery = useInfiniteQuery({
     queryKey: versionsQueryKey,
@@ -379,10 +437,12 @@ function DriveChangeHistoryView({
         ? driveFileVersionsApi.listShare(source.shareId, source.shareItemId, {
             offset: pageParam,
             limit: VERSION_PAGE_SIZE,
+            ...serverFilterParams,
           })
         : driveFileVersionsApi.list(source.itemId, {
             offset: pageParam,
             limit: VERSION_PAGE_SIZE,
+            ...serverFilterParams,
           }),
     initialPageParam: 0,
     getNextPageParam: (lastPage) => lastPage.page.nextOffset ?? undefined,
@@ -393,12 +453,24 @@ function DriveChangeHistoryView({
     () => versionsQuery.data?.pages.flatMap((page) => page.items) ?? [],
     [versionsQuery.data]
   )
+  const serverPrecedingVersion = useMemo(
+    () => versionsQuery.data?.pages.at(-1)?.precedingVersion ?? null,
+    [versionsQuery.data]
+  )
   const totalVersionCount =
     versionsQuery.data?.pages[0]?.total ?? allVersionsDesc.length
 
-  const versionById = useMemo(
-    () => new Map(allVersionsDesc.map((version) => [version.id, version])),
-    [allVersionsDesc]
+  const versionById = useMemo(() => {
+    const map = new Map(allVersionsDesc.map((version) => [version.id, version]))
+    if (serverPrecedingVersion && !map.has(serverPrecedingVersion.id)) {
+      map.set(serverPrecedingVersion.id, serverPrecedingVersion)
+    }
+    return map
+  }, [allVersionsDesc, serverPrecedingVersion])
+
+  const previousComparableById = useMemo(
+    () => buildPreviousComparableMap(allVersionsDesc, serverPrecedingVersion),
+    [allVersionsDesc, serverPrecedingVersion]
   )
 
   const filteredVersionsDesc = useMemo(
@@ -434,21 +506,27 @@ function DriveChangeHistoryView({
     if (comparableAllDesc.length === 0) return
     if (targetVersionId && versionById.has(targetVersionId)) return
     const latest = comparableAllDesc[0]!
-    const prev = findPreviousComparableVersion(allVersionsDesc, latest.id)
+    const prev = previousComparableById.get(latest.id) ?? null
     setTargetVersionId(latest.id)
     setBaseVersionId(
       prev ? prev.id : hasMoreOlder ? latest.id : EMPTY_BASE_VERSION_ID
     )
     setIncompleteRangeBase(!prev && hasMoreOlder)
-  }, [allVersionsDesc, comparableAllDesc, hasMoreOlder, targetVersionId, versionById])
+  }, [
+    comparableAllDesc,
+    hasMoreOlder,
+    previousComparableById,
+    targetVersionId,
+    versionById,
+  ])
 
   // Auto-load the next page if the selected version sits on a pagination boundary.
   const selectedPrevious = useMemo(
     () =>
       activeSelectedId
-        ? findPreviousComparableVersion(allVersionsDesc, activeSelectedId)
+        ? (previousComparableById.get(activeSelectedId) ?? null)
         : null,
-    [activeSelectedId, allVersionsDesc]
+    [activeSelectedId, previousComparableById]
   )
 
   useEffect(() => {
@@ -481,6 +559,7 @@ function DriveChangeHistoryView({
   // Reset feed pagination when filter or ordering changes.
   useEffect(() => {
     setFeedLimit(FEED_BATCH_SIZE)
+    setActivatedFeedIds(new Set())
   }, [filter, feedOrder])
 
   const activeTargetId =
@@ -506,6 +585,15 @@ function DriveChangeHistoryView({
     [feedLimit, orderedFeedVersions]
   )
 
+  const handleActivateFeedVersion = useCallback((versionId: string) => {
+    setActivatedFeedIds((prev) => {
+      if (prev.has(versionId)) return prev
+      const next = new Set(prev)
+      next.add(versionId)
+      return next
+    })
+  }, [])
+
   useEffect(() => {
     if (!pendingScrollFeedVersionId) return
     if (!visibleFeedVersions.some((v) => v.id === pendingScrollFeedVersionId)) return
@@ -529,22 +617,31 @@ function DriveChangeHistoryView({
       if (activeBaseId !== EMPTY_BASE_VERSION_ID) ids.add(activeBaseId)
       if (activeTargetId) ids.add(activeTargetId)
     } else if (mode === 'feed') {
-      for (const version of visibleFeedVersions) {
-        const prev = findPreviousComparableVersion(allVersionsDesc, version.id)
+      const noObserver = typeof IntersectionObserver === 'undefined'
+      visibleFeedVersions.forEach((version, index) => {
+        if (
+          !noObserver &&
+          index >= FEED_EAGER_ACTIVE_COUNT &&
+          !activatedFeedIds.has(version.id)
+        ) {
+          return
+        }
+        const prev = previousComparableById.get(version.id) ?? null
         if (prev || !hasMoreOlder) {
           ids.add(version.id)
           if (prev) ids.add(prev.id)
         }
-      }
+      })
     }
     return [...ids]
   }, [
+    activatedFeedIds,
     activeBaseId,
     activeSelectedId,
     activeTargetId,
-    allVersionsDesc,
     hasMoreOlder,
     mode,
+    previousComparableById,
     selectedPrevious,
     supportsTextDiff,
     visibleFeedVersions,
@@ -566,27 +663,36 @@ function DriveChangeHistoryView({
     })),
   })
 
+  const stableContentStateRef = useRef<Map<string, ContentQueryState>>(new Map())
   const contentStateById = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        readonly data: DriveFileVersionContentDto | undefined
-        readonly isLoading: boolean
-        readonly error: string | null
-        readonly refetch: () => void
-      }
-    >()
+    const prevCache = stableContentStateRef.current
+    const map = new Map<string, ContentQueryState>()
     neededVersionIds.forEach((versionId, index) => {
       const query = contentQueries[index]
-      map.set(versionId, {
-        data: query?.data,
-        isLoading: Boolean(query?.isLoading),
-        error: query?.error instanceof Error ? query.error.message : null,
-        refetch: () => {
-          void query?.refetch()
-        },
-      })
+      const data = query?.data
+      const isLoading = Boolean(query?.isLoading)
+      const error = query?.error instanceof Error ? query.error.message : null
+      const cached = prevCache.get(versionId)
+      if (
+        cached &&
+        cached.data === data &&
+        cached.isLoading === isLoading &&
+        cached.error === error
+      ) {
+        map.set(versionId, cached)
+      } else {
+        const entry: ContentQueryState = {
+          data,
+          isLoading,
+          error,
+          refetch: () => {
+            void query?.refetch()
+          },
+        }
+        map.set(versionId, entry)
+      }
     })
+    stableContentStateRef.current = map
     return map
   }, [contentQueries, neededVersionIds])
 
@@ -597,7 +703,7 @@ function DriveChangeHistoryView({
       setRestoreTarget(null)
       setPendingRestorePrevLatestId(comparableAllDesc[0]?.id ?? '')
       void queryClient.invalidateQueries({
-        queryKey: versionsQueryKey,
+        queryKey: ['drive-file-versions'],
       })
       onRestored()
       toast.success('已恢复为当前版本')
@@ -605,17 +711,26 @@ function DriveChangeHistoryView({
     onError: (error: Error) => toast.danger(error.message),
   })
 
-  const handleExpandGap = (gapKey: string) => {
+  const handleExpandGap = useCallback((gapKey: string) => {
     setExpandedGapKeys((prev) => {
       const next = new Set(prev)
       next.add(gapKey)
       return next
     })
-  }
+  }, [])
+
+  const handleLoadMoreOlder = useCallback(() => {
+    void versionsQuery.fetchNextPage()
+  }, [versionsQuery])
 
   const handleApplyCumulativeRange = () => {
+    const allWithPreceding =
+      serverPrecedingVersion &&
+      !allVersionsDesc.some((entry) => entry.id === serverPrecedingVersion.id)
+        ? [...allVersionsDesc, serverPrecedingVersion]
+        : allVersionsDesc
     const bounds = resolveRangeCumulativeBounds(
-      allVersionsDesc,
+      allWithPreceding,
       filteredVersionsDesc,
       { hasMoreOlder }
     )
@@ -626,7 +741,7 @@ function DriveChangeHistoryView({
     setMode('range')
   }
 
-  const handleSwapRangeEndpoints = () => {
+  const handleSwapRangeEndpoints = useCallback(() => {
     if (
       activeBaseId === EMPTY_BASE_VERSION_ID ||
       !activeTargetId ||
@@ -637,7 +752,7 @@ function DriveChangeHistoryView({
     setBaseVersionId(activeTargetId)
     setTargetVersionId(activeBaseId)
     setIncompleteRangeBase(false)
-  }
+  }, [activeBaseId, activeTargetId])
 
   const handleSelectTimelineVersion = (version: DriveFileVersionDto) => {
     if (version.deletePending) return
@@ -658,9 +773,15 @@ function DriveChangeHistoryView({
       (entry) => entry.id === version.id
     )
     if (feedIndex === -1) return
+    if (feedIndex >= feedLimit + FEED_JUMP_EXPAND_MAX) {
+      setSelectedVersionId(version.id)
+      setMode('single')
+      return
+    }
     if (feedIndex >= feedLimit) {
       setFeedLimit(feedIndex + 1)
     }
+    handleActivateFeedVersion(version.id)
     setPendingScrollFeedVersionId(version.id)
   }
 
@@ -1165,7 +1286,7 @@ function DriveChangeHistoryView({
                         </span>
                       </div>
                       <div className='flex flex-wrap items-center gap-1.5 text-xs tabular-nums text-muted'>
-                        <RelativeTime value={version.createdAt} />
+                        <TimelineTime value={version.createdAt} />
                         <span>·</span>
                         <span>{toLocalCalendarDate(version.createdAt)}</span>
                         {restoredFrom ? (
@@ -1223,9 +1344,21 @@ function DriveChangeHistoryView({
               previous={selectedPrevious}
               hasMoreOlder={hasMoreOlder}
               isLoadingMoreOlder={versionsQuery.isFetchingNextPage}
-              onLoadMoreOlder={() => void versionsQuery.fetchNextPage()}
-              versionById={versionById}
-              contentStateById={contentStateById}
+              onLoadMoreOlder={handleLoadMoreOlder}
+              restoredFromVersionNumber={
+                activeSelectedVersion.restoredFromVersionId
+                  ? (versionById.get(activeSelectedVersion.restoredFromVersionId)
+                      ?.versionNumber ?? null)
+                  : null
+              }
+              currentContentState={
+                contentStateById.get(activeSelectedVersion.id) ?? null
+              }
+              previousContentState={
+                selectedPrevious
+                  ? (contentStateById.get(selectedPrevious.id) ?? null)
+                  : null
+              }
               diffStyle={diffStyle}
               expandedGapKeys={expandedGapKeys}
               onDiffStyleChange={setDiffStyle}
@@ -1239,9 +1372,16 @@ function DriveChangeHistoryView({
               target={activeTargetVersion}
               incompleteRangeBase={incompleteRangeBase && hasMoreOlder}
               isLoadingMoreOlder={versionsQuery.isFetchingNextPage}
-              onLoadMoreOlder={() => void versionsQuery.fetchNextPage()}
+              onLoadMoreOlder={handleLoadMoreOlder}
               onSwap={canSwapRange ? handleSwapRangeEndpoints : undefined}
-              contentStateById={contentStateById}
+              baseContentState={
+                activeBaseVersion
+                  ? (contentStateById.get(activeBaseVersion.id) ?? null)
+                  : null
+              }
+              targetContentState={
+                contentStateById.get(activeTargetVersion.id) ?? null
+              }
               diffStyle={diffStyle}
               expandedGapKeys={expandedGapKeys}
               onDiffStyleChange={setDiffStyle}
@@ -1266,29 +1406,51 @@ function DriveChangeHistoryView({
                 />
               </div>
 
-              {visibleFeedVersions.map((version) => (
-                <SingleDiffCard
-                  key={version.id}
-                  id={`change-feed-${version.id}`}
-                  getDownloadUrl={getDownloadUrl}
-                  current={version}
-                  previous={findPreviousComparableVersion(
-                    allVersionsDesc,
-                    version.id
-                  )}
-                  hasMoreOlder={hasMoreOlder}
-                  isLoadingMoreOlder={versionsQuery.isFetchingNextPage}
-                  onLoadMoreOlder={() => void versionsQuery.fetchNextPage()}
-                  versionById={versionById}
-                  contentStateById={contentStateById}
-                  diffStyle={diffStyle}
-                  showControls={false}
-                  expandedGapKeys={expandedGapKeys}
-                  onDiffStyleChange={setDiffStyle}
-                  onExpandGap={handleExpandGap}
-                  onRestore={canRestore ? setRestoreTarget : undefined}
-                />
-              ))}
+              {visibleFeedVersions.map((version, index) => {
+                const prev = previousComparableById.get(version.id) ?? null
+                const isActive =
+                  typeof IntersectionObserver === 'undefined' ||
+                  index < FEED_EAGER_ACTIVE_COUNT ||
+                  activatedFeedIds.has(version.id)
+                return (
+                  <FeedCardViewportObserver
+                    key={version.id}
+                    versionId={version.id}
+                    isActive={isActive}
+                    onActivate={handleActivateFeedVersion}
+                  >
+                    <SingleDiffCard
+                      id={`change-feed-${version.id}`}
+                      getDownloadUrl={getDownloadUrl}
+                      current={version}
+                      previous={prev}
+                      hasMoreOlder={hasMoreOlder}
+                      isLoadingMoreOlder={versionsQuery.isFetchingNextPage}
+                      onLoadMoreOlder={handleLoadMoreOlder}
+                      restoredFromVersionNumber={
+                        version.restoredFromVersionId
+                          ? (versionById.get(version.restoredFromVersionId)
+                              ?.versionNumber ?? null)
+                          : null
+                      }
+                      currentContentState={
+                        isActive ? (contentStateById.get(version.id) ?? null) : null
+                      }
+                      previousContentState={
+                        isActive && prev
+                          ? (contentStateById.get(prev.id) ?? null)
+                          : null
+                      }
+                      diffStyle={diffStyle}
+                      showControls={false}
+                      expandedGapKeys={expandedGapKeys}
+                      onDiffStyleChange={setDiffStyle}
+                      onExpandGap={handleExpandGap}
+                      onRestore={canRestore ? setRestoreTarget : undefined}
+                    />
+                  </FeedCardViewportObserver>
+                )
+              })}
 
               {visibleFeedVersions.length < comparableFilteredDesc.length ? (
                 <div className='flex justify-center pt-1'>
@@ -1361,15 +1523,48 @@ function DiffControlsBar({
   )
 }
 
-type ContentStateMap = ReadonlyMap<
-  string,
-  {
-    readonly data: DriveFileVersionContentDto | undefined
-    readonly isLoading: boolean
-    readonly error: string | null
-    readonly refetch: () => void
-  }
->
+interface ContentQueryState {
+  readonly data: DriveFileVersionContentDto | undefined
+  readonly isLoading: boolean
+  readonly error: string | null
+  readonly refetch: () => void
+}
+
+function FeedCardViewportObserver({
+  versionId,
+  isActive,
+  onActivate,
+  children,
+}: {
+  readonly versionId: string
+  readonly isActive: boolean
+  readonly onActivate: (versionId: string) => void
+  readonly children: React.ReactNode
+}) {
+  const ref = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (isActive) return
+    const node = ref.current
+    if (!node || typeof IntersectionObserver === 'undefined') {
+      onActivate(versionId)
+      return
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          onActivate(versionId)
+          observer.disconnect()
+        }
+      },
+      { rootMargin: '400px 0px' }
+    )
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [isActive, onActivate, versionId])
+
+  return <div ref={ref}>{children}</div>
+}
 
 function VersionDiffBody({
   ops,
@@ -1447,7 +1642,7 @@ function VersionDiffBody({
   )
 }
 
-function SingleDiffCard({
+const SingleDiffCard = memo(function SingleDiffCard({
   id,
   getDownloadUrl,
   current,
@@ -1455,8 +1650,9 @@ function SingleDiffCard({
   hasMoreOlder,
   isLoadingMoreOlder,
   onLoadMoreOlder,
-  versionById,
-  contentStateById,
+  restoredFromVersionNumber,
+  currentContentState,
+  previousContentState,
   diffStyle,
   showControls = true,
   expandedGapKeys,
@@ -1471,8 +1667,9 @@ function SingleDiffCard({
   readonly hasMoreOlder: boolean
   readonly isLoadingMoreOlder: boolean
   readonly onLoadMoreOlder: () => void
-  readonly versionById: ReadonlyMap<string, DriveFileVersionDto>
-  readonly contentStateById: ContentStateMap
+  readonly restoredFromVersionNumber: number | null
+  readonly currentContentState: ContentQueryState | null
+  readonly previousContentState: ContentQueryState | null
   readonly diffStyle: ChangeHistoryDiffStyle
   readonly showControls?: boolean
   readonly expandedGapKeys: ReadonlySet<string>
@@ -1481,8 +1678,8 @@ function SingleDiffCard({
   readonly onRestore?: (version: DriveFileVersionDto) => void
 }) {
   const needsOlderVersion = previous === null && hasMoreOlder
-  const prevState = previous ? contentStateById.get(previous.id) : null
-  const curState = contentStateById.get(current.id)
+  const prevState = previous ? previousContentState : null
+  const curState = currentContentState
   const ops = useMemo(() => {
     if (needsOlderVersion) return null
     if (!curState?.data) return null
@@ -1493,9 +1690,6 @@ function SingleDiffCard({
   const loading = Boolean(prevState?.isLoading || curState?.isLoading)
   const error = curState?.error ?? prevState?.error ?? null
 
-  const restoredFrom = current.restoredFromVersionId
-    ? versionById.get(current.restoredFromVersionId)
-    : null
   const heading = previous
     ? `v${previous.versionNumber} → v${current.versionNumber}`
     : needsOlderVersion
@@ -1544,10 +1738,10 @@ function SingleDiffCard({
             <span>{toLocalCalendarDate(current.createdAt)}</span>
             <span>·</span>
             <span>{formatDriveBrowserBytes(current.size)}</span>
-            {restoredFrom ? (
+            {restoredFromVersionNumber !== null ? (
               <>
                 <span>·</span>
-                <span>恢复自 v{restoredFrom.versionNumber}</span>
+                <span>恢复自 v{restoredFromVersionNumber}</span>
               </>
             ) : null}
           </div>
@@ -1617,9 +1811,9 @@ function SingleDiffCard({
       )}
     </article>
   )
-}
+})
 
-function RangeDiffCard({
+const RangeDiffCard = memo(function RangeDiffCard({
   getDownloadUrl,
   base,
   target,
@@ -1627,7 +1821,8 @@ function RangeDiffCard({
   isLoadingMoreOlder,
   onLoadMoreOlder,
   onSwap,
-  contentStateById,
+  baseContentState,
+  targetContentState,
   diffStyle,
   expandedGapKeys,
   onDiffStyleChange,
@@ -1641,15 +1836,16 @@ function RangeDiffCard({
   readonly isLoadingMoreOlder: boolean
   readonly onLoadMoreOlder: () => void
   readonly onSwap?: () => void
-  readonly contentStateById: ContentStateMap
+  readonly baseContentState: ContentQueryState | null
+  readonly targetContentState: ContentQueryState | null
   readonly diffStyle: ChangeHistoryDiffStyle
   readonly expandedGapKeys: ReadonlySet<string>
   readonly onDiffStyleChange: (style: ChangeHistoryDiffStyle) => void
   readonly onExpandGap: (gapKey: string) => void
   readonly onRestore?: (version: DriveFileVersionDto) => void
 }) {
-  const baseState = base ? contentStateById.get(base.id) : null
-  const targetState = contentStateById.get(target.id)
+  const baseState = base ? baseContentState : null
+  const targetState = targetContentState
   const ops = useMemo(() => {
     if (!targetState?.data) return null
     if (base && !baseState?.data) return null
@@ -1786,4 +1982,4 @@ function RangeDiffCard({
       />
     </article>
   )
-}
+})

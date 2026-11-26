@@ -1,4 +1,5 @@
 export * from "./drive.js"
+export * from "./drive-text-diff.js"
 export type * from "./custom-apps.js"
 export * from "./drive-browsing-history.js"
 export * from "./drive-search.js"

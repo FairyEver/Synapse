@@ -29,6 +29,7 @@ describe("Drive capability domain", () => {
       "app_drive_file_content_patch",
       "app_drive_file_download_create",
       "app_drive_file_version_list",
+      "app_drive_file_change_diff_get",
       "app_drive_file_version_download_create",
       "app_drive_file_version_restore",
       "app_drive_file_version_delete",

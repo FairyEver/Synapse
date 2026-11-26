@@ -915,4 +915,96 @@ describe("DriveLinkIntakeService", () => {
 
     await expect(service.readText({ url: `${publicAppUrl}/files/asset_123` })).rejects.toThrow("该链接不是可读取的文本内容")
   })
+
+  it("lists versions, computes diffs, and reads historical version text via link intake", async () => {
+    const listFileVersions = vi.fn(async () => ({
+      items: [],
+      total: 0,
+      page: { offset: 0, limit: 20, hasMore: false, nextOffset: null },
+    }))
+    const listShareFileVersions = vi.fn(async () => ({
+      items: [],
+      total: 0,
+      page: { offset: 0, limit: 20, hasMore: false, nextOffset: null },
+    }))
+    const getShareFileVersionContent = vi.fn(async () => ({
+      itemId: "item-1",
+      versionId: "v1",
+      versionNumber: 1,
+      size: "12",
+      mimeType: "text/markdown",
+      text: "# 历史版本内容",
+    }))
+    const getShareFileChangeDiff = vi.fn(async () => ({
+      itemId: "item-1",
+      name: "需求说明.md",
+      previewKind: "markdown" as const,
+      mode: "single" as const,
+      baseVersion: null,
+      targetVersion: {
+        id: "v1",
+        itemId: "item-1",
+        versionNumber: 1,
+        size: "12",
+        mimeType: "text/markdown",
+        source: "upload" as const,
+        isCurrent: true,
+        deletePending: false,
+        restoredFromVersionId: null,
+        createdAt: "2026-11-26T00:00:00.000Z",
+        createdBy: null,
+      },
+      coveredVersionCount: 1,
+      isReversed: false,
+      identical: false,
+      stats: { additions: 1, deletions: 0, totalHunks: 1 },
+      hunks: [],
+      page: { hunkOffset: 0, hunkLimit: 20, hasMoreHunks: false, nextHunkOffset: null },
+      truncated: false,
+      changesUrl: "/share/shr_123/changes",
+    }))
+    const { service } = createService()
+    const enriched = new DriveLinkIntakeService({
+      ...(service as unknown as { deps: ConstructorParameters<typeof DriveLinkIntakeService>[0] }).deps,
+      drive: {
+        ...(service as unknown as { deps: ConstructorParameters<typeof DriveLinkIntakeService>[0] }).deps.drive,
+        listFileVersions,
+        listShareFileVersions,
+        getShareFileVersionContent,
+        getShareFileChangeDiff,
+      },
+    })
+
+    const ownedVersions = await enriched.listDocumentVersions({ itemId: "item-9", source: "online_edit" }, "user-1")
+    expect(ownedVersions.changesUrl).toBe(`${publicAppUrl}/drive/items/item-9/changes`)
+    expect(listFileVersions).toHaveBeenCalledWith("user-1", "item-9", { source: "online_edit" })
+
+    const shareVersions = await enriched.listDocumentVersions(
+      { target: { kind: "share", url: `${publicAppUrl}/share/shr_123`, password: "pw" } },
+      "user-2",
+    )
+    expect(shareVersions.changesUrl).toBe(`${publicAppUrl}/share/shr_123/changes`)
+    expect(listShareFileVersions).toHaveBeenCalledWith(expect.objectContaining({ shareId: "shr_123", password: "pw" }))
+
+    const diff = await enriched.getDocumentChangeDiff(
+      { target: { kind: "share", url: `${publicAppUrl}/share/shr_123` }, summaryOnly: true },
+      "user-2",
+    )
+    expect(diff.changesUrl).toBe(`${publicAppUrl}/share/shr_123/changes`)
+    expect(getShareFileChangeDiff).toHaveBeenCalledWith(expect.objectContaining({ shareId: "shr_123", diff: { summaryOnly: true } }))
+
+    const historicalText = await enriched.readText({
+      url: `${publicAppUrl}/share/shr_123`,
+      versionId: "v1",
+    })
+    expect(historicalText).toMatchObject({
+      path: "需求说明.md",
+      text: "# 历史版本内容",
+      source: { linkType: "share", versionId: "v1" },
+    })
+
+    await expect(
+      enriched.readText({ url: `${publicAppUrl}/files/asset_123`, versionId: "v1" }),
+    ).rejects.toThrow("仅分享文档链接支持按历史版本读取")
+  })
 })

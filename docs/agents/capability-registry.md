@@ -1,5 +1,7 @@
 # 能力注册清单
 
+2026-11-26 云盘文档变更历史 MCP 开放与性能升级：新增只读 `app.drive.file_change_diff.get` capability / `app_drive_file_change_diff_get` MCP 索引（支持自有文件与 `/share/...` 分享链接的单次修改、任意版本范围与时段累计结构化 unified diff、摘要模式与 hunk 分页）；扩展既有 `app.drive.file_version.list` 支持 `target: owned | share` 与 `source` / `createdAfter` / `createdBefore` 服务端筛选（返回可选 `precedingVersion` 与 `changesUrl`）；扩展既有 `app.drive.link.read_text` 支持可选 `versionId` 读取分享文档指定历史版本原文。桌面 MCP 通过服务端 `/api/drive/change-history-intake/{versions,diff}` 与既有 `network.connect` 权限/审计调用；网页变更历史升级为共享线性空间 Myers diff、分块渐进渲染与按次总览懒加载。`drive` 域由 75 增至 76 项，全局 capability 由 395 增至 396 项，MCP 索引由 391 增至 392 项；公开路由工具仍仅 `search` / `invoke` 2 项，System App、默认 Dock、Workflow Node、Automation Action、桌面 IPC 与 Deep Link 数量不变。同步更新系统 Skill（`drive/index.md`、`drive/api-reference.md`）与检索词表。
+
 2026-11-26 云盘历史版本移除「保留 / 取消保留」能力：因历史版本已长期保留且不再自动清理，移除 `app.drive.file_version_pin.update` capability / `app_drive_file_version_pin_update` MCP 索引、对应桌面 IPC（`synapse:app:drive:file_version_pin:update` / `drive.fileVersionPin.update`）、服务端 `PATCH /api/drive/items/:id/versions/:versionId` 与网页历史版本弹窗中的图钉保留操作及「保留」标记，同步移除 `deleteFileVersion` 对旧 `isPinned` 字段的删除阻断并更新系统 Skill（`drive/index.md`、`drive/api-reference.md`）。`drive` 域由 76 降至 75 项，全局 capability 由 396 降至 395 项，MCP 索引由 392 降至 391 项；公开路由工具仍仅 `search` / `invoke` 2 项，System App、默认 Dock、Workflow Node、Automation Action 与 Deep Link 数量不变。
 
 2026-11-26 邮件收信前置过滤与回复起草优化：`builtin.mail-received` 触发器配置新增可选的本地元数据前置过滤字段 `senderMatches`（发件域名或完整邮箱地址白名单）、`subjectContains`（主题关键词）和 `originalOnly`（按已索引 `References`/`In-Reply-To` 或回复/转发前缀排除非原发邮件），在拉取正文与启动执行器前基于本机索引判定，未命中直接记为跳过且不泄露过滤原文到公开摘要；`app.mail.draft.create` 的 `sourceMessageId` 兼容完整 `synapse://mail/em_<uuid>` 引用，并新增回复/转发模式可选的 `prependText` / `prependHtml`，可直接把回复内容置于原引用上方。同步更新系统 Skill（`mail` 与 `automation`），不新增 capability、MCP 工具、触发器、执行器、System App、Dock、Workflow Node、IPC 或 Deep Link，既有注册数量均不变。
@@ -300,7 +302,7 @@ Meeting 是普通 System App（界面上的名字是「录音」），不新增 
 | `automation` | 15 | 15 |
 | `workflow` | 19 | 19 |
 | `content` | 16 | 16 |
-| `drive` | 75 | 75 |
+| `drive` | 76 | 76 |
 | `mail_internal` | 18 | 18 |
 | `mail` | 50 | 50 |
 | `todos` | 6 | 6 |
@@ -308,7 +310,7 @@ Meeting 是普通 System App（界面上的名字是「录音」），不新增 
 | `cloud_tables` | 21 | 21 |
 | `channels` | 12 | 12 |
 | `state_sync` | 14 | 14 |
-| 合计 | 395 | 391 |
+| 合计 | 396 | 392 |
 
 `synapse-tool-router` 的 `search`、`invoke` 是所有 MCP 客户端的**唯一**公开工具表面：`/mcp` 的 `tools/list` 只返回这两个工具，`initialize` 返回说明两段式调用流程的 instructions。内置 Agent 会话通过 SDK 注入进程内 server（名字前缀 `synapse-tool-router`），外部客户端通过 `/mcp` 看到的是 `synapse-mcp` 的 `search`、`invoke`，两者共用同一实现、同一 instructions 与同一 action router。
 

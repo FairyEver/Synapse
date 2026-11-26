@@ -108,6 +108,65 @@ export function resolveRangeCumulativeBounds(
   }
 }
 
+export function resolveServerVersionFilterParams(
+  filter: ChangeHistoryFilterState,
+  now: Date = new Date()
+): {
+  readonly source?: DriveFileVersionSource
+  readonly createdAfter?: string
+  readonly createdBefore?: string
+} {
+  const { from, to } = resolveDateBounds(filter, now)
+  const params: {
+    source?: DriveFileVersionSource
+    createdAfter?: string
+    createdBefore?: string
+  } = {}
+  if (filter.source !== 'all') {
+    params.source = filter.source
+  }
+  if (from) {
+    const start = parseLocalCalendarDateStart(from)
+    if (start) params.createdAfter = start.toISOString()
+  }
+  if (to) {
+    const end = parseLocalCalendarDateEnd(to)
+    if (end) params.createdBefore = end.toISOString()
+  }
+  return params
+}
+
+function parseLocalCalendarDateStart(value: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(value)
+  if (!match) return null
+  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 0, 0, 0, 0)
+}
+
+function parseLocalCalendarDateEnd(value: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(value)
+  if (!match) return null
+  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 23, 59, 59, 999)
+}
+
+export function buildPreviousComparableMap(
+  allVersionsDesc: readonly DriveFileVersionDto[],
+  precedingVersion?: DriveFileVersionDto | null
+): Map<string, DriveFileVersionDto | null> {
+  const map = new Map<string, DriveFileVersionDto | null>()
+  let nextOlder: DriveFileVersionDto | null =
+    precedingVersion && !precedingVersion.deletePending ? precedingVersion : null
+  for (let index = allVersionsDesc.length - 1; index >= 0; index -= 1) {
+    const version = allVersionsDesc[index]!
+    const prev =
+      nextOlder && nextOlder.versionNumber < version.versionNumber ? nextOlder : null
+    map.set(version.id, prev)
+    if (!version.deletePending) {
+      nextOlder = version
+    }
+  }
+  return map
+}
+
 export function driveChangeSourceLabel(source: DriveFileVersionSource): string {
   const labels: Record<DriveFileVersionSource, string> = {
     upload: '上传',

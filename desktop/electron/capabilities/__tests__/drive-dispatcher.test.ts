@@ -98,6 +98,7 @@ describe("createDriveCapabilityDispatcher", () => {
       "app_drive_file_content_patch",
       "app_drive_file_download_create",
       "app_drive_file_version_list",
+      "app_drive_file_change_diff_get",
       "app_drive_file_version_download_create",
       "app_drive_file_version_restore",
       "app_drive_file_version_delete",
@@ -1542,6 +1543,85 @@ describe("createDriveCapabilityDispatcher", () => {
     expect(accountService.listDriveFileVersions).toHaveBeenCalledWith("item-1", { offset: 10, limit: 5 })
     expect(accountService.restoreDriveFileVersion).toHaveBeenCalledWith("item-1", "version-1")
     expect(accountService.deleteDriveFileVersion).toHaveBeenCalledWith("item-1", "version-1")
+  })
+
+  it("queries document change history and versions for owned and shared targets", async () => {
+    const listDriveDocumentVersions = vi.fn(async () => ({
+      items: [driveFileVersion({ id: "v2", versionNumber: 2, createdBy: null })],
+      total: 1,
+      page: drivePage(),
+      changesUrl: "https://synapse.test/share/shr_1/changes",
+    }))
+    const getDriveFileChangeDiff = vi.fn(async () => ({
+      itemId: "item-1",
+      name: "spec.md",
+      previewKind: "markdown" as const,
+      mode: "period" as const,
+      baseVersion: driveFileVersion({ id: "v1", versionNumber: 1, createdBy: null }),
+      targetVersion: driveFileVersion({ id: "v2", versionNumber: 2, createdBy: null }),
+      coveredVersionCount: 1,
+      isReversed: false,
+      identical: false,
+      stats: { additions: 2, deletions: 1, totalHunks: 1 },
+      hunks: [{ index: 0, oldStart: 1, oldLines: 1, newStart: 1, newLines: 2, additions: 2, deletions: 1, header: "@@ -1,1 +1,2 @@", patch: "-old\n+new\n+more" }],
+      page: { hunkOffset: 0, hunkLimit: 20, hasMoreHunks: false, nextHunkOffset: null },
+      truncated: false,
+      changesUrl: "https://synapse.test/share/shr_1/changes",
+    }))
+    const readDriveLinkText = vi.fn(async () => ({
+      path: "spec.md",
+      mimeType: "text/markdown",
+      previewKind: "markdown" as const,
+      text: "old",
+      truncated: false,
+      source: { linkType: "share" as const, versionId: "v1" },
+    }))
+    const accountService = createAccountService({
+      listDriveDocumentVersions,
+      getDriveFileChangeDiff,
+      readDriveLinkText,
+    })
+    const dispatcher = createDriveCapabilityDispatcher({ accountService })
+
+    await expect(dispatcher.dispatch("app.drive.file_version.list", {
+      target: { kind: "share", url: "https://synapse.test/share/shr_1", password: "pw" },
+      source: "online_edit",
+      createdAfter: "2026-11-20T00:00:00.000Z",
+    }, { source: "mcp-stdio" })).resolves.toMatchObject({ ok: true, total: 1 })
+
+    expect(listDriveDocumentVersions).toHaveBeenCalledWith({
+      target: { kind: "share", url: "https://synapse.test/share/shr_1", password: "pw", itemId: undefined, path: undefined },
+      source: "online_edit",
+      createdAfter: "2026-11-20T00:00:00.000Z",
+    })
+
+    await expect(dispatcher.dispatch("app.drive.file_change_diff.get", {
+      target: { kind: "share", url: "https://synapse.test/share/shr_1" },
+      createdAfter: "2026-11-20T00:00:00.000Z",
+      summaryOnly: false,
+      hunkLimit: 10,
+    }, { source: "mcp-stdio" })).resolves.toMatchObject({ ok: true, data: { mode: "period", stats: { additions: 2, deletions: 1, totalHunks: 1 } } })
+
+    expect(getDriveFileChangeDiff).toHaveBeenCalledWith({
+      target: { kind: "share", url: "https://synapse.test/share/shr_1", password: undefined, itemId: undefined, path: undefined },
+      createdAfter: "2026-11-20T00:00:00.000Z",
+      summaryOnly: false,
+      hunkLimit: 10,
+    })
+
+    await expect(dispatcher.dispatch("app.drive.link.read_text", {
+      url: "https://synapse.test/share/shr_1",
+      versionId: "v1",
+    }, { source: "mcp-stdio" })).resolves.toMatchObject({ ok: true, data: { text: "old", source: { versionId: "v1" } } })
+
+    expect(readDriveLinkText).toHaveBeenCalledWith({
+      url: "https://synapse.test/share/shr_1",
+      password: undefined,
+      path: undefined,
+      itemId: undefined,
+      versionId: "v1",
+      maxBytes: undefined,
+    })
   })
 
   it("checks fs.write.outside-userdata before saving a Drive file version locally", async () => {

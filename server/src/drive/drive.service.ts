@@ -13,8 +13,13 @@ import {
   type DriveBrowserSnapshotDto,
   buildOwnerDriveDownloadUrl,
   buildOwnerDriveBrowserUrl,
+  buildOwnerDriveChangesUrl,
   buildShareDriveBrowserUrl,
+  buildShareDriveChangesUrl,
   buildShareDriveDownloadUrl,
+  buildDriveUnifiedDiffHunks,
+  computeDriveTextLineDiff,
+  getDriveTextDiffStats,
   inferDrivePublicAssetMimeType,
   decodeUtf8Prefix,
   buildDriveShareUrl,
@@ -29,10 +34,13 @@ import {
   type DriveFolderPathEnsureInput,
   type DriveFolderPathEnsureResultDto,
   type DriveFolderUploadPrepareResult,
+  type DriveFileChangeDiffDto,
+  type DriveFileChangeDiffInput,
   type DriveFileVersionContentDto,
   type DriveFileVersionDto,
   type DriveFileVersionListInput,
   type DriveFileVersionListPageDto,
+  type DriveFileVersionSource,
   type DriveFileContentUpdateResult,
   type DriveFileContentInspectResult,
   type DriveFileContentChunkResult,
@@ -494,21 +502,28 @@ export class DriveService implements OnApplicationBootstrap {
   async listFileVersions(userId: string, itemId: string, input: DriveFileVersionListInput = {}): Promise<DriveFileVersionListPageDto> {
     const item = await this.requireOwnedFile(userId, itemId)
     const page = normalizeDrivePublicLinksPage(input)
+    const where = buildDriveFileVersionWhere({ itemId: item.id, userId, deletedAt: null }, input)
     const [versions, total] = await this.prisma.$transaction([
       this.prisma.driveFileVersion.findMany({
-        where: { itemId: item.id, userId, deletedAt: null },
+        where,
         orderBy: { versionNumber: "desc" },
         skip: page.offset,
         take: page.limit + 1,
       }),
-      this.prisma.driveFileVersion.count({
-        where: { itemId: item.id, userId, deletedAt: null },
-      }),
+      this.prisma.driveFileVersion.count({ where }),
     ])
+    const pageRows = versions.slice(0, page.limit)
+    const pageInfo = buildDrivePublicLinksPage(page, versions.length)
+    const hasFilter = Boolean(input.source || input.createdAfter || input.createdBefore)
+    const oldestInPage = pageRows[pageRows.length - 1]
+    const precedingRow = oldestInPage && (hasFilter || pageInfo.hasMore)
+      ? await this.findPrecedingComparableVersion(userId, item.id, oldestInPage.versionNumber)
+      : null
     return {
-      items: versions.slice(0, page.limit).map((version) => toDriveFileVersionDto(version, item.storageKey)),
+      items: pageRows.map((version) => toDriveFileVersionDto(version, item.storageKey)),
       total,
-      page: buildDrivePublicLinksPage(page, versions.length),
+      page: pageInfo,
+      ...(precedingRow ? { precedingVersion: toDriveFileVersionDto(precedingRow, item.storageKey) } : {}),
     }
   }
 
@@ -929,18 +944,22 @@ export class DriveService implements OnApplicationBootstrap {
   async listShareFileVersions(input: {
     readonly shareId: string
     readonly itemId?: string | null
+    readonly password?: string
     readonly cookie?: string
     readonly offset?: number
     readonly limit?: number
+    readonly source?: DriveFileVersionSource
+    readonly createdAfter?: string
+    readonly createdBefore?: string
   }): Promise<DriveFileVersionListPageDto> {
     const { share, current } = await this.resolveShareFileForVersions(input)
     const page = normalizeDrivePublicLinksPage({ offset: input.offset, limit: input.limit })
-    const where = {
+    const where = buildDriveFileVersionWhere({
       itemId: current.id,
       userId: share.ownerId,
       deletedAt: null,
       deletePending: false,
-    }
+    }, input)
     const [versions, total] = await this.prisma.$transaction([
       this.prisma.driveFileVersion.findMany({
         where,
@@ -950,13 +969,28 @@ export class DriveService implements OnApplicationBootstrap {
       }),
       this.prisma.driveFileVersion.count({ where }),
     ])
+    const pageRows = versions.slice(0, page.limit)
+    const pageInfo = buildDrivePublicLinksPage(page, versions.length)
+    const hasFilter = Boolean(input.source || input.createdAfter || input.createdBefore)
+    const oldestInPage = pageRows[pageRows.length - 1]
+    const precedingRow = oldestInPage && (hasFilter || pageInfo.hasMore)
+      ? await this.findPrecedingComparableVersion(share.ownerId, current.id, oldestInPage.versionNumber)
+      : null
     return {
-      items: versions.slice(0, page.limit).map((version) => ({
+      items: pageRows.map((version) => ({
         ...toDriveFileVersionDto(version, current.storageKey),
         createdBy: null,
       })),
       total,
-      page: buildDrivePublicLinksPage(page, versions.length),
+      page: pageInfo,
+      ...(precedingRow
+        ? {
+            precedingVersion: {
+              ...toDriveFileVersionDto(precedingRow, current.storageKey),
+              createdBy: null,
+            },
+          }
+        : {}),
     }
   }
 
@@ -964,6 +998,7 @@ export class DriveService implements OnApplicationBootstrap {
     readonly shareId: string
     readonly itemId?: string | null
     readonly versionId: string
+    readonly password?: string
     readonly cookie?: string
   }): Promise<DriveFileVersionContentDto> {
     const { share, current } = await this.resolveShareFileForVersions(input)
@@ -975,10 +1010,44 @@ export class DriveService implements OnApplicationBootstrap {
     return this.readTextFileVersionContent(current.id, version)
   }
 
+  async getFileChangeDiff(
+    userId: string,
+    itemId: string,
+    input: Omit<DriveFileChangeDiffInput, "target" | "itemId"> = {},
+  ): Promise<DriveFileChangeDiffDto> {
+    const item = await this.requireOwnedFile(userId, itemId)
+    return this.computeDocumentChangeDiff({
+      ownerId: userId,
+      item,
+      redactCreatedBy: false,
+      changesUrl: buildOwnerDriveChangesUrl(item.id),
+      input,
+    })
+  }
+
+  async getShareFileChangeDiff(input: {
+    readonly shareId: string
+    readonly itemId?: string | null
+    readonly password?: string
+    readonly cookie?: string
+    readonly diff?: Omit<DriveFileChangeDiffInput, "target" | "itemId">
+  }): Promise<DriveFileChangeDiffDto> {
+    const { share, current } = await this.resolveShareFileForVersions(input)
+    const shareChildItemId = share.item.type === DRIVE_ITEM_TYPE.folder ? current.id : null
+    return this.computeDocumentChangeDiff({
+      ownerId: share.ownerId,
+      item: current,
+      redactCreatedBy: true,
+      changesUrl: buildShareDriveChangesUrl(input.shareId, shareChildItemId),
+      input: input.diff ?? {},
+    })
+  }
+
   async openShareFileVersionDownload(input: {
     readonly shareId: string
     readonly itemId?: string | null
     readonly versionId: string
+    readonly password?: string
     readonly cookie?: string
   }): Promise<DriveBrowserDownloadResult & { readonly passwordProtected: boolean }> {
     const { share, current } = await this.resolveShareFileForVersions(input)
@@ -996,16 +1065,184 @@ export class DriveService implements OnApplicationBootstrap {
   private async resolveShareFileForVersions(input: {
     readonly shareId: string
     readonly itemId?: string | null
+    readonly password?: string
     readonly cookie?: string
   }): Promise<{ readonly share: DrivePublicShareValue; readonly current: DriveItemRecordWithStorage }> {
     const access = await this.resolvePublicShareAccess({
       shareId: input.shareId,
+      password: input.password,
       cookie: input.cookie,
     })
     if (access.status === "password_required") throw createDriveShareUnlockRequiredException()
     const { current } = await this.resolveShareBrowserCurrent(access.value, input.itemId)
     if (current.type !== DRIVE_ITEM_TYPE.file) throw new BadRequestException("目标不是文件。")
     return { share: access.value, current }
+  }
+
+  private async findPrecedingComparableVersion(ownerId: string, itemId: string, versionNumber: number) {
+    return this.prisma.driveFileVersion.findFirst({
+      where: {
+        itemId,
+        userId: ownerId,
+        deletedAt: null,
+        deletePending: false,
+        versionNumber: { lt: versionNumber },
+      },
+      orderBy: { versionNumber: "desc" },
+    })
+  }
+
+  private async computeDocumentChangeDiff(params: {
+    readonly ownerId: string
+    readonly item: DriveItemRecordWithStorage
+    readonly redactCreatedBy: boolean
+    readonly changesUrl: string
+    readonly input: Omit<DriveFileChangeDiffInput, "target" | "itemId">
+  }): Promise<DriveFileChangeDiffDto> {
+    const { ownerId, item, redactCreatedBy, changesUrl, input } = params
+    const previewKind = resolveDriveBrowserPreviewKind(toDriveBrowserSourceItem(item))
+    if (!isDriveTextDiffPreviewKind(previewKind)) {
+      throw new BadRequestException("该文件类型暂不支持查看文本变更历史。")
+    }
+
+    const hasVersionId = Boolean(input.versionId)
+    const hasRangeIds = Boolean(input.baseVersionId || input.targetVersionId)
+    const hasPeriodFilters = Boolean(input.source || input.createdAfter || input.createdBefore)
+    if (hasVersionId && hasRangeIds) {
+      throw new BadRequestException("不能同时指定 versionId 与 baseVersionId / targetVersionId。")
+    }
+    if ((hasVersionId || hasRangeIds) && hasPeriodFilters) {
+      throw new BadRequestException("按版本 ID 对比时不能同时传入时间或来源筛选参数。")
+    }
+
+    const baseActiveWhere = {
+      itemId: item.id,
+      userId: ownerId,
+      deletedAt: null,
+      deletePending: false,
+    }
+
+    let mode: "single" | "range" | "period"
+    let baseRow: Awaited<ReturnType<typeof this.requireActiveShareFileVersion>> | null = null
+    let targetRow: Awaited<ReturnType<typeof this.requireActiveShareFileVersion>>
+    let coveredVersionCount = 1
+
+    if (hasRangeIds) {
+      mode = "range"
+      if (input.targetVersionId) {
+        targetRow = await this.requireActiveShareFileVersion(ownerId, item.id, input.targetVersionId)
+      } else {
+        const latest = await this.prisma.driveFileVersion.findFirst({
+          where: baseActiveWhere,
+          orderBy: { versionNumber: "desc" },
+        })
+        if (!latest) throw new NotFoundException("该文档暂无历史版本。")
+        targetRow = latest
+      }
+
+      if (input.baseVersionId === "__empty__") {
+        baseRow = null
+      } else if (input.baseVersionId) {
+        baseRow = await this.requireActiveShareFileVersion(ownerId, item.id, input.baseVersionId)
+      } else {
+        baseRow = await this.findPrecedingComparableVersion(ownerId, item.id, targetRow.versionNumber)
+      }
+
+      const low = Math.min(baseRow?.versionNumber ?? 0, targetRow.versionNumber)
+      const high = Math.max(baseRow?.versionNumber ?? 0, targetRow.versionNumber)
+      coveredVersionCount = low === high
+        ? 0
+        : await this.prisma.driveFileVersion.count({
+            where: {
+              ...baseActiveWhere,
+              AND: [
+                { versionNumber: { gt: low } },
+                { versionNumber: { lte: high } },
+              ],
+            },
+          })
+    } else if (hasPeriodFilters) {
+      mode = "period"
+      const periodWhere = buildDriveFileVersionWhere(baseActiveWhere, input)
+      const [latest, earliest, count] = await this.prisma.$transaction([
+        this.prisma.driveFileVersion.findFirst({
+          where: periodWhere,
+          orderBy: { versionNumber: "desc" },
+        }),
+        this.prisma.driveFileVersion.findFirst({
+          where: periodWhere,
+          orderBy: { versionNumber: "asc" },
+        }),
+        this.prisma.driveFileVersion.count({ where: periodWhere }),
+      ])
+      if (!latest || !earliest || count === 0) {
+        throw new NotFoundException("当前筛选条件下没有可对比的变更记录。")
+      }
+      targetRow = latest
+      baseRow = await this.findPrecedingComparableVersion(ownerId, item.id, earliest.versionNumber)
+      coveredVersionCount = count
+    } else {
+      mode = "single"
+      if (input.versionId) {
+        targetRow = await this.requireActiveShareFileVersion(ownerId, item.id, input.versionId)
+      } else {
+        const latest = await this.prisma.driveFileVersion.findFirst({
+          where: baseActiveWhere,
+          orderBy: { versionNumber: "desc" },
+        })
+        if (!latest) throw new NotFoundException("该文档暂无历史版本。")
+        targetRow = latest
+      }
+      baseRow = await this.findPrecedingComparableVersion(ownerId, item.id, targetRow.versionNumber)
+      coveredVersionCount = 1
+    }
+
+    const [baseContent, targetContent] = await Promise.all([
+      baseRow ? this.readTextFileVersionContent(item.id, baseRow) : Promise.resolve(null),
+      this.readTextFileVersionContent(item.id, targetRow),
+    ])
+
+    const ops = computeDriveTextLineDiff(baseContent?.text ?? "", targetContent.text, { inline: false })
+    const stats = getDriveTextDiffStats(ops)
+    const hunksResult = buildDriveUnifiedDiffHunks(ops, {
+      contextLines: input.contextLines,
+      hunkOffset: input.hunkOffset,
+      hunkLimit: input.hunkLimit,
+      maxBytes: input.maxBytes,
+      summaryOnly: input.summaryOnly,
+    })
+
+    const mapVersion = (row: typeof targetRow): DriveFileVersionDto => {
+      const dto = toDriveFileVersionDto(row, item.storageKey)
+      return redactCreatedBy ? { ...dto, createdBy: null } : dto
+    }
+
+    const isReversed = baseRow !== null && baseRow.versionNumber > targetRow.versionNumber
+    return {
+      itemId: item.id,
+      name: item.name,
+      previewKind,
+      mode,
+      baseVersion: baseRow ? mapVersion(baseRow) : null,
+      targetVersion: mapVersion(targetRow),
+      coveredVersionCount,
+      isReversed,
+      identical: stats.additions === 0 && stats.deletions === 0,
+      stats: {
+        additions: stats.additions,
+        deletions: stats.deletions,
+        totalHunks: hunksResult.totalHunks,
+      },
+      hunks: hunksResult.hunks,
+      page: {
+        hunkOffset: Math.max(0, Math.floor(input.hunkOffset ?? 0)),
+        hunkLimit: Math.max(1, Math.min(50, Math.floor(input.hunkLimit ?? 20))),
+        hasMoreHunks: hunksResult.hasMoreHunks,
+        nextHunkOffset: hunksResult.nextHunkOffset,
+      },
+      truncated: hunksResult.truncated,
+      changesUrl,
+    }
   }
 
   private async requireActiveShareFileVersion(ownerId: string, itemId: string, versionId: string) {
@@ -5245,6 +5482,43 @@ function normalizeDriveItemListPage(input?: Pick<DriveItemListInput, "offset" | 
     offset,
     limit: Math.min(rawLimit, DRIVE_ITEM_LIST_MAX_LIMIT),
   }
+}
+
+const DRIVE_FILE_VERSION_SOURCES: ReadonlySet<DriveFileVersionSource> = new Set([
+  "upload",
+  "online_edit",
+  "collaboration",
+  "restore",
+])
+
+function parseVersionFilterTimestamp(value: string, label: string): Date {
+  const parsed = new Date(value)
+  if (Number.isNaN(parsed.getTime())) {
+    throw new BadRequestException(`${label} 必须是有效的 ISO 时间。`)
+  }
+  return parsed
+}
+
+function buildDriveFileVersionWhere(
+  base: Record<string, unknown>,
+  input: Pick<DriveFileVersionListInput, "source" | "createdAfter" | "createdBefore">,
+): Record<string, unknown> {
+  const andClauses: Record<string, unknown>[] = []
+  if (input.source !== undefined) {
+    if (!DRIVE_FILE_VERSION_SOURCES.has(input.source)) {
+      throw new BadRequestException("变更来源筛选值无效。")
+    }
+    andClauses.push({ source: input.source })
+  }
+  const afterDate = input.createdAfter ? parseVersionFilterTimestamp(input.createdAfter, "createdAfter") : null
+  const beforeDate = input.createdBefore ? parseVersionFilterTimestamp(input.createdBefore, "createdBefore") : null
+  if (afterDate && beforeDate && afterDate > beforeDate) {
+    throw new BadRequestException("createdAfter 不能晚于 createdBefore。")
+  }
+  if (afterDate) andClauses.push({ createdAt: { gte: afterDate } })
+  if (beforeDate) andClauses.push({ createdAt: { lte: beforeDate } })
+  if (andClauses.length === 0) return base
+  return { ...base, AND: andClauses }
 }
 
 function normalizeDrivePublicLinksPage(input?: DrivePublicLinksPageInput): { readonly offset: number; readonly limit: number; readonly search?: string } {

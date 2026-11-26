@@ -5315,6 +5315,105 @@ describe("DriveService", () => {
       .find((input) => input.action === "drive.reorganization.apply")
     expect(JSON.stringify(reorganizationAudit?.detail)).not.toContain("report.md")
   })
+
+  it("filters file versions by source/time and computes single, range, and period diffs for owned and shared files", async () => {
+    const prisma = createPrismaMemory()
+    const objects = new Map<string, DriveTestObject>()
+    const storage = createDriveObjectStorage(objects, {
+      putObject: vi.fn(async ({ key, body, contentType }) => {
+        objects.set(key, { body: body.toString("utf8"), contentType: contentType ?? "text/markdown" })
+      }),
+    })
+    const service = new DriveService(prisma as unknown as PrismaService, storage)
+    await prisma.user.create({ data: { id: "user-1", email: "owner@example.com", passwordHash: "hash" } })
+
+    // v1 (upload)
+    const file = await createCompletedUpload(service, "user-1", {
+      parentId: null,
+      name: "changelog.md",
+      mimeType: "text/markdown",
+    })
+    const fileRecord = await prisma.driveItem.findUniqueOrThrow({ where: { id: file.id } })
+    objects.set(fileRecord.storageKey, { body: "# Doc\nline 1\nline 2", contentType: "text/markdown" })
+    const v1 = (await service.listFileVersions("user-1", file.id)).items[0]!
+
+    // v2 (online_edit)
+    await service.updateOwnerFileText("user-1", file.id, {
+      contentType: "text",
+      text: "# Doc\nline 1\nline 2 updated\nline 3",
+      baseVersionId: v1.id,
+    })
+    const v2 = (await service.listFileVersions("user-1", file.id)).items[0]!
+
+    // v3 (online_edit)
+    await service.updateOwnerFileText("user-1", file.id, {
+      contentType: "text",
+      text: "# Doc\nline 1\nline 2 updated\nline 3\nline 4",
+      baseVersionId: v2.id,
+    })
+    const v3 = (await service.listFileVersions("user-1", file.id)).items[0]!
+
+    // Adjust timestamps to test time-window filtering cleanly
+    await prisma.driveFileVersion.update({ where: { id: v1.id }, data: { createdAt: new Date("2026-11-01T10:00:00.000Z") } })
+    await prisma.driveFileVersion.update({ where: { id: v2.id }, data: { createdAt: new Date("2026-11-20T10:00:00.000Z") } })
+    await prisma.driveFileVersion.update({ where: { id: v3.id }, data: { createdAt: new Date("2026-11-25T10:00:00.000Z") } })
+
+    // Filter by source + time returns v3, v2 and precedingVersion = v1
+    const filtered = await service.listFileVersions("user-1", file.id, {
+      source: "online_edit",
+      createdAfter: "2026-11-15T00:00:00.000Z",
+    })
+    expect(filtered.items.map((v) => v.versionNumber)).toEqual([3, 2])
+    expect(filtered.total).toBe(2)
+    expect(filtered.precedingVersion?.versionNumber).toBe(1)
+
+    // Single mode (default latest = v3 vs v2)
+    const latestDiff = await service.getFileChangeDiff("user-1", file.id, {})
+    expect(latestDiff.mode).toBe("single")
+    expect(latestDiff.baseVersion?.versionNumber).toBe(2)
+    expect(latestDiff.targetVersion.versionNumber).toBe(3)
+    expect(latestDiff.stats).toEqual({ additions: 1, deletions: 0, totalHunks: 1 })
+    expect(latestDiff.hunks[0]?.patch).toContain("+line 4")
+
+    // Period mode (cumulative across v2..v3 -> diffs v1 -> v3)
+    const periodDiff = await service.getFileChangeDiff("user-1", file.id, {
+      createdAfter: "2026-11-15T00:00:00.000Z",
+      summaryOnly: true,
+    })
+    expect(periodDiff.mode).toBe("period")
+    expect(periodDiff.baseVersion?.versionNumber).toBe(1)
+    expect(periodDiff.targetVersion.versionNumber).toBe(3)
+    expect(periodDiff.coveredVersionCount).toBe(2)
+    expect(periodDiff.stats).toEqual({ additions: 3, deletions: 1, totalHunks: 1 })
+    expect(periodDiff.hunks[0]?.patch).toBeUndefined()
+
+    // Range mode from __empty__ to v2
+    const fromEmptyDiff = await service.getFileChangeDiff("user-1", file.id, {
+      baseVersionId: "__empty__",
+      targetVersionId: v2.id,
+    })
+    expect(fromEmptyDiff.mode).toBe("range")
+    expect(fromEmptyDiff.baseVersion).toBeNull()
+    expect(fromEmptyDiff.coveredVersionCount).toBe(2)
+    expect(fromEmptyDiff.stats.additions).toBe(4)
+
+    // Share mode redacts createdBy and respects share password
+    const share = await service.createShare("user-1", file.id, "https://synapse.test", {
+      passwordEnabled: true,
+      expiresIn: "30d",
+      accessMode: "link_read",
+      editorEmails: [],
+    })
+    const shareDiff = await service.getShareFileChangeDiff({
+      shareId: share.shareId,
+      password: share.password ?? undefined,
+      diff: { versionId: v3.id },
+    })
+    expect(shareDiff.baseVersion?.createdBy).toBeNull()
+    expect(shareDiff.targetVersion.createdBy).toBeNull()
+    expect(shareDiff.changesUrl).toBe(`/share/${share.shareId}/changes`)
+    expect(shareDiff.stats).toEqual({ additions: 1, deletions: 0, totalHunks: 1 })
+  })
 })
 
 async function createCompletedUpload(
@@ -5772,10 +5871,13 @@ function matchesWhere(row: any, where: any): boolean {
     }
     if (value && typeof value === "object" && "in" in value) return value.in.includes(row[key])
     if (value && typeof value === "object" && "not" in value) return row[key] !== value.not
-    if (value && typeof value === "object" && "gt" in value) return row[key] > value.gt
-    if (value && typeof value === "object" && "gte" in value) return row[key] >= value.gte
-    if (value && typeof value === "object" && "lt" in value) return row[key] < value.lt
-    if (value && typeof value === "object" && "lte" in value) return row[key] <= value.lte
+    if (value && typeof value === "object" && ("gt" in value || "gte" in value || "lt" in value || "lte" in value)) {
+      if ("gt" in value && !(row[key] > value.gt)) return false
+      if ("gte" in value && !(row[key] >= value.gte)) return false
+      if ("lt" in value && !(row[key] < value.lt)) return false
+      if ("lte" in value && !(row[key] <= value.lte)) return false
+      return true
+    }
     if (value && typeof value === "object" && "contains" in value) return String(row[key]).toLowerCase().includes(String(value.contains).toLowerCase())
     if (value && typeof value === "object" && !(value instanceof Date) && row[key] && typeof row[key] === "object") return matchesWhere(row[key], value)
     return row[key] === value

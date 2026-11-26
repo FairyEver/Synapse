@@ -1496,6 +1496,9 @@ export const driveMessageApi = {
 type DriveFileVersionListOptions = {
   offset?: number
   limit?: number
+  source?: 'upload' | 'online_edit' | 'collaboration' | 'restore'
+  createdAfter?: string
+  createdBefore?: string
 }
 
 const driveFileVersionPath = (itemId: string, versionId?: string) => {

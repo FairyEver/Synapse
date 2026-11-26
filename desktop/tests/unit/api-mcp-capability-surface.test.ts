@@ -31,6 +31,7 @@ const RETIRED_MCP_PREFIXES = [
   ["app_drive_", "drive_"],
 ] as const
 const CURRENT_ONLY_MCP_TOOL_NAMES = new Set([
+  "app_drive_file_change_diff_get",
   "app_drive_message_list",
   "app_drive_message_create",
   "app_drive_message_update",
@@ -120,10 +121,10 @@ describe("API and MCP capability surface", () => {
     expect(toolNames).toEqual(mappedToolNames)
     expect(toolNames).toEqual(expect.arrayContaining(expectedToolNames))
     expect(mappedActionIds).toEqual(actionIds)
-    expect(allCapabilityIds()).toHaveLength(395)
+    expect(allCapabilityIds()).toHaveLength(396)
     expect(APP_DOMAIN.capabilities).toHaveLength(98)
     expect(buildAppTools()).toHaveLength(94)
-    expect(toolNames).toHaveLength(391)
+    expect(toolNames).toHaveLength(392)
     expect(toolNames.filter((toolName) => !toolName.startsWith("app_"))).toEqual([])
     expect(toolNames.filter((toolName) => retiredToolNames.has(toolName))).toEqual([])
   })
@@ -135,8 +136,8 @@ describe("API and MCP capability surface", () => {
     expect(published.some((tool) => tool.name.startsWith("app_"))).toBe(false)
     // The catalog is still the backing index for search/invoke; only the eager
     // tools/list payload shrank. Re-adding it here turns this assertion red.
-    expect(buildAllMcpTools()).toHaveLength(391)
-    expect(Object.keys(MCP_TOOL_ACTIONS)).toHaveLength(391)
+    expect(buildAllMcpTools()).toHaveLength(392)
+    expect(Object.keys(MCP_TOOL_ACTIONS)).toHaveLength(392)
   })
 
   it("documents model price rule IDs as opaque rule IDs", () => {

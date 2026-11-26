@@ -75,6 +75,7 @@ Use these tools only for Synapse Drive:
 - `app_drive_file_content_patch`
 - `app_drive_file_download_create`
 - `app_drive_file_version_list`
+- `app_drive_file_change_diff_get`
 - `app_drive_file_version_download_create`
 - `app_drive_file_version_restore`
 - `app_drive_file_version_delete`
@@ -401,7 +402,18 @@ Rules:
 14. Only read file content when necessary, and only for a small number of text-like candidates. Inspect before reading chunks. Do not attempt bulk content reads; Drive MCP does not provide a batch file-content API.
 15. Use `app_drive_folder_path_ensure` to create or reuse target category folders, then call `app_drive_reorganization_preview` with item ids and target folder ids. For moves back to Drive root, set `targetParentId` to `null`. Show the preview summary to the user before applying.
 16. Apply organization changes only with `app_drive_reorganization_apply` and the `planId` returned by the preview. Do not submit raw moves to apply.
-17. For file history, call `app_drive_file_version_list` first. All historical versions are retained until explicitly deleted. Use `app_drive_file_version_restore` only when the user wants that version to become current, and `app_drive_file_version_delete` only for non-current versions the user wants removed. Skip versions marked `deletePending` or shown as pending cleanup; they cannot be downloaded, restored, or deleted again until cleanup retry finishes. If delete returns `deletePending: true`, tell the user the version is marked for cleanup instead of fully removed.
+17. For file history and document change history, follow **Viewing Document Change History** below. Call `app_drive_file_version_list` (with `itemId` or `target: { kind: "owned" | "share", ... }` and optional `source` / `createdAfter` / `createdBefore` filters) to inspect the timeline, and call `app_drive_file_change_diff_get` to inspect structured line-level diffs without pulling full multi-version document bodies into context. All historical versions are retained until explicitly deleted. Use `app_drive_file_version_restore` only when the user wants that version to become current, and `app_drive_file_version_delete` only for non-current versions the user wants removed (both remain owner-only). Skip versions marked `deletePending` or shown as pending cleanup; they cannot be downloaded, restored, or deleted again until cleanup retry finishes. If delete returns `deletePending: true`, tell the user the version is marked for cleanup instead of fully removed.
+
+## Viewing Document Change History
+
+Use `app_drive_file_version_list` and `app_drive_file_change_diff_get` to inspect document revision timelines and line-level text changes for Markdown, plain-text, and HTML source files — equivalent to the web Change History page (`/drive/items/<itemId>/changes` and `/share/<shareId>/changes`). Both tools work for owned Drive files (`itemId` or `target: { kind: "owned", itemId }`) and accessible `/share/...` links (`target: { kind: "share", url, password?, itemId?, path? }`).
+
+- **Latest or single revision change** ("这篇文档最近改了什么 / v5 改了什么"): call `app_drive_file_change_diff_get` with the target (omit version parameters for the latest change, or pass `versionId` from `app_drive_file_version_list` for a specific revision). It compares that version against its immediately preceding comparable version (or empty document for v1).
+- **Range comparison** ("对比 v2 和 v8 的差异"): resolve version IDs with `app_drive_file_version_list`, then call `app_drive_file_change_diff_get` with `baseVersionId` (or `"__empty__"` for creation-to-target) and `targetVersionId`.
+- **Time-period or source cumulative diff** ("最近 7 天累计改了什么 / 协同编辑都改了哪些"): pass `createdAfter`, `createdBefore`, and/or `source` (`upload`, `online_edit`, `collaboration`, `restore`) directly to `app_drive_file_change_diff_get`. It resolves the earliest and latest matching versions in that window and diffs from the immediately preceding version before that window to the latest match.
+- **Step-by-step overview across multiple revisions** ("按次看看最近几次都改了啥"): list versions with `app_drive_file_version_list`, then inspect individual revisions with `app_drive_file_change_diff_get`. For large diffs or multi-revision scans, pass `summaryOnly: true` first to read `stats` and hunk headers, then fetch specific hunks using `hunkOffset` / `hunkLimit` while `page.hasMoreHunks` is true. Never fabricate unseen changes from a truncated diff.
+- **Reading a specific historical version's text** ("看看 v3 当时的原文"): for owned files, pass that `versionId` to `app_drive_file_content_read_chunk`; for `/share/...` links, pass `versionId` to `app_drive_link_read_text`.
+- **Web link and permissions**: both tools return `changesUrl`; when showing a web link to the user, place it on its own line per SKILL.md's link rule. Share access is strictly read-only — never attempt `app_drive_file_version_restore` or `app_drive_file_version_delete` on a shared file unless the user owns the file and explicitly asks to restore or delete.
 18. Use `app_drive_trash_list` to inspect user-visible trash. Restore rows from that list with `app_drive_item_restore`; pass `kind` and `assetId` when the row kind is `public_asset`. Use `app_drive_direct_link_restore` only when the user directly provides a public asset id. Use `app_drive_trash_delete` only when the user clearly asks to remove an item from their visible trash.
 19. Report the final item name, item id, share URL, public asset URL, or site URL when one was created.
 
@@ -454,6 +466,10 @@ Public asset access logs are admin-only and are not available through MCP. Do no
 - "读取这个 Markdown": inspect, then follow `app_drive_file_content_read_chunk` cursors as needed.
 - "下载这个文件到本地": call `app_drive_file_download_create`.
 - "下载 v3 历史版本": call `app_drive_file_version_list`, then `app_drive_file_version_download_create` with the selected version id.
+- "这篇文档最近改了什么 / 查看变更历史": resolve the owned `itemId` or `/share/...` target, then call `app_drive_file_change_diff_get` (and `app_drive_file_version_list` when a timeline overview is needed).
+- "最近 7 天 / 某时间段累计改了什么": call `app_drive_file_change_diff_get` with `createdAfter` / `createdBefore` (and optional `source`).
+- "对比 v2 和 v5 的差异": call `app_drive_file_version_list` to get their version ids, then call `app_drive_file_change_diff_get` with `baseVersionId` and `targetVersionId`.
+- "看看这个分享文档的历史版本和改动": call `app_drive_file_version_list` or `app_drive_file_change_diff_get` with `target: { kind: "share", url, password?, itemId?, path? }`; to read a specific historical version's text, call `app_drive_link_read_text` with `versionId`.
 - "把这个本地 Markdown 上传为云端文件的新版本": use **Uploading A New Version From A Finished Local File**.
 - "解除同步，只保留本地": preview removal with `keep_local`, then remove with the reviewed token.
 - "更换这个同步的本地位置": preview/create the replacement using `replaceBindingId` and explicit authority.

@@ -42,6 +42,8 @@ export const INTENT_CORPUS: readonly { readonly intent: string; readonly expect:
   { intent: "把一个文件夹发布成网页", expect: "app_drive_site_create" },
   { intent: "把发布的网站重新发布一次", expect: "app_drive_site_republish" },
   { intent: "这个文件的历史版本有哪些", expect: "app_drive_file_version_list" },
+  { intent: "看看这篇云盘文档的变更历史和最近改动差异", expect: "app_drive_file_change_diff_get" },
+  { intent: "对比这个文档两个版本改了什么", expect: "app_drive_file_change_diff_get" },
   // 与下一条是一对易混：版本回滚 vs 回收站还原
   { intent: "回滚到上一个版本", expect: "app_drive_file_version_restore" },
   { intent: "从回收站还原这个文件", expect: "app_drive_item_restore" },

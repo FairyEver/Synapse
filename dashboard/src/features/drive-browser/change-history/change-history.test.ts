@@ -119,6 +119,16 @@ describe('change-history diff engine', () => {
       deletions: 0,
     })
   })
+
+  it('handles large documents with head and tail edits via Myers diff without degrading', () => {
+    const lines = Array.from({ length: 4_000 }, (_, i) => `paragraph-${i + 1}`)
+    const next = [...lines]
+    next[0] = 'paragraph-1-edited'
+    next[3_999] = 'paragraph-4000-edited'
+
+    const ops = computeLineDiff(lines.join('\n'), next.join('\n'))
+    expect(getDiffStats(ops)).toEqual({ additions: 2, deletions: 2 })
+  })
 })
 
 describe('change-history filtering and range bounds', () => {
@@ -255,6 +265,102 @@ describe('DriveChangeHistoryPage', () => {
     expect(liveNodes).toHaveLength(1)
     expect(liveNodes[0]?.getAttribute('role')).toBe('status')
     expect(liveNodes[0]?.className).toContain('sr-only')
+  })
+
+  it('progressively renders large diffs in chunks instead of mounting thousands of rows at once', async () => {
+    const baseLines = Array.from({ length: 500 }, (_, i) => `old-line-${i + 1}`).join('\n')
+    const nextLines = Array.from({ length: 500 }, (_, i) => `new-line-${i + 1}`).join('\n')
+    vi.mocked(driveBrowserApi.getOwnerItem).mockResolvedValue(ownerSnapshot('large.md', 'markdown'))
+    vi.mocked(driveFileVersionsApi.list).mockResolvedValue({
+      items: [
+        makeVersion({ id: 'v2', versionNumber: 2, source: 'online_edit', createdAt: '2026-11-26T10:00:00+08:00', isCurrent: true }),
+        makeVersion({ id: 'v1', versionNumber: 1, source: 'upload', createdAt: '2026-11-20T10:00:00+08:00' }),
+      ],
+      total: 2,
+      page: { offset: 0, limit: 100, hasMore: false, nextOffset: null },
+    })
+    vi.mocked(driveFileVersionsApi.getContent).mockImplementation(async (_itemId, versionId) => ({
+      itemId: 'item-1',
+      versionId,
+      versionNumber: versionId === 'v2' ? 2 : 1,
+      size: '8000',
+      mimeType: 'text/markdown',
+      text: versionId === 'v2' ? nextLines : baseLines,
+    }))
+
+    renderPage()
+
+    await waitFor(() => {
+      expect(document.body.textContent).toContain('继续显示后续')
+    })
+    expect(document.querySelectorAll('table tr').length).toBeLessThanOrEqual(250)
+
+    const loadMoreBtn = [...document.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('继续显示后续')
+    )
+    await act(async () => {
+      loadMoreBtn?.click()
+    })
+    expect(document.querySelectorAll('table tr').length).toBe(450)
+  })
+
+  it('switches to single mode when clicking a distant version in feed mode instead of fetching dozens of versions', async () => {
+    const versions = Array.from({ length: 40 }, (_, index) =>
+      makeVersion({
+        id: `v${40 - index}`,
+        versionNumber: 40 - index,
+        source: 'online_edit',
+        createdAt: '2026-11-26T10:00:00+08:00',
+        isCurrent: index === 0,
+      })
+    )
+    vi.mocked(driveBrowserApi.getOwnerItem).mockResolvedValue(ownerSnapshot('many.md', 'markdown'))
+    vi.mocked(driveFileVersionsApi.list).mockResolvedValue({
+      items: versions,
+      total: 40,
+      page: { offset: 0, limit: 100, hasMore: false, nextOffset: null },
+    })
+    vi.mocked(driveFileVersionsApi.getContent).mockImplementation(async (_itemId, versionId) => ({
+      itemId: 'item-1',
+      versionId,
+      versionNumber: Number(versionId.replace('v', '')),
+      size: '16',
+      mimeType: 'text/markdown',
+      text: `body ${versionId}`,
+    }))
+
+    renderPage()
+
+    await waitFor(() => {
+      expect(document.body.textContent).toContain('v39 → v40')
+    })
+
+    const feedTab = [...document.querySelectorAll('[role="tab"]')].find((el) =>
+      el.textContent?.includes('按次总览')
+    ) as HTMLElement | undefined
+    await act(async () => {
+      feedTab?.click()
+    })
+    await waitFor(() => {
+      expect(document.body.textContent).toContain('当前展示 10 / 40 次变更')
+    })
+
+    const v2Button = [...document.querySelectorAll('aside button')].find((button) =>
+      button.textContent?.includes('v2') && !button.textContent?.includes('v20') && !button.textContent?.includes('v21') && !button.textContent?.includes('v22') && !button.textContent?.includes('v23') && !button.textContent?.includes('v24') && !button.textContent?.includes('v25') && !button.textContent?.includes('v26') && !button.textContent?.includes('v27') && !button.textContent?.includes('v28') && !button.textContent?.includes('v29')
+    )
+    expect(v2Button).toBeTruthy()
+    await act(async () => {
+      v2Button?.click()
+    })
+
+    await waitFor(() => {
+      expect(document.body.textContent).toContain('v1 → v2')
+    })
+    // Should NOT have expanded feed to fetch 39+ versions
+    const fetchedIds = new Set(
+      vi.mocked(driveFileVersionsApi.getContent).mock.calls.map(([, versionId]) => versionId)
+    )
+    expect(fetchedIds.size).toBeLessThan(16)
   })
 })
 

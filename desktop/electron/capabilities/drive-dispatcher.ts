@@ -8,12 +8,17 @@ import type {
   DriveAccessExpiresIn,
   DriveAccessSettingsUpdateInput,
   DriveBrowserSnapshotDto,
+  DriveDocumentTarget,
+  DriveFileChangeDiffDto,
+  DriveFileChangeDiffInput,
   DriveFileContentInspectResult,
   DriveFileContentChunkResult,
   DriveFileContentPatchInput,
   DriveFileContentPatchResult,
+  DriveFileVersionAgentListInput,
   DriveFileVersionListInput,
   DriveFileVersionListPageDto,
+  DriveFileVersionSource,
   DriveFolderUploadPrepareResult,
   DriveFolderPathEnsureInput,
   DriveFolderPathEnsureResultDto,
@@ -133,6 +138,8 @@ type DriveAccountServicePort = {
   readonly patchDriveFileContent: (input: { readonly itemId: string } & DriveFileContentPatchInput) => Promise<DriveFileContentPatchResult>
   readonly downloadDriveFile: (input: { readonly itemId: string; readonly outputPath: string }) => Promise<unknown>
   readonly listDriveFileVersions: (itemId: string, input?: DriveFileVersionListInput) => Promise<DriveFileVersionListPageDto>
+  readonly listDriveDocumentVersions?: (input: DriveFileVersionAgentListInput) => Promise<DriveFileVersionListPageDto>
+  readonly getDriveFileChangeDiff?: (input: DriveFileChangeDiffInput) => Promise<DriveFileChangeDiffDto>
   readonly downloadDriveFileVersion: (input: {
     readonly itemId: string
     readonly versionId: string
@@ -374,9 +381,32 @@ export function createDriveCapabilityDispatcher(deps: DriveCapabilityDispatcherD
           })
         case "app.drive.file_version.list":
           return dispatchDriveRead(deps, action, params, context, async () => {
+            if (params.target !== undefined) {
+              if (params.itemId !== undefined) {
+                throw new Error("Provide either 'target' or 'itemId', not both")
+              }
+              if (!deps.accountService.listDriveDocumentVersions) {
+                throw new Error("Drive document version listing is unavailable")
+              }
+              const target = parseDriveDocumentTarget(params.target)
+              const listInput = parseDriveVersionListInput(params)
+              const versions = await deps.accountService.listDriveDocumentVersions({
+                target,
+                ...listInput,
+              })
+              return { ok: true, data: versions, total: versions.total }
+            }
             const itemId = requireString(params, "itemId")
             const versions = await deps.accountService.listDriveFileVersions(itemId, parseDriveVersionListInput(params))
             return { ok: true, data: versions, total: versions.total }
+          })
+        case "app.drive.file_change_diff.get":
+          return dispatchDriveRead(deps, action, params, context, async () => {
+            if (!deps.accountService.getDriveFileChangeDiff) {
+              throw new Error("Drive change diff service is unavailable")
+            }
+            const diff = await deps.accountService.getDriveFileChangeDiff(parseDriveFileChangeDiffInput(params))
+            return { ok: true, data: diff }
           })
         case "app.drive.file_version_download.create":
           return dispatchDriveMutation(deps, action, params, context, async () => {
@@ -1782,13 +1812,85 @@ function parseDriveSiteAccessUpdateInput(
   }
 }
 
+const DRIVE_VERSION_SOURCES: ReadonlySet<DriveFileVersionSource> = new Set([
+  "upload",
+  "online_edit",
+  "collaboration",
+  "restore",
+])
+
+function optionalDriveVersionSource(value: unknown): DriveFileVersionSource | undefined {
+  const raw = optionalString(value)
+  if (!raw) return undefined
+  if (!DRIVE_VERSION_SOURCES.has(raw as DriveFileVersionSource)) {
+    throw new Error("Invalid 'source': expected upload, online_edit, collaboration, or restore")
+  }
+  return raw as DriveFileVersionSource
+}
+
 function parseDriveVersionListInput(params: Record<string, unknown>): DriveFileVersionListInput | undefined {
   const offset = optionalNumber(params.offset)
   const limit = optionalNumber(params.limit)
-  if (offset === undefined && limit === undefined) return undefined
+  const source = optionalDriveVersionSource(params.source)
+  const createdAfter = optionalString(params.createdAfter)
+  const createdBefore = optionalString(params.createdBefore)
+  if (
+    offset === undefined &&
+    limit === undefined &&
+    source === undefined &&
+    createdAfter === undefined &&
+    createdBefore === undefined
+  ) {
+    return undefined
+  }
   return {
     ...(offset === undefined ? {} : { offset }),
     ...(limit === undefined ? {} : { limit }),
+    ...(source === undefined ? {} : { source }),
+    ...(createdAfter === undefined ? {} : { createdAfter }),
+    ...(createdBefore === undefined ? {} : { createdBefore }),
+  }
+}
+
+function parseDriveDocumentTarget(value: unknown): DriveDocumentTarget {
+  return parseDriveMessageTarget(value)
+}
+
+function parseDriveFileChangeDiffInput(params: Record<string, unknown>): DriveFileChangeDiffInput {
+  const hasTarget = params.target !== undefined
+  const itemId = optionalString(params.itemId)
+  if (hasTarget && itemId) {
+    throw new Error("Provide either 'target' or 'itemId', not both")
+  }
+  if (!hasTarget && !itemId) {
+    throw new Error("Missing 'target' or 'itemId'")
+  }
+  const target = hasTarget ? parseDriveDocumentTarget(params.target) : undefined
+  const versionId = optionalString(params.versionId)
+  const baseVersionId = optionalString(params.baseVersionId)
+  const targetVersionId = optionalString(params.targetVersionId)
+  const source = optionalDriveVersionSource(params.source)
+  const createdAfter = optionalString(params.createdAfter)
+  const createdBefore = optionalString(params.createdBefore)
+  const contextLines = optionalNumber(params.contextLines)
+  const summaryOnly = typeof params.summaryOnly === "boolean" ? params.summaryOnly : undefined
+  const hunkOffset = optionalNumber(params.hunkOffset)
+  const hunkLimit = optionalNumber(params.hunkLimit)
+  const maxBytes = optionalNumber(params.maxBytes)
+  return {
+    ...(target ? { target } : {}),
+    ...(itemId ? { itemId } : {}),
+    ...(versionId ? { versionId } : {}),
+    ...(baseVersionId ? { baseVersionId } : {}),
+    ...(targetVersionId ? { targetVersionId } : {}),
+    ...(source ? { source } : {}),
+    ...(createdAfter ? { createdAfter } : {}),
+    ...(createdBefore ? { createdBefore } : {}),
+    ...(contextLines !== undefined ? { contextLines } : {}),
+    ...(summaryOnly !== undefined ? { summaryOnly } : {}),
+    ...(hunkOffset !== undefined ? { hunkOffset } : {}),
+    ...(hunkLimit !== undefined ? { hunkLimit } : {}),
+    ...(maxBytes !== undefined ? { maxBytes } : {}),
   }
 }
 
@@ -1807,10 +1909,12 @@ function parseDriveLinkListInput(params: Record<string, unknown>): DriveLinkList
 }
 
 function parseDriveLinkReadTextInput(params: Record<string, unknown>): DriveLinkReadTextInput {
+  const versionId = optionalString(params.versionId)
   return {
     ...parseDriveLinkResolveInput(params),
     path: optionalString(params.path),
     itemId: optionalString(params.itemId),
+    ...(versionId ? { versionId } : {}),
     maxBytes: optionalNumber(params.maxBytes),
   }
 }

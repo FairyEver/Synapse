@@ -4,6 +4,8 @@ import {
   DRIVE_PUBLIC_ASSET_PATH_PREFIX,
   DRIVE_PUBLIC_PATH_PREFIX,
   DRIVE_SITE_PATH_PREFIX,
+  buildOwnerDriveChangesUrl,
+  buildShareDriveChangesUrl,
   decodeUtf8Prefix,
   isDriveCommentableMarkdownItem,
   isDrivePublicAssetTextMimeType,
@@ -11,6 +13,14 @@ import {
   type DriveBrowserItemDto,
   type DriveBrowserPreviewKind,
   type DriveBrowserSnapshotDto,
+  type DriveDocumentTarget,
+  type DriveFileChangeDiffDto,
+  type DriveFileChangeDiffInput,
+  type DriveFileVersionContentDto,
+  type DriveFileVersionListInput,
+  type DriveFileVersionListPageDto,
+  type DriveFileVersionAgentListInput,
+  type DriveFileVersionSource,
   type DriveLinkEntryDto,
   type DriveLinkDownloadFileInput,
   type DriveLinkAnnotationCommentCreateInput,
@@ -91,6 +101,41 @@ export type DriveLinkIntakeDeps = {
       readonly password?: string
       readonly sourceType: "share" | "share_item"
     }) => Promise<DriveOpenApiDownloadPreparationResult>
+    readonly listFileVersions?: (
+      userId: string,
+      itemId: string,
+      input?: DriveFileVersionListInput,
+    ) => Promise<DriveFileVersionListPageDto>
+    readonly listShareFileVersions?: (input: {
+      readonly shareId: string
+      readonly itemId?: string | null
+      readonly password?: string
+      readonly cookie?: string
+      readonly offset?: number
+      readonly limit?: number
+      readonly source?: DriveFileVersionSource
+      readonly createdAfter?: string
+      readonly createdBefore?: string
+    }) => Promise<DriveFileVersionListPageDto>
+    readonly getShareFileVersionContent?: (input: {
+      readonly shareId: string
+      readonly itemId?: string | null
+      readonly versionId: string
+      readonly password?: string
+      readonly cookie?: string
+    }) => Promise<DriveFileVersionContentDto>
+    readonly getFileChangeDiff?: (
+      userId: string,
+      itemId: string,
+      input?: Omit<DriveFileChangeDiffInput, "target" | "itemId">,
+    ) => Promise<DriveFileChangeDiffDto>
+    readonly getShareFileChangeDiff?: (input: {
+      readonly shareId: string
+      readonly itemId?: string | null
+      readonly password?: string
+      readonly cookie?: string
+      readonly diff?: Omit<DriveFileChangeDiffInput, "target" | "itemId">
+    }) => Promise<DriveFileChangeDiffDto>
   }
   readonly sites: {
     readonly resolvePublicSite: (siteId: string, input: {
@@ -249,9 +294,96 @@ export class DriveLinkIntakeService {
 
   async readText(input: DriveLinkReadTextInput): Promise<DriveLinkReadTextDto> {
     const parsed = parseDriveLinkUrl(input.url, this.deps.publicAppUrl)
+    if (input.versionId && parsed.linkType !== "share") {
+      throw new BadRequestException("仅分享文档链接支持按历史版本读取。")
+    }
     if (parsed.linkType === "public_asset") return this.readPublicAssetText(parsed, input)
     if (parsed.linkType === "site") return this.readSiteText(parsed, input)
     return this.readShareText(parsed, input)
+  }
+
+  async listDocumentVersions(
+    input: DriveFileVersionAgentListInput,
+    actorUserId: string,
+  ): Promise<DriveFileVersionListPageDto> {
+    const target = resolveDocumentTargetInput(input)
+    const listInput: DriveFileVersionListInput = {
+      ...(input.offset !== undefined ? { offset: input.offset } : {}),
+      ...(input.limit !== undefined ? { limit: input.limit } : {}),
+      ...(input.source !== undefined ? { source: input.source } : {}),
+      ...(input.createdAfter !== undefined ? { createdAfter: input.createdAfter } : {}),
+      ...(input.createdBefore !== undefined ? { createdBefore: input.createdBefore } : {}),
+    }
+    if (target.kind === "owned") {
+      if (!this.deps.drive.listFileVersions) throw new Error("Drive version list service is unavailable.")
+      const page = await this.deps.drive.listFileVersions(actorUserId, target.itemId, listInput)
+      return {
+        ...page,
+        changesUrl: joinPublicAppUrl(this.deps.publicAppUrl, buildOwnerDriveChangesUrl(target.itemId)),
+      }
+    }
+
+    if (!this.deps.drive.listShareFileVersions) throw new Error("Drive share version list service is unavailable.")
+    const parsed = parseDriveLinkUrl(target.url, this.deps.publicAppUrl)
+    if (parsed.linkType !== "share") {
+      throw new BadRequestException("仅 /share/... 分享链接支持查询文档历史版本。")
+    }
+    const password = driveLinkPassword(target.password, parsed.password)
+    await this.assertShareLinkAccessible(parsed, target.password)
+    const resolvedItemId = await this.resolveShareItemIdByPath(parsed, {
+      itemId: target.itemId,
+      path: target.path,
+      password: target.password,
+    })
+    const page = await this.deps.drive.listShareFileVersions({
+      shareId: parsed.shareId,
+      itemId: resolvedItemId,
+      password,
+      ...listInput,
+    })
+    return {
+      ...page,
+      changesUrl: joinPublicAppUrl(this.deps.publicAppUrl, buildShareDriveChangesUrl(parsed.shareId, resolvedItemId ?? null)),
+    }
+  }
+
+  async getDocumentChangeDiff(
+    input: DriveFileChangeDiffInput,
+    actorUserId: string,
+  ): Promise<DriveFileChangeDiffDto> {
+    const target = resolveDocumentTargetInput(input)
+    const { target: _ignoredTarget, itemId: _ignoredItemId, ...diffInput } = input
+    if (target.kind === "owned") {
+      if (!this.deps.drive.getFileChangeDiff) throw new Error("Drive change diff service is unavailable.")
+      const result = await this.deps.drive.getFileChangeDiff(actorUserId, target.itemId, diffInput)
+      return {
+        ...result,
+        changesUrl: joinPublicAppUrl(this.deps.publicAppUrl, result.changesUrl),
+      }
+    }
+
+    if (!this.deps.drive.getShareFileChangeDiff) throw new Error("Drive share change diff service is unavailable.")
+    const parsed = parseDriveLinkUrl(target.url, this.deps.publicAppUrl)
+    if (parsed.linkType !== "share") {
+      throw new BadRequestException("仅 /share/... 分享链接支持查询文档变更对比。")
+    }
+    const password = driveLinkPassword(target.password, parsed.password)
+    await this.assertShareLinkAccessible(parsed, target.password)
+    const resolvedItemId = await this.resolveShareItemIdByPath(parsed, {
+      itemId: target.itemId,
+      path: target.path,
+      password: target.password,
+    })
+    const result = await this.deps.drive.getShareFileChangeDiff({
+      shareId: parsed.shareId,
+      itemId: resolvedItemId,
+      password,
+      diff: diffInput,
+    })
+    return {
+      ...result,
+      changesUrl: joinPublicAppUrl(this.deps.publicAppUrl, result.changesUrl),
+    }
   }
 
   async listAnnotationThreads(
@@ -516,10 +648,43 @@ export class DriveLinkIntakeService {
   private async readShareText(parsed: Extract<ParsedDriveLink, { readonly linkType: "share" }>, input: DriveLinkReadTextInput): Promise<DriveLinkReadTextDto> {
     await this.assertShareLinkAccessible(parsed, input.password)
     const itemId = await this.resolveShareItemIdByPath(parsed, input)
+    const password = driveLinkPassword(input.password, parsed.password)
+    if (input.versionId) {
+      if (!this.deps.drive.getShareFileVersionContent) {
+        throw new Error("Drive share version content service is unavailable.")
+      }
+      const [snapshot, versionContent] = await Promise.all([
+        this.deps.drive.getShareBrowserSnapshot({
+          shareId: parsed.shareId,
+          itemId,
+          password,
+          cookie: undefined,
+        }),
+        this.deps.drive.getShareFileVersionContent({
+          shareId: parsed.shareId,
+          itemId,
+          versionId: input.versionId,
+          password,
+          cookie: undefined,
+        }),
+      ])
+      const text = truncateUtf8(versionContent.text, input.maxBytes ?? DRIVE_LINK_INTAKE_DEFAULT_MAX_BYTES)
+      return {
+        path: snapshot.current.name,
+        mimeType: versionContent.mimeType ?? snapshot.current.mimeType,
+        previewKind: snapshot.current.previewKind,
+        text: text.text,
+        truncated: text.truncated,
+        source: {
+          linkType: parsed.itemId || itemId ? "share_item" : "share",
+          versionId: versionContent.versionId,
+        },
+      }
+    }
     const snapshot = await this.deps.drive.getShareBrowserSnapshot({
       shareId: parsed.shareId,
       itemId,
-      password: driveLinkPassword(input.password, parsed.password),
+      password,
       cookie: undefined,
     })
     const preview = snapshot.preview
@@ -771,6 +936,24 @@ function toShareRef(parsed: Extract<ParsedDriveLink, { readonly linkType: "share
 
 function toSiteRef(parsed: Extract<ParsedDriveLink, { readonly linkType: "site" }>): DriveLinkRefDto {
   return { kind: "site", shareId: null, itemId: null, siteId: parsed.siteId, path: parsed.path || null, assetId: null }
+}
+
+function resolveDocumentTargetInput(input: {
+  readonly target?: DriveDocumentTarget
+  readonly itemId?: string
+}): DriveDocumentTarget {
+  if (input.target && input.itemId) {
+    throw new BadRequestException("不能同时提供 target 与 itemId，请只指定其中一种文档定位方式。")
+  }
+  if (input.target) return input.target
+  if (input.itemId) return { kind: "owned", itemId: input.itemId }
+  throw new BadRequestException("必须提供 target 或 itemId 以定位文档。")
+}
+
+function joinPublicAppUrl(publicAppUrl: string, pathname: string): string {
+  const base = publicAppUrl.replace(/\/+$/u, "")
+  const normalizedPath = pathname.startsWith("/") ? pathname : `/${pathname}`
+  return `${base}${normalizedPath}`
 }
 
 function passwordRequiredResolve(linkType: DriveLinkType, ref: DriveLinkRefDto): DriveLinkResolveDto {

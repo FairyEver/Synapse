@@ -525,12 +525,82 @@ export const DRIVE_FILE_VERSION_DIFF_MAX_BYTES = 1024 * 1024
 export interface DriveFileVersionListInput {
   readonly offset?: number
   readonly limit?: number
+  readonly source?: DriveFileVersionSource
+  readonly createdAfter?: string
+  readonly createdBefore?: string
 }
 
 export interface DriveFileVersionListPageDto {
   readonly items: readonly DriveFileVersionDto[]
   readonly total: number
   readonly page: DriveBrowserChildrenPageDto
+  readonly precedingVersion?: DriveFileVersionDto | null
+  readonly changesUrl?: string
+}
+
+export type DriveDocumentTarget =
+  | { readonly kind: "owned"; readonly itemId: string }
+  | { readonly kind: "share"; readonly url: string; readonly password?: string; readonly itemId?: string; readonly path?: string }
+
+export interface DriveFileVersionAgentListInput extends DriveFileVersionListInput {
+  readonly target?: DriveDocumentTarget
+  readonly itemId?: string
+}
+
+export type DriveFileChangeDiffMode = "single" | "range" | "period"
+
+export interface DriveFileChangeDiffInput {
+  readonly target?: DriveDocumentTarget
+  readonly itemId?: string
+  readonly versionId?: string
+  readonly baseVersionId?: string
+  readonly targetVersionId?: string
+  readonly source?: DriveFileVersionSource
+  readonly createdAfter?: string
+  readonly createdBefore?: string
+  readonly contextLines?: number
+  readonly summaryOnly?: boolean
+  readonly hunkOffset?: number
+  readonly hunkLimit?: number
+  readonly maxBytes?: number
+}
+
+export interface DriveFileChangeDiffHunkDto {
+  readonly index: number
+  readonly oldStart: number
+  readonly oldLines: number
+  readonly newStart: number
+  readonly newLines: number
+  readonly additions: number
+  readonly deletions: number
+  readonly header: string
+  readonly patch?: string
+}
+
+export interface DriveFileChangeDiffDto {
+  readonly itemId: string
+  readonly name: string
+  readonly previewKind: DriveBrowserPreviewKind
+  readonly mode: DriveFileChangeDiffMode
+  readonly baseVersion: DriveFileVersionDto | null
+  readonly targetVersion: DriveFileVersionDto
+  readonly coveredVersionCount: number
+  readonly isReversed: boolean
+  readonly identical: boolean
+  readonly stats: {
+    readonly additions: number
+    readonly deletions: number
+    readonly totalHunks: number
+  }
+  readonly hunks: readonly DriveFileChangeDiffHunkDto[]
+  readonly page: {
+    readonly hunkOffset: number
+    readonly hunkLimit: number
+    readonly hasMoreHunks: boolean
+    readonly nextHunkOffset: number | null
+  }
+  readonly truncated: boolean
+  readonly changesUrl: string
 }
 
 export interface DrivePublicAssetDto {
@@ -1017,6 +1087,7 @@ export interface DriveLinkListDto {
 export interface DriveLinkReadTextInput extends DriveLinkResolveInput {
   readonly itemId?: string
   readonly path?: string
+  readonly versionId?: string
   readonly maxBytes?: number
 }
 

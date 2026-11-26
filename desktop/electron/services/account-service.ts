@@ -49,6 +49,9 @@ import type {
   DriveFileContentChunkResult,
   DriveFileContentPatchInput,
   DriveFileContentPatchResult,
+  DriveFileChangeDiffDto,
+  DriveFileChangeDiffInput,
+  DriveFileVersionAgentListInput,
   DriveFileVersionListInput,
   DriveFileVersionListPageDto,
   DriveFolderUploadPrepareResult,
@@ -268,6 +271,9 @@ function driveVersionListQuery(input?: DriveFileVersionListInput): string {
   const params = new URLSearchParams()
   if (input?.offset !== undefined) params.set("offset", String(input.offset))
   if (input?.limit !== undefined) params.set("limit", String(input.limit))
+  if (input?.source !== undefined) params.set("source", input.source)
+  if (input?.createdAfter !== undefined) params.set("createdAfter", input.createdAfter)
+  if (input?.createdBefore !== undefined) params.set("createdBefore", input.createdBefore)
   const query = params.toString()
   return query ? `?${query}` : ""
 }
@@ -1191,6 +1197,24 @@ export class AccountService {
     return this.getAuthenticatedJson<DriveFileVersionListPageDto>(
       `${apiBaseUrl()}/drive/items/${encodeURIComponent(itemId)}/versions${driveVersionListQuery(input)}`,
       "历史版本加载失败。",
+    )
+  }
+
+  async listDriveDocumentVersions(input: DriveFileVersionAgentListInput): Promise<DriveFileVersionListPageDto> {
+    return this.requestAuthenticatedJson<DriveFileVersionListPageDto>(
+      "POST",
+      `${apiBaseUrl()}/drive/change-history-intake/versions`,
+      input,
+      "文档历史版本加载失败。",
+    )
+  }
+
+  async getDriveFileChangeDiff(input: DriveFileChangeDiffInput): Promise<DriveFileChangeDiffDto> {
+    return this.requestAuthenticatedJson<DriveFileChangeDiffDto>(
+      "POST",
+      `${apiBaseUrl()}/drive/change-history-intake/diff`,
+      input,
+      "文档变更对比加载失败。",
     )
   }
 

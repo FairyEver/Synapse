@@ -1,12 +1,35 @@
+import { Button } from '@heroui/react'
 import { ChevronsUpDown } from 'lucide-react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   buildCollapsedDiffBlocks,
   buildSplitDiffRows,
   type DiffLineOp,
   type InlineDiffSegment,
+  type SplitDiffRow,
 } from './change-history-diff'
 import type { ChangeHistoryDiffStyle } from './change-history-model'
 import { cn } from '@/lib/utils'
+
+const INITIAL_VISIBLE_ROWS = 250
+const ROW_BATCH_SIZE = 200
+const TBODY_CHUNK_SIZE = 50
+
+type UnifiedEntry =
+  | { readonly kind: 'gap'; readonly key: string; readonly count: number }
+  | { readonly kind: 'row'; readonly key: string; readonly op: DiffLineOp }
+
+type SplitEntry =
+  | { readonly kind: 'gap'; readonly key: string; readonly count: number }
+  | { readonly kind: 'row'; readonly key: string; readonly row: SplitDiffRow }
+
+function chunkItems<T>(items: readonly T[], size: number): T[][] {
+  const chunks: T[][] = []
+  for (let index = 0; index < items.length; index += size) {
+    chunks.push(items.slice(index, index + size))
+  }
+  return chunks
+}
 
 function InlineLineText({
   op,
@@ -67,7 +90,44 @@ function GapExpandRow({
   )
 }
 
-export function DriveChangeHistoryDiffView({
+function ProgressiveLoadFooter({
+  remainingCount,
+  onLoadMore,
+}: {
+  readonly remainingCount: number
+  readonly onLoadMore: () => void
+}) {
+  const sentinelRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    const node = sentinelRef.current
+    if (!node || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          onLoadMore()
+        }
+      },
+      { rootMargin: '400px 0px' }
+    )
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [onLoadMore])
+
+  return (
+    <div
+      ref={sentinelRef}
+      className='flex items-center justify-center border-t border-separator bg-surface-secondary px-4 py-2.5'
+    >
+      <Button type='button' variant='outline' size='sm' onPress={onLoadMore}>
+        继续显示后续 {Math.min(ROW_BATCH_SIZE, remainingCount)} 行（剩余{' '}
+        {remainingCount} 行）
+      </Button>
+    </div>
+  )
+}
+
+export const DriveChangeHistoryDiffView = memo(function DriveChangeHistoryDiffView({
   ops,
   style,
   expandedGapKeys,
@@ -80,13 +140,75 @@ export function DriveChangeHistoryDiffView({
   readonly keyPrefix: string
   readonly onExpandGap: (gapKey: string) => void
 }) {
-  const blocks = buildCollapsedDiffBlocks(ops, {
-    contextLines: 3,
-    expandedGapKeys,
-    keyPrefix,
-  })
+  const [visibleRowLimit, setVisibleRowLimit] = useState(INITIAL_VISIBLE_ROWS)
+
+  useEffect(() => {
+    setVisibleRowLimit(INITIAL_VISIBLE_ROWS)
+  }, [keyPrefix, style])
+
+  const blocks = useMemo(
+    () =>
+      buildCollapsedDiffBlocks(ops, {
+        contextLines: 3,
+        expandedGapKeys,
+        keyPrefix,
+      }),
+    [expandedGapKeys, keyPrefix, ops]
+  )
+
+  const splitEntries = useMemo<readonly SplitEntry[]>(() => {
+    if (style !== 'split') return []
+    const entries: SplitEntry[] = []
+    blocks.forEach((block, blockIndex) => {
+      if (block.kind === 'gap') {
+        entries.push({ kind: 'gap', key: block.key, count: block.count })
+        return
+      }
+      const splitRows = buildSplitDiffRows(block.ops)
+      splitRows.forEach((row, rowIndex) => {
+        entries.push({
+          kind: 'row',
+          key: `${blockIndex}:${rowIndex}`,
+          row,
+        })
+      })
+    })
+    return entries
+  }, [blocks, style])
+
+  const unifiedEntries = useMemo<readonly UnifiedEntry[]>(() => {
+    if (style !== 'unified') return []
+    const entries: UnifiedEntry[] = []
+    blocks.forEach((block, blockIndex) => {
+      if (block.kind === 'gap') {
+        entries.push({ kind: 'gap', key: block.key, count: block.count })
+        return
+      }
+      block.ops.forEach((op, rowIndex) => {
+        entries.push({
+          kind: 'row',
+          key: `${blockIndex}:${rowIndex}`,
+          op,
+        })
+      })
+    })
+    return entries
+  }, [blocks, style])
+
+  const handleLoadMore = useMemo(
+    () => () => setVisibleRowLimit((prev) => prev + ROW_BATCH_SIZE),
+    []
+  )
 
   if (style === 'split') {
+    const visibleEntries =
+      splitEntries.length > visibleRowLimit
+        ? splitEntries.slice(0, visibleRowLimit)
+        : splitEntries
+    const remainingCount = splitEntries.length - visibleEntries.length
+    const chunks = chunkItems(visibleEntries, TBODY_CHUNK_SIZE)
+    const useContentVisibility = splitEntries.length > INITIAL_VISIBLE_ROWS
+
     return (
       <div
         tabIndex={0}
@@ -103,111 +225,138 @@ export function DriveChangeHistoryDiffView({
             <col className='w-5' />
             <col className='w-[calc(50%-4rem)]' />
           </colgroup>
-          <tbody>
-            {blocks.map((block, blockIndex) => {
-              if (block.kind === 'gap') {
-                return (
-                  <GapExpandRow
-                    key={block.key}
-                    colSpan={6}
-                    count={block.count}
-                    onExpand={() => onExpandGap(block.key)}
-                  />
-                )
+          {chunks.map((chunk, chunkIndex) => (
+            <tbody
+              key={chunkIndex}
+              className={
+                useContentVisibility
+                  ? '[content-visibility:auto] [contain-intrinsic-size:auto_1400px]'
+                  : undefined
               }
-              const splitRows = buildSplitDiffRows(block.ops)
-              return splitRows.map((row, rowIndex) => (
-                <tr key={`${blockIndex}:${rowIndex}`}>
-                  {row.left ? (
-                    <>
-                      <td
-                        className={cn(
-                          'select-none border-r border-separator px-2 text-right tabular-nums',
-                          row.left.type === 'del'
-                            ? 'bg-danger-soft text-danger-soft-foreground'
-                            : 'bg-surface text-muted'
-                        )}
-                      >
-                        {row.left.oldLineNumber ?? ''}
-                      </td>
-                      <td
-                        className={cn(
-                          'select-none text-center font-semibold',
-                          row.left.type === 'del'
-                            ? 'bg-danger-soft text-danger-soft-foreground'
-                            : 'bg-surface text-muted'
-                        )}
-                      >
-                        {row.left.type === 'del' ? '−' : ' '}
-                      </td>
-                      <td
-                        className={cn(
-                          'whitespace-pre-wrap break-words px-2 py-0.5 text-foreground',
-                          row.left.type === 'del' ? 'bg-danger-soft/55' : 'bg-surface'
-                        )}
-                      >
-                        <InlineLineText
-                          op={row.left}
-                          kind={row.left.type === 'del' ? 'del' : 'eq'}
-                        />
-                      </td>
-                    </>
-                  ) : (
-                    <>
-                      <td className='border-r border-separator bg-surface-secondary' />
-                      <td className='bg-surface-secondary' />
-                      <td className='bg-surface-secondary' />
-                    </>
-                  )}
-                  {row.right ? (
-                    <>
-                      <td
-                        className={cn(
-                          'select-none border-x border-separator px-2 text-right tabular-nums',
-                          row.right.type === 'add'
-                            ? 'bg-success-soft text-success-soft-foreground'
-                            : 'bg-surface text-muted'
-                        )}
-                      >
-                        {row.right.newLineNumber ?? ''}
-                      </td>
-                      <td
-                        className={cn(
-                          'select-none text-center font-semibold',
-                          row.right.type === 'add'
-                            ? 'bg-success-soft text-success-soft-foreground'
-                            : 'bg-surface text-muted'
-                        )}
-                      >
-                        {row.right.type === 'add' ? '+' : ' '}
-                      </td>
-                      <td
-                        className={cn(
-                          'whitespace-pre-wrap break-words px-2 py-0.5 text-foreground',
-                          row.right.type === 'add' ? 'bg-success-soft/55' : 'bg-surface'
-                        )}
-                      >
-                        <InlineLineText
-                          op={row.right}
-                          kind={row.right.type === 'add' ? 'add' : 'eq'}
-                        />
-                      </td>
-                    </>
-                  ) : (
-                    <>
-                      <td className='border-x border-separator bg-surface-secondary' />
-                      <td className='bg-surface-secondary' />
-                      <td className='bg-surface-secondary' />
-                    </>
-                  )}
-                </tr>
-              ))
-            })}
-          </tbody>
+            >
+              {chunk.map((entry) => {
+                if (entry.kind === 'gap') {
+                  return (
+                    <GapExpandRow
+                      key={entry.key}
+                      colSpan={6}
+                      count={entry.count}
+                      onExpand={() => onExpandGap(entry.key)}
+                    />
+                  )
+                }
+                const { row } = entry
+                return (
+                  <tr key={entry.key}>
+                    {row.left ? (
+                      <>
+                        <td
+                          className={cn(
+                            'select-none border-r border-separator px-2 text-right tabular-nums',
+                            row.left.type === 'del'
+                              ? 'bg-danger-soft text-danger-soft-foreground'
+                              : 'bg-surface text-muted'
+                          )}
+                        >
+                          {row.left.oldLineNumber ?? ''}
+                        </td>
+                        <td
+                          className={cn(
+                            'select-none text-center font-semibold',
+                            row.left.type === 'del'
+                              ? 'bg-danger-soft text-danger-soft-foreground'
+                              : 'bg-surface text-muted'
+                          )}
+                        >
+                          {row.left.type === 'del' ? '−' : ' '}
+                        </td>
+                        <td
+                          className={cn(
+                            'whitespace-pre-wrap break-words px-2 py-0.5 text-foreground',
+                            row.left.type === 'del'
+                              ? 'bg-danger-soft/55'
+                              : 'bg-surface'
+                          )}
+                        >
+                          <InlineLineText
+                            op={row.left}
+                            kind={row.left.type === 'del' ? 'del' : 'eq'}
+                          />
+                        </td>
+                      </>
+                    ) : (
+                      <>
+                        <td className='border-r border-separator bg-surface-secondary' />
+                        <td className='bg-surface-secondary' />
+                        <td className='bg-surface-secondary' />
+                      </>
+                    )}
+                    {row.right ? (
+                      <>
+                        <td
+                          className={cn(
+                            'select-none border-x border-separator px-2 text-right tabular-nums',
+                            row.right.type === 'add'
+                              ? 'bg-success-soft text-success-soft-foreground'
+                              : 'bg-surface text-muted'
+                          )}
+                        >
+                          {row.right.newLineNumber ?? ''}
+                        </td>
+                        <td
+                          className={cn(
+                            'select-none text-center font-semibold',
+                            row.right.type === 'add'
+                              ? 'bg-success-soft text-success-soft-foreground'
+                              : 'bg-surface text-muted'
+                          )}
+                        >
+                          {row.right.type === 'add' ? '+' : ' '}
+                        </td>
+                        <td
+                          className={cn(
+                            'whitespace-pre-wrap break-words px-2 py-0.5 text-foreground',
+                            row.right.type === 'add'
+                              ? 'bg-success-soft/55'
+                              : 'bg-surface'
+                          )}
+                        >
+                          <InlineLineText
+                            op={row.right}
+                            kind={row.right.type === 'add' ? 'add' : 'eq'}
+                          />
+                        </td>
+                      </>
+                    ) : (
+                      <>
+                        <td className='border-x border-separator bg-surface-secondary' />
+                        <td className='bg-surface-secondary' />
+                        <td className='bg-surface-secondary' />
+                      </>
+                    )}
+                  </tr>
+                )
+              })}
+            </tbody>
+          ))}
         </table>
+        {remainingCount > 0 ? (
+          <ProgressiveLoadFooter
+            remainingCount={remainingCount}
+            onLoadMore={handleLoadMore}
+          />
+        ) : null}
       </div>
     )
   }
+
+  const visibleEntries =
+    unifiedEntries.length > visibleRowLimit
+      ? unifiedEntries.slice(0, visibleRowLimit)
+      : unifiedEntries
+  const remainingCount = unifiedEntries.length - visibleEntries.length
+  const chunks = chunkItems(visibleEntries, TBODY_CHUNK_SIZE)
+  const useContentVisibility = unifiedEntries.length > INITIAL_VISIBLE_ROWS
 
   return (
     <div
@@ -223,19 +372,27 @@ export function DriveChangeHistoryDiffView({
           <col className='w-5 sm:w-6' />
           <col />
         </colgroup>
-        <tbody>
-          {blocks.map((block, blockIndex) => {
-            if (block.kind === 'gap') {
-              return (
-                <GapExpandRow
-                  key={block.key}
-                  colSpan={4}
-                  count={block.count}
-                  onExpand={() => onExpandGap(block.key)}
-                />
-              )
+        {chunks.map((chunk, chunkIndex) => (
+          <tbody
+            key={chunkIndex}
+            className={
+              useContentVisibility
+                ? '[content-visibility:auto] [contain-intrinsic-size:auto_1400px]'
+                : undefined
             }
-            return block.ops.map((op, rowIndex) => {
+          >
+            {chunk.map((entry) => {
+              if (entry.kind === 'gap') {
+                return (
+                  <GapExpandRow
+                    key={entry.key}
+                    colSpan={4}
+                    count={entry.count}
+                    onExpand={() => onExpandGap(entry.key)}
+                  />
+                )
+              }
+              const { op } = entry
               const rowClass =
                 op.type === 'add'
                   ? 'bg-success-soft/55'
@@ -249,7 +406,7 @@ export function DriveChangeHistoryDiffView({
                     ? 'bg-danger-soft text-danger-soft-foreground'
                     : 'bg-surface text-muted'
               return (
-                <tr key={`${blockIndex}:${rowIndex}`} className={rowClass}>
+                <tr key={entry.key} className={rowClass}>
                   <td
                     className={cn(
                       'select-none border-r border-separator px-2 text-right tabular-nums',
@@ -279,10 +436,16 @@ export function DriveChangeHistoryDiffView({
                   </td>
                 </tr>
               )
-            })
-          })}
-        </tbody>
+            })}
+          </tbody>
+        ))}
       </table>
+      {remainingCount > 0 ? (
+        <ProgressiveLoadFooter
+          remainingCount={remainingCount}
+          onLoadMore={handleLoadMore}
+        />
+      ) : null}
     </div>
   )
-}
+})

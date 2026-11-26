@@ -291,6 +291,7 @@ Input:
 - `password` optional.
 - `path` optional.
 - `itemId` optional.
+- `versionId` optional: historical version id (from `app_drive_file_version_list`) to read an earlier version of a `/share/...` text file. Rejected for `/sites` and `/files`.
 - `maxBytes` optional.
 
 Use for Markdown, HTML source, JSON, and text, including public TXT, MD, and CSV assets. PDF, Office, and other binary files should use `app_drive_link_download_file`.
@@ -499,19 +500,45 @@ Input:
 - `siteId` required.
 - `entryPath` optional: replacement HTML entry path inside the source folder.
 
-## File Version Tools
+## File Version & Change History Tools
 
-Versions are available for owned Drive files. Public share links always point to the current version and do not expose version history.
+Read-only version listing, text change diffing, and historical version reading are available for both owned Drive files and accessible `/share/...` links (including password-protected shares after supplying `password`). Restoring and deleting historical versions remain owner-only.
 
 ### `app_drive_file_version_list`
 
-List historical versions for an owned Drive file.
+List historical versions for an owned or shared Drive file, optionally filtered by change source or creation time window.
 
-Input:
+Input (supply either `target` or `itemId`, not both):
 
-- `itemId` required: Drive file item id.
+- `target` optional: `{ kind: "owned", itemId }` or `{ kind: "share", url, password?, itemId?, path? }`.
+- `itemId` optional: owned Drive file item id shortcut.
+- `source` optional: `upload`, `online_edit`, `collaboration`, or `restore`.
+- `createdAfter` optional: inclusive ISO-8601 lower bound for version creation time.
+- `createdBefore` optional: inclusive ISO-8601 upper bound for version creation time.
 - `offset` optional.
-- `limit` optional.
+- `limit` optional (up to 100).
+
+Output includes `items`, `total`, `page`, optional `precedingVersion` (immediately preceding comparable version before the oldest returned item when filtered or paginated), and `changesUrl`. Shared results redact `createdBy` to `null` and omit `deletePending` rows. Pagination: offset-based; continue with `page.nextOffset` while `page.hasMore`.
+
+### `app_drive_file_change_diff_get`
+
+Read structured line-level text diffs and unified diff hunks for an owned or shared Markdown, plain-text, or HTML source file (up to 1 MiB per compared version).
+
+Input (supply either `target` or `itemId`, not both):
+
+- `target` optional: `{ kind: "owned", itemId }` or `{ kind: "share", url, password?, itemId?, path? }`.
+- `itemId` optional: owned Drive file item id shortcut.
+- `versionId` optional (single-change mode): diff this version against its immediately preceding comparable version. Omit all version/filter parameters to inspect the latest version's change.
+- `baseVersionId` optional (range mode): baseline version id, or `"__empty__"` for before creation.
+- `targetVersionId` optional (range mode): target version id to compare against `baseVersionId`.
+- `source` / `createdAfter` / `createdBefore` optional (period mode): cumulative diff across all matching versions in the window (mutually exclusive with `versionId` / `baseVersionId` / `targetVersionId`).
+- `contextLines` optional: unchanged context lines per hunk (`0`–`10`, default `3`).
+- `summaryOnly` optional: when `true`, returns stats and hunk headers without unified diff body lines.
+- `hunkOffset` optional: zero-based hunk offset (default `0`).
+- `hunkLimit` optional: hunks per page (`1`–`50`, default `20`).
+- `maxBytes` optional: UTF-8 byte cap on returned hunk patches (`512`–`131072`, default `65536`).
+
+Output includes `itemId`, `name`, `previewKind`, `mode` (`single` | `range` | `period`), `baseVersion`, `targetVersion`, `coveredVersionCount`, `isReversed`, `identical`, `stats` (`additions`, `deletions`, `totalHunks`), `hunks`, `page` (`hunkOffset`, `hunkLimit`, `hasMoreHunks`, `nextHunkOffset`), `truncated`, and `changesUrl`. Pagination: offset-based; continue with `page.nextHunkOffset` while `page.hasMoreHunks`.
 
 ### `app_drive_file_version_download_create`
 

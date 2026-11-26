@@ -182,6 +182,7 @@ const driveLinkListSchema = driveLinkResolveSchema.extend({
 const driveLinkReadTextSchema = driveLinkResolveSchema.extend({
   path: z.string().min(1).max(1024).optional(),
   itemId: z.string().min(1).optional(),
+  versionId: z.string().min(1).max(128).optional(),
   maxBytes: z.number().int().positive().max(DRIVE_LINK_INTAKE_DEFAULT_MAX_BYTES).optional(),
 }).strict()
 const driveLinkMaterializeSchema = driveLinkResolveSchema.extend({
@@ -253,6 +254,31 @@ const driveMessageAgentDeleteSchema = driveMessageAgentBaseSchema.extend({ messa
 const driveMessageAgentReplySchema = driveMessageAgentUpdateSchema.extend({ parentCommentId: z.string().min(1).nullable().optional() }).strict()
 const driveMessageAgentCommentUpdateSchema = driveMessageAgentCreateSchema.extend({ commentId: z.string().min(1) }).strict()
 const driveMessageAgentCommentDeleteSchema = driveMessageAgentBaseSchema.extend({ commentId: z.string().min(1) }).strict()
+const driveFileVersionSourceSchema = z.enum(["upload", "online_edit", "collaboration", "restore"])
+const driveChangeHistoryVersionsSchema = z.object({
+  target: driveMessageAgentTargetSchema.optional(),
+  itemId: z.string().min(1).optional(),
+  offset: z.number().int().min(0).optional(),
+  limit: z.number().int().min(1).max(100).optional(),
+  source: driveFileVersionSourceSchema.optional(),
+  createdAfter: z.string().min(1).max(64).optional(),
+  createdBefore: z.string().min(1).max(64).optional(),
+}).strict()
+const driveChangeHistoryDiffSchema = z.object({
+  target: driveMessageAgentTargetSchema.optional(),
+  itemId: z.string().min(1).optional(),
+  versionId: z.string().min(1).max(128).optional(),
+  baseVersionId: z.string().min(1).max(128).optional(),
+  targetVersionId: z.string().min(1).max(128).optional(),
+  source: driveFileVersionSourceSchema.optional(),
+  createdAfter: z.string().min(1).max(64).optional(),
+  createdBefore: z.string().min(1).max(64).optional(),
+  contextLines: z.number().int().min(0).max(10).optional(),
+  summaryOnly: z.boolean().optional(),
+  hunkOffset: z.number().int().min(0).optional(),
+  hunkLimit: z.number().int().min(1).max(50).optional(),
+  maxBytes: z.number().int().min(512).max(128 * 1024).optional(),
+}).strict()
 const driveAccessSettingsSchema = z.object({
   passwordEnabled: z.boolean().optional(),
   expiresIn: z.enum(["3d", "7d", "30d", "1y", "forever"]).optional(),
@@ -622,11 +648,15 @@ export class DriveUserController {
     @Param("id") id: string,
     @Query("offset") offset: string | undefined,
     @Query("limit") limit: string | undefined,
+    @Query("source") source: string | undefined,
+    @Query("createdAfter") createdAfter: string | undefined,
+    @Query("createdBefore") createdBefore: string | undefined,
     @Req() request: AuthenticatedUserRequest,
   ) {
     return this.drive.listFileVersions(request.user!.id, id, {
       offset: parseOptionalNonNegativeInteger(offset, "offset"),
       limit: parseOptionalNonNegativeInteger(limit, "limit"),
+      ...parseOptionalVersionFilterQuery(source, createdAfter, createdBefore),
     })
   }
 
@@ -1622,6 +1652,22 @@ export class DrivePublicController {
     return requireDriveLinkIntakeService(this.linkIntake).deleteMessageComment(input.target, request.user!.id, input.commentId, request.ip)
   }
 
+  @UseGuards(UserAuthGuard)
+  @Post("/api/drive/change-history-intake/versions")
+  @Throttle(driveItemReadThrottle)
+  listAgentDocumentVersions(@Body() body: unknown, @Req() request: AuthenticatedUserRequest) {
+    const input = parseBody(driveChangeHistoryVersionsSchema, body, "文档历史版本查询请求无效。")
+    return requireDriveLinkIntakeService(this.linkIntake).listDocumentVersions(input, request.user!.id)
+  }
+
+  @UseGuards(UserAuthGuard)
+  @Post("/api/drive/change-history-intake/diff")
+  @Throttle(driveItemReadThrottle)
+  getAgentDocumentChangeDiff(@Body() body: unknown, @Req() request: AuthenticatedUserRequest) {
+    const input = parseBody(driveChangeHistoryDiffSchema, body, "文档变更对比请求无效。")
+    return requireDriveLinkIntakeService(this.linkIntake).getDocumentChangeDiff(input, request.user!.id)
+  }
+
   @Post("/api/drive/link-intake/resolve")
   resolveDriveLink(@Body() body: unknown) {
     return requireDriveLinkIntakeService(this.linkIntake).resolve(parseBody(driveLinkResolveSchema, body, "云盘链接无效。"))
@@ -2017,6 +2063,9 @@ export class DrivePublicController {
     @Param("shareId") shareId: string,
     @Query("offset") offset: string | undefined,
     @Query("limit") limit: string | undefined,
+    @Query("source") source: string | undefined,
+    @Query("createdAfter") createdAfter: string | undefined,
+    @Query("createdBefore") createdBefore: string | undefined,
     @Req() request: Request,
   ) {
     return this.drive.listShareFileVersions({
@@ -2024,6 +2073,7 @@ export class DrivePublicController {
       cookie: readDriveAccessCookie(request, { kind: "share", publicId: shareId }),
       offset: parseOptionalNonNegativeInteger(offset, "offset"),
       limit: parseOptionalNonNegativeInteger(limit, "limit"),
+      ...parseOptionalVersionFilterQuery(source, createdAfter, createdBefore),
     })
   }
 
@@ -2035,6 +2085,9 @@ export class DrivePublicController {
     @Param("itemId") itemId: string,
     @Query("offset") offset: string | undefined,
     @Query("limit") limit: string | undefined,
+    @Query("source") source: string | undefined,
+    @Query("createdAfter") createdAfter: string | undefined,
+    @Query("createdBefore") createdBefore: string | undefined,
     @Req() request: Request,
   ) {
     return this.drive.listShareFileVersions({
@@ -2043,6 +2096,7 @@ export class DrivePublicController {
       cookie: readDriveAccessCookie(request, { kind: "share", publicId: shareId }),
       offset: parseOptionalNonNegativeInteger(offset, "offset"),
       limit: parseOptionalNonNegativeInteger(limit, "limit"),
+      ...parseOptionalVersionFilterQuery(source, createdAfter, createdBefore),
     })
   }
 
@@ -3094,6 +3148,33 @@ function parseOptionalPositiveInteger(value: string | undefined, name: string): 
   if (parsed === undefined) return undefined
   if (parsed <= 0) throw new BadRequestException(`${name} 必须是正整数。`)
   return parsed
+}
+
+function parseOptionalVersionFilterQuery(
+  source: string | undefined,
+  createdAfter: string | undefined,
+  createdBefore: string | undefined,
+): {
+  readonly source?: "upload" | "online_edit" | "collaboration" | "restore"
+  readonly createdAfter?: string
+  readonly createdBefore?: string
+} {
+  const result: {
+    source?: "upload" | "online_edit" | "collaboration" | "restore"
+    createdAfter?: string
+    createdBefore?: string
+  } = {}
+  const trimmedSource = source?.trim()
+  if (trimmedSource) {
+    const parsedSource = driveFileVersionSourceSchema.safeParse(trimmedSource)
+    if (!parsedSource.success) throw new BadRequestException("变更来源筛选值无效。")
+    result.source = parsedSource.data
+  }
+  const trimmedAfter = createdAfter?.trim()
+  if (trimmedAfter) result.createdAfter = trimmedAfter
+  const trimmedBefore = createdBefore?.trim()
+  if (trimmedBefore) result.createdBefore = trimmedBefore
+  return result
 }
 
 function parseOptionalSearch(value: string | undefined): string | undefined {

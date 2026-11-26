@@ -24,7 +24,8 @@ const driveCapabilities: readonly CapabilityDefinition[] = [
   { id: "app.drive.file_content.read_chunk" as CapabilityId, title: "Read saved file chunk", description: "Read only source text from an immutable saved version with a cursor.", mutates: false },
   { id: "app.drive.file_content.patch" as CapabilityId, title: "Patch saved file content", description: "Apply a version-checked local text patch to an owned Drive file.", mutates: true },
   { id: "app.drive.file_download.create" as CapabilityId, title: "Create file download", description: "Download a Synapse Drive file to a local path.", mutates: true },
-  { id: "app.drive.file_version.list" as CapabilityId, title: "List file versions", description: "List historical versions for an owned Synapse Drive file.", mutates: false },
+  { id: "app.drive.file_version.list" as CapabilityId, title: "List file versions", description: "List historical versions for an owned or shared Synapse Drive file with optional time and source filters.", mutates: false },
+  { id: "app.drive.file_change_diff.get" as CapabilityId, title: "Get file change diff", description: "Inspect structured line-level text changes (single revision, version range, or time-period cumulative diff) for an owned or shared Synapse Drive document.", mutates: false },
   { id: "app.drive.file_version_download.create" as CapabilityId, title: "Create file version download", description: "Download a specific Synapse Drive file version that is not pending cleanup to a local path.", mutates: true },
   { id: "app.drive.file_version.restore" as CapabilityId, title: "Restore file version", description: "Restore a non-current Synapse Drive file version that is not pending cleanup as the current version.", mutates: true },
   { id: "app.drive.file_version.delete" as CapabilityId, title: "Delete file version", description: "Delete a non-current Synapse Drive file version that is not pending cleanup.", mutates: true, risk: "high" },
@@ -132,6 +133,14 @@ const driveLinkAnnotationBaseProperties = {
   url: stringField("Absolute current Synapse Drive /share URL."),
   path: stringField("Optional share-relative path to a Markdown file. Ignored when itemId is supplied."),
   itemId: stringField("Optional Drive item id inside the share. Takes precedence over path."),
+}
+const driveFileVersionSourceValues = ["upload", "online_edit", "collaboration", "restore"]
+const driveDocumentTargetProperty = {
+  description: "Owned Drive file or current Synapse /share URL. Choose exactly one kind.",
+  oneOf: [
+    { type: "object", properties: { kind: { type: "string", enum: ["owned"] }, itemId: stringField("Owned Drive file item id.") }, required: ["kind", "itemId"], additionalProperties: false },
+    { type: "object", properties: { kind: { type: "string", enum: ["share"] }, url: stringField("Current Synapse /share URL."), password: stringField("Optional actual share password."), itemId: stringField("Optional file item id within a folder share; takes precedence over path."), path: stringField("Optional share-relative file path.") }, required: ["kind", "url"], additionalProperties: false },
+  ],
 }
 const driveMessageTargetProperty = {
   description: "Owned Markdown item or current Synapse /share URL. Choose exactly one kind.",
@@ -378,14 +387,39 @@ export function buildDriveTools(): McpToolDefinition[] {
     },
     {
       name: "drive_file_version_list",
-      description: "List historical versions for an owned Synapse Drive file. Shares do not expose version history.",
+      description: "List historical versions for an owned or shared Synapse Drive file (including /share/... links), optionally filtered by change source or time window. Supply either target ({ kind: 'owned', itemId } or { kind: 'share', url, password?, itemId?, path? }) or the owned itemId shortcut, not both. Chinese intent: 查看历史版本, 文档修改记录, 分享文档版本列表. Returns items, total, optional precedingVersion for diffing the oldest returned version, and changesUrl. Pagination: offset-based. Continue with page.nextOffset while page.hasMore.",
       inputSchema: {
         type: "object",
         properties: {
-          itemId: stringField("Drive file item id."),
+          target: driveDocumentTargetProperty,
+          itemId: stringField("Owned Drive file item id shortcut. Omit when target is provided."),
+          source: { type: "string", enum: driveFileVersionSourceValues, description: "Optional change source filter: upload, online_edit, collaboration, or restore." },
+          createdAfter: stringField("Optional inclusive ISO-8601 timestamp lower bound for version creation time."),
+          createdBefore: stringField("Optional inclusive ISO-8601 timestamp upper bound for version creation time."),
           ...pageInputProperties,
         },
-        required: ["itemId"],
+      },
+    },
+    {
+      name: "drive_file_change_diff_get",
+      description: "Read structured line-level text change history and unified diff hunks for an owned or shared Synapse Drive Markdown, plain-text, or HTML source document (equivalent to the web Change History page). Supply either target ({ kind: 'owned', itemId } or { kind: 'share', url, password?, itemId?, path? }) or itemId. Supports three mutually exclusive modes: single change (versionId, or omit all version/filter params for the latest change), explicit range comparison (targetVersionId with optional baseVersionId or '__empty__' for before creation), or time-period/source cumulative diff (createdAfter, createdBefore, source). Set summaryOnly=true to inspect stats and hunk headers before loading patches. Chinese intent: 查看文档变更历史, 这篇文档最近改了什么, 对比两个版本差异, 最近7天累计改了什么, 查分享文档改动记录. Pagination: offset-based. Continue with page.nextHunkOffset while page.hasMoreHunks.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          target: driveDocumentTargetProperty,
+          itemId: stringField("Owned Drive file item id shortcut. Omit when target is provided."),
+          versionId: stringField("Single-change mode: inspect changes introduced by this version relative to its immediately preceding comparable version."),
+          baseVersionId: stringField("Range mode: baseline version id, or '__empty__' to compare from before creation."),
+          targetVersionId: stringField("Range mode: target version id to compare against baseVersionId."),
+          source: { type: "string", enum: driveFileVersionSourceValues, description: "Period mode: optional change source filter for cumulative diff." },
+          createdAfter: stringField("Period mode: optional inclusive ISO-8601 lower bound for cumulative diff."),
+          createdBefore: stringField("Period mode: optional inclusive ISO-8601 upper bound for cumulative diff."),
+          contextLines: { type: "number", description: "Optional unchanged context lines around each change (0-10, default 3)." },
+          summaryOnly: { type: "boolean", description: "When true, return version metadata, stats, and hunk headers without unified diff line bodies." },
+          hunkOffset: { type: "number", description: "Optional zero-based hunk offset for paginating large diffs. Defaults to 0." },
+          hunkLimit: { type: "number", description: "Optional maximum hunks per page (1-50, default 20)." },
+          maxBytes: { type: "number", description: "Optional UTF-8 byte budget for returned hunk patches (512-131072, default 65536)." },
+        },
       },
     },
     {
@@ -446,13 +480,14 @@ export function buildDriveTools(): McpToolDefinition[] {
     },
     {
       name: "drive_link_read_text",
-      description: "Read Markdown, HTML source, JSON, or other previewable text from a Drive link. Complete, untruncated Markdown responses include markdownImages with current imageId values. Use drive_link_download_file for binary files.",
+      description: "Read Markdown, HTML source, JSON, or other previewable text from a Drive link. Pass optional versionId (from app_drive_file_version_list) on /share/... links to read a specific historical version's text. Complete, untruncated current Markdown responses include markdownImages with current imageId values. Use drive_link_download_file for binary files.",
       inputSchema: {
         type: "object",
         properties: {
           ...driveLinkBaseProperties,
           path: stringField("Optional site or share-relative path."),
           itemId: stringField("Optional Drive item id inside a share."),
+          versionId: stringField("Optional historical version id (from app_drive_file_version_list) to read an earlier version of a /share/... text file."),
           maxBytes: { type: "number", description: "Maximum UTF-8 bytes to return." },
         },
         required: ["url"],
