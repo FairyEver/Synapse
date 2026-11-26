@@ -70,20 +70,17 @@ function GapExpandRow({
 export function DriveChangeHistoryDiffView({
   ops,
   style,
-  showFull,
   expandedGapKeys,
   keyPrefix,
   onExpandGap,
 }: {
   readonly ops: readonly DiffLineOp[]
   readonly style: ChangeHistoryDiffStyle
-  readonly showFull: boolean
   readonly expandedGapKeys: ReadonlySet<string>
   readonly keyPrefix: string
   readonly onExpandGap: (gapKey: string) => void
 }) {
   const blocks = buildCollapsedDiffBlocks(ops, {
-    showFull,
     contextLines: 3,
     expandedGapKeys,
     keyPrefix,

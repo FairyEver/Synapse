@@ -338,7 +338,6 @@ function DriveChangeHistoryView({
   const [rangeClickTarget, setRangeClickTarget] = useState<'base' | 'target'>('target')
   const [incompleteRangeBase, setIncompleteRangeBase] = useState(false)
   const [diffStyle, setDiffStyle] = useState<ChangeHistoryDiffStyle>('unified')
-  const [showFull, setShowFull] = useState(false)
   const [feedOrder, setFeedOrder] = useState<ChangeHistoryFeedOrder>('desc')
   const [feedLimit, setFeedLimit] = useState(FEED_BATCH_SIZE)
   const [pendingScrollFeedVersionId, setPendingScrollFeedVersionId] = useState<
@@ -1228,10 +1227,8 @@ function DriveChangeHistoryView({
               versionById={versionById}
               contentStateById={contentStateById}
               diffStyle={diffStyle}
-              showFull={showFull}
               expandedGapKeys={expandedGapKeys}
               onDiffStyleChange={setDiffStyle}
-              onToggleShowFull={() => setShowFull((prev) => !prev)}
               onExpandGap={handleExpandGap}
               onRestore={canRestore ? setRestoreTarget : undefined}
             />
@@ -1246,10 +1243,8 @@ function DriveChangeHistoryView({
               onSwap={canSwapRange ? handleSwapRangeEndpoints : undefined}
               contentStateById={contentStateById}
               diffStyle={diffStyle}
-              showFull={showFull}
               expandedGapKeys={expandedGapKeys}
               onDiffStyleChange={setDiffStyle}
-              onToggleShowFull={() => setShowFull((prev) => !prev)}
               onExpandGap={handleExpandGap}
               onRestore={canRestore ? setRestoreTarget : undefined}
             />
@@ -1267,9 +1262,7 @@ function DriveChangeHistoryView({
                 </div>
                 <DiffControlsBar
                   diffStyle={diffStyle}
-                  showFull={showFull}
                   onDiffStyleChange={setDiffStyle}
-                  onToggleShowFull={() => setShowFull((prev) => !prev)}
                 />
               </div>
 
@@ -1289,11 +1282,9 @@ function DriveChangeHistoryView({
                   versionById={versionById}
                   contentStateById={contentStateById}
                   diffStyle={diffStyle}
-                  showFull={showFull}
                   showControls={false}
                   expandedGapKeys={expandedGapKeys}
                   onDiffStyleChange={setDiffStyle}
-                  onToggleShowFull={() => setShowFull((prev) => !prev)}
                   onExpandGap={handleExpandGap}
                   onRestore={canRestore ? setRestoreTarget : undefined}
                 />
@@ -1340,14 +1331,10 @@ function DriveChangeHistoryView({
 
 function DiffControlsBar({
   diffStyle,
-  showFull,
   onDiffStyleChange,
-  onToggleShowFull,
 }: {
   readonly diffStyle: ChangeHistoryDiffStyle
-  readonly showFull: boolean
   readonly onDiffStyleChange: (style: ChangeHistoryDiffStyle) => void
-  readonly onToggleShowFull: () => void
 }) {
   return (
     <div className='flex flex-wrap items-center gap-2'>
@@ -1370,14 +1357,6 @@ function DiffControlsBar({
           分栏
         </ToggleButton>
       </ToggleButtonGroup>
-      <Button
-        type='button'
-        variant='outline'
-        size='sm'
-        onPress={onToggleShowFull}
-      >
-        {showFull ? '仅看改动' : '完整文档'}
-      </Button>
     </div>
   )
 }
@@ -1399,7 +1378,6 @@ function VersionDiffBody({
   error,
   onRetry,
   diffStyle,
-  showFull,
   expandedGapKeys,
   keyPrefix,
   onExpandGap,
@@ -1410,7 +1388,6 @@ function VersionDiffBody({
   readonly error: string | null
   readonly onRetry: () => void
   readonly diffStyle: ChangeHistoryDiffStyle
-  readonly showFull: boolean
   readonly expandedGapKeys: ReadonlySet<string>
   readonly keyPrefix: string
   readonly onExpandGap: (gapKey: string) => void
@@ -1463,7 +1440,6 @@ function VersionDiffBody({
     <DriveChangeHistoryDiffView
       ops={ops}
       style={diffStyle}
-      showFull={showFull}
       expandedGapKeys={expandedGapKeys}
       keyPrefix={keyPrefix}
       onExpandGap={onExpandGap}
@@ -1482,11 +1458,9 @@ function SingleDiffCard({
   versionById,
   contentStateById,
   diffStyle,
-  showFull,
   showControls = true,
   expandedGapKeys,
   onDiffStyleChange,
-  onToggleShowFull,
   onExpandGap,
   onRestore,
 }: {
@@ -1500,11 +1474,9 @@ function SingleDiffCard({
   readonly versionById: ReadonlyMap<string, DriveFileVersionDto>
   readonly contentStateById: ContentStateMap
   readonly diffStyle: ChangeHistoryDiffStyle
-  readonly showFull: boolean
   readonly showControls?: boolean
   readonly expandedGapKeys: ReadonlySet<string>
   readonly onDiffStyleChange: (style: ChangeHistoryDiffStyle) => void
-  readonly onToggleShowFull: () => void
   readonly onExpandGap: (gapKey: string) => void
   readonly onRestore?: (version: DriveFileVersionDto) => void
 }) {
@@ -1585,9 +1557,7 @@ function SingleDiffCard({
           {showControls ? (
             <DiffControlsBar
               diffStyle={diffStyle}
-              showFull={showFull}
               onDiffStyleChange={onDiffStyleChange}
-              onToggleShowFull={onToggleShowFull}
             />
           ) : null}
           <a
@@ -1640,7 +1610,6 @@ function SingleDiffCard({
             curState?.refetch()
           }}
           diffStyle={diffStyle}
-          showFull={showFull}
           expandedGapKeys={expandedGapKeys}
           keyPrefix={`single:${current.id}`}
           onExpandGap={onExpandGap}
@@ -1660,10 +1629,8 @@ function RangeDiffCard({
   onSwap,
   contentStateById,
   diffStyle,
-  showFull,
   expandedGapKeys,
   onDiffStyleChange,
-  onToggleShowFull,
   onExpandGap,
   onRestore,
 }: {
@@ -1676,10 +1643,8 @@ function RangeDiffCard({
   readonly onSwap?: () => void
   readonly contentStateById: ContentStateMap
   readonly diffStyle: ChangeHistoryDiffStyle
-  readonly showFull: boolean
   readonly expandedGapKeys: ReadonlySet<string>
   readonly onDiffStyleChange: (style: ChangeHistoryDiffStyle) => void
-  readonly onToggleShowFull: () => void
   readonly onExpandGap: (gapKey: string) => void
   readonly onRestore?: (version: DriveFileVersionDto) => void
 }) {
@@ -1764,9 +1729,7 @@ function RangeDiffCard({
           ) : null}
           <DiffControlsBar
             diffStyle={diffStyle}
-            showFull={showFull}
             onDiffStyleChange={onDiffStyleChange}
-            onToggleShowFull={onToggleShowFull}
           />
           <a
             href={getDownloadUrl(target.id)}
@@ -1817,7 +1780,6 @@ function RangeDiffCard({
           targetState?.refetch()
         }}
         diffStyle={diffStyle}
-        showFull={showFull}
         expandedGapKeys={expandedGapKeys}
         keyPrefix={`range:${base?.id ?? EMPTY_BASE_VERSION_ID}:${target.id}`}
         onExpandGap={onExpandGap}

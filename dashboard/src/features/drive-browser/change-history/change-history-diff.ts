@@ -282,16 +282,11 @@ export function getDiffStats(ops: readonly DiffLineOp[]): DiffStats {
 export function buildCollapsedDiffBlocks(
   ops: readonly DiffLineOp[],
   options: {
-    readonly showFull: boolean
     readonly contextLines?: number
     readonly expandedGapKeys: ReadonlySet<string>
     readonly keyPrefix: string
   }
 ): CollapsedDiffBlock[] {
-  if (options.showFull) {
-    return ops.length > 0 ? [{ kind: 'ops', ops }] : []
-  }
-
   const contextLines = options.contextLines ?? 3
   const visible = new Array<boolean>(ops.length).fill(false)
   for (let i = 0; i < ops.length; i += 1) {

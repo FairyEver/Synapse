@@ -86,7 +86,6 @@ describe('change-history diff engine', () => {
     const ops = computeLineDiff(base, next)
 
     const collapsed = buildCollapsedDiffBlocks(ops, {
-      showFull: false,
       contextLines: 2,
       expandedGapKeys: new Set(),
       keyPrefix: 'test',
@@ -95,7 +94,6 @@ describe('change-history diff engine', () => {
     expect(gap).toEqual({ kind: 'gap', key: 'test:gap:0', count: 12 })
 
     const expanded = buildCollapsedDiffBlocks(ops, {
-      showFull: false,
       contextLines: 2,
       expandedGapKeys: new Set(['test:gap:0']),
       keyPrefix: 'test',
@@ -200,6 +198,8 @@ describe('DriveChangeHistoryPage', () => {
       expect(document.body.textContent).toContain('line two')
     })
     expect(document.body.textContent).not.toContain('返回文档')
+    expect(document.body.textContent).not.toContain('完整文档')
+    expect(document.body.textContent).not.toContain('仅看改动')
 
     const cumulativeButton = [...document.querySelectorAll('button')].find(
       (button) => button.textContent?.includes('查看该时段累计变更')
