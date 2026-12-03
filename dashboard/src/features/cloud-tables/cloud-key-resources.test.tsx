@@ -85,6 +85,9 @@ it('keeps the selected resources list independently scrollable', async () => {
     await act(async () => root.render(<QueryClientProvider client={client}><CloudKeyResourcesDialog apiKey={apiKey} onClose={() => undefined} /></QueryClientProvider>))
     await act(async () => { await new Promise(r => setTimeout(r, 30)) })
     const panel = document.querySelector('[aria-labelledby="selected-resources-heading"]')!
-    expect(panel.querySelector('.max-h-72.overflow-y-auto')).not.toBeNull()
+    const list = panel.querySelector('[data-selected-list="true"]')
+    expect(list).not.toBeNull()
+    expect(list?.className).toContain('overflow-y-auto')
+    expect(list?.className).toContain('overscroll-contain')
   } finally { await act(async () => root.unmount()); host.remove(); client.clear(); vi.restoreAllMocks() }
 })
