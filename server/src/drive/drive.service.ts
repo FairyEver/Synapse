@@ -1613,14 +1613,33 @@ export class DriveService implements OnApplicationBootstrap {
           include: driveItemWithShares,
           orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         })
+    // A failed new-file upload leaves a placeholder with no content. Reusing it for the next
+    // upload of the same name keeps the folder free of unusable duplicate rows.
+    const reusableFailedFile = !existingFile && !input.expectedItemId && input.createOnly
+      ? await tx.driveItem.findFirst({
+          where: {
+            userId,
+            parentId: input.parentId,
+            type: DRIVE_ITEM_TYPE.file,
+            name: input.name,
+            storageStatus: DRIVE_STORAGE_STATUS.failed,
+            deletedAt: null,
+            lifecycleStatus: DRIVE_ITEM_LIFECYCLE_STATUS.active,
+            publicAsset: null,
+          },
+          include: driveItemWithShares,
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        })
+      : null
     if (input.createOnly && input.expectedItemId) throw new BadRequestException("新建上传不能同时指定覆盖目标。")
     if (input.createOnly && existingFile) throw new ConflictException("目标已出现同名文件，请重新预览。")
     if (input.expectedItemId && !existingFile) throw new BadRequestException("上传目标文件已变更。")
     const reservedBytes = input.requestedSize
-    if (existingFile) {
-      const currentVersionId = existingFile.storageKey
+    const uploadTarget = existingFile ?? reusableFailedFile
+    if (uploadTarget) {
+      const currentVersionId = uploadTarget.storageKey
         ? (await tx.driveFileVersion.findFirst({
-            where: { itemId: existingFile.id, storageKey: existingFile.storageKey, deletedAt: null },
+            where: { itemId: uploadTarget.id, storageKey: uploadTarget.storageKey, deletedAt: null },
             select: { id: true },
           }))?.id ?? null
         : null
@@ -1631,12 +1650,12 @@ export class DriveService implements OnApplicationBootstrap {
         throw driveFileContentStaleConflict()
       }
       const sessionId = randomUUID()
-      const storageKey = driveOverwriteStorageKeyForSession(existingFile.id, sessionId)
+      const storageKey = driveOverwriteStorageKeyForSession(uploadTarget.id, sessionId)
       const session = await tx.driveUploadSession.create({
         data: {
           id: sessionId,
           userId,
-          itemId: existingFile.id,
+          itemId: uploadTarget.id,
           storageKey,
           expectedName: input.name,
           expectedSize: input.requestedSize,
@@ -1649,16 +1668,16 @@ export class DriveService implements OnApplicationBootstrap {
         },
       })
       await reserveDriveUsageBytes(tx, userId, reservedBytes)
-      const previewKind = resolveDriveBrowserPreviewKind(toDriveBrowserSourceItem(existingFile))
+      const previewKind = resolveDriveBrowserPreviewKind(toDriveBrowserSourceItem(uploadTarget))
       return {
-        item: existingFile,
+        item: uploadTarget,
         session,
-        overwrite: {
-          itemId: existingFile.id,
-          name: existingFile.name,
+        overwrite: existingFile ? {
+          itemId: uploadTarget.id,
+          name: uploadTarget.name,
           currentVersionId,
           documentText: previewKind === "markdown" || previewKind === "text",
-        },
+        } : null,
       }
     }
     const item = await tx.driveItem.create({
@@ -2443,7 +2462,10 @@ export class DriveService implements OnApplicationBootstrap {
       include: driveItemWithShares,
       orderBy: [{ type: "asc" }, { createdAt: "desc" }],
     })
-    const entries = filterDriveSearchItems(buildDriveItemTreeEntries(items.map(toDriveItemDto), parentId), filters)
+    const entries = filterDriveSearchItems(buildDriveItemTreeEntries(
+      items.filter((item) => item.storageStatus === DRIVE_STORAGE_STATUS.active).map(toDriveItemDto),
+      parentId,
+    ), filters)
     const pageItems = entries.slice(page.offset, page.offset + page.limit)
     return {
       items: pageItems,
@@ -2499,6 +2521,7 @@ export class DriveService implements OnApplicationBootstrap {
         WHERE di."userId" = ${userId}
           AND ${rootPredicate}
           AND di."deletedAt" IS NULL
+          AND di."storageStatus" = ${DRIVE_STORAGE_STATUS.active}
           AND di."lifecycleStatus" = ${DRIVE_ITEM_LIFECYCLE_STATUS.active}
           AND NOT EXISTS (SELECT 1 FROM "PublicAsset" pa WHERE pa."itemId" = di.id)
           AND NOT EXISTS (
@@ -2535,6 +2558,7 @@ export class DriveService implements OnApplicationBootstrap {
         INNER JOIN tree ON child."parentId" = tree.id
         WHERE child."userId" = ${userId}
           AND child."deletedAt" IS NULL
+          AND child."storageStatus" = ${DRIVE_STORAGE_STATUS.active}
           AND child."lifecycleStatus" = ${DRIVE_ITEM_LIFECYCLE_STATUS.active}
           AND NOT EXISTS (SELECT 1 FROM "PublicAsset" pa WHERE pa."itemId" = child.id)
           AND NOT EXISTS (

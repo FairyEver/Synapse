@@ -2198,7 +2198,9 @@ export function createDriveSyncService(deps: DriveSyncServiceDeps) {
     let offset: number | null = 0
     while (offset !== null) {
       const page = await deps.accountService.listDriveItemTree({ parentId, offset, limit: 200 })
-      entries.push(...page.items.map(toRemoteTreeEntry))
+      // Failed or still-uploading placeholders have no readable content; never let them enter
+      // sync comparisons or become replacement targets.
+      entries.push(...page.items.filter(isUsableDriveSyncRemoteItem).map(toRemoteTreeEntry))
       offset = page.nextOffset ?? null
     }
     return entries
@@ -5193,6 +5195,10 @@ async function getDriveItemFromAccountService(
 ): Promise<DriveItemDto> {
   if (!accountService.getDriveItem) throw new Error("云盘条目加载能力不可用。")
   return accountService.getDriveItem(itemId)
+}
+
+function isUsableDriveSyncRemoteItem(item: { readonly storageStatus?: string | null }): boolean {
+  return item.storageStatus === undefined || item.storageStatus === null || item.storageStatus === "active"
 }
 
 function toRemoteTreeEntry(item: Partial<DriveItemTreeListPageDto["items"][number]> & {

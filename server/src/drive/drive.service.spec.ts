@@ -176,6 +176,46 @@ describe("DriveService", () => {
     expect(usage.usedBytes).toBe(0n)
   })
 
+  it("reuses a failed same-name upload placeholder instead of creating a duplicate", async () => {
+    const prisma = createPrismaMemory()
+    const service = new DriveService(prisma as unknown as PrismaService, storageMock)
+    await prisma.user.create({ data: { id: "user-1", email: "user@example.com", passwordHash: "hash" } })
+    const failed = await prisma.driveItem.create({
+      data: {
+        userId: "user-1",
+        parentId: null,
+        type: "file",
+        name: "report.png",
+        size: 11n,
+        mimeType: "image/png",
+        storageKey: "drive/report-failed-placeholder",
+        storageStatus: "failed",
+        uploadStatus: "expired",
+        lifecycleStatus: "active",
+        deletedAt: null,
+      },
+    })
+
+    const prepared = await service.prepareUpload("user-1", {
+      parentId: null,
+      name: "report.png",
+      size: "11",
+      mimeType: "image/png",
+      createOnly: true,
+      publicAppUrl: "https://synapse.test",
+    })
+
+    expect(prepared.item.id).toBe(failed.id)
+    const [session] = await prisma.driveUploadSession.findMany({ where: { id: prepared.sessionId } })
+    expect(session.itemId).toBe(failed.id)
+    await expect(prisma.driveItem.findMany({ where: { userId: "user-1", parentId: null, deletedAt: null } })).resolves.toHaveLength(1)
+    await expect(service.completeUpload("user-1", prepared.sessionId)).resolves.toMatchObject({
+      id: failed.id,
+      storageStatus: "active",
+    })
+    await expect(prisma.driveItem.findFirst({ where: { id: failed.id } })).resolves.toMatchObject({ uploadStatus: "completed" })
+  })
+
   it("rejects stale concurrent upload reservations before reserved quota exceeds the limit", async () => {
     const prisma = createPrismaMemory({ staleUsageReads: true })
     const service = new DriveService(prisma as unknown as PrismaService, storageMock)
@@ -1730,6 +1770,32 @@ describe("DriveService", () => {
     })
     expect((await service.listItemTree("user-1", { parentId: null })).items.map((item) => item.id)).toEqual([normal.id])
     await expect(service.getItem("user-1", pending.id)).rejects.toBeInstanceOf(NotFoundException)
+  })
+
+  it("keeps failed upload placeholders out of the item tree used by search and sync", async () => {
+    const prisma = createPrismaMemory()
+    const service = new DriveService(prisma as unknown as PrismaService, storageMock)
+    await prisma.user.create({ data: { id: "user-1", email: "user@example.com", passwordHash: "hash" } })
+    const normal = await createCompletedUpload(service, "user-1", { parentId: null, name: "readme.txt", mimeType: "text/plain" })
+    await prisma.driveItem.create({
+      data: {
+        userId: "user-1",
+        parentId: null,
+        type: "file",
+        name: "report.png",
+        size: 11n,
+        mimeType: "image/png",
+        storageKey: "drive/failed-placeholder",
+        storageStatus: "failed",
+        uploadStatus: "expired",
+        lifecycleStatus: "active",
+        deletedAt: null,
+      },
+    })
+
+    const tree = await service.listItemTree("user-1", { parentId: null })
+
+    expect(tree.items.map((item) => item.id)).toEqual([normal.id])
   })
 
   it("hides legacy shares that point at public asset backing files", async () => {

@@ -3064,6 +3064,47 @@ describe("DriveSyncService", () => {
     }
   })
 
+  it("ignores failed upload placeholders in remote folder previews", async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), "synapse-drive-sync-service-"))
+    try {
+      const service = createDriveSyncService(createHarness({
+        accountService: {
+          getDriveItem: vi.fn(async () => ({ ...mockDriveItem("remote-docs"), name: "Docs", type: "folder", size: "0" })),
+          listDriveItemTree: vi.fn(async () => ({
+            items: [
+              { id: "remote-spec", parentId: "remote-docs", name: "spec.md", type: "file", path: "Docs/spec.md", depth: 0, size: "4", storageStatus: "active" },
+              { id: "remote-ghost", parentId: "remote-docs", name: "ghost.png", type: "file", path: "Docs/ghost.png", depth: 0, size: "11", storageStatus: "failed" },
+            ],
+            nextOffset: null,
+          })),
+        },
+      }).deps)
+
+      await expect(service.previewBinding({
+        driveItemId: "remote-docs",
+        driveItemName: "Docs",
+        kind: "folder",
+        localPath: path.join(tempDir, "Docs"),
+        remoteExists: true,
+        directionHint: "remote_to_local",
+      })).resolves.toMatchObject({
+        status: "ready",
+        initialTransfer: {
+          totalEntries: 2,
+          fileCount: 1,
+          folderCount: 1,
+          totalBytes: "4",
+          entries: [
+            { action: "create_local_folder", relativePath: ".", size: null },
+            { action: "download_file", relativePath: "spec.md", size: "4" },
+          ],
+        },
+      })
+    } finally {
+      await rm(tempDir, { recursive: true, force: true })
+    }
+  })
+
   it("caps initial transfer preview entries without losing totals", async () => {
     const tempDir = await mkdtemp(path.join(os.tmpdir(), "synapse-drive-sync-service-"))
     try {
