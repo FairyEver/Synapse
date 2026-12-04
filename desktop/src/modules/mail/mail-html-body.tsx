@@ -23,7 +23,7 @@ export function MailHtmlBody({ projection, onLink }: { projection: ReturnType<ty
         for (const token of ["--link", "--link-hover", "--foreground", "--background"]) {
           doc.documentElement.style.setProperty(token, theme.getPropertyValue(token))
         }
-        doc.documentElement.style.colorScheme = themeRoot.classList.contains("dark") ? "dark" : "light"
+        doc.documentElement.style.setProperty("--mail-color-scheme", themeRoot.classList.contains("dark") ? "dark" : "light")
       }
       const themeObserver = new MutationObserver(syncTheme)
       themeObserver.observe(themeRoot, { attributes: true, attributeFilter: ["class", "style"] })

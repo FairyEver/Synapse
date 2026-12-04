@@ -59,7 +59,10 @@ it.each(["mouse", "touch"])("dismisses address popovers on %s interaction in the
 
 it("opens a body link through the controlled handler without duplicating it above the message", () => {
   const onLink = vi.fn()
-  const { doc } = renderDetail('<p>正文 <a href="https://example.com/doc"><strong>需求文档</strong></a></p>', onLink)
+  const { iframe, doc } = renderDetail('<style>.action{padding:8px}</style><p>正文 <a class="action" href="https://example.com/doc"><strong>需求文档</strong></a></p>', onLink)
+  expect(iframe.getAttribute("sandbox")).toBe("allow-same-origin")
+  expect(doc.head.textContent).toContain(".action{padding:8px}")
+  expect(document.head.textContent).not.toContain(".action{padding:8px}")
   expect(document.querySelector('article')?.textContent).not.toContain("需求文档")
   const click = new MouseEvent("click", { bubbles: true, cancelable: true })
   act(() => doc.querySelector("strong")!.dispatchEvent(click))
@@ -93,14 +96,14 @@ it("keeps the isolated reading colors in sync with the app theme and stops synci
     expect(doc.documentElement.style.getPropertyValue("--link-hover")).toBe("navy")
     expect(doc.documentElement.style.getPropertyValue("--foreground")).toBe("black")
     expect(doc.documentElement.style.getPropertyValue("--background")).toBe("white")
-    expect(doc.documentElement.style.colorScheme).toBe("light")
+    expect(doc.documentElement.style.getPropertyValue("--mail-color-scheme")).toBe("light")
     await act(async () => {
       root.classList.add("dark")
       root.style.setProperty("--link", "lightskyblue")
     })
     expect(iframe.contentDocument).toBe(doc)
     expect(doc.documentElement.style.getPropertyValue("--link")).toBe("lightskyblue")
-    expect(doc.documentElement.style.colorScheme).toBe("dark")
+    expect(doc.documentElement.style.getPropertyValue("--mail-color-scheme")).toBe("dark")
     mount(<div>已关闭</div>)
     await act(async () => { root.style.setProperty("--link", "steelblue") })
     expect(doc.documentElement.style.getPropertyValue("--link")).toBe("lightskyblue")
