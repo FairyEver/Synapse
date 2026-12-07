@@ -4,7 +4,7 @@
 
 - 旧名称不再兼容，调用会返回 `Unknown tool`。
 - 名称只更换前缀，后半部分保持不变。
-- 共移除 148 个旧别名；当前 Synapse MCP 注册 361 个唯一工具。
+- 共移除 154 个旧别名；当前 Synapse MCP 注册 399 个唯一工具。
 
 ## 前缀汇总
 
@@ -16,7 +16,7 @@
 | `automation_*` | `app_automation_*` | 14 |
 | `workflow_*` | `app_workflow_*` | 19 |
 | `content_*` | `app_resource_repository_*` | 16 |
-| `drive_*` | `app_drive_*` | 48 |
+| `drive_*` | `app_drive_*` | 55 |
 
 ## Database（30）
 
@@ -170,6 +170,13 @@
 | `drive_link_annotation_comment_delete` | `app_drive_link_annotation_comment_delete` |
 | `drive_link_annotation_thread_status_update` | `app_drive_link_annotation_thread_status_update` |
 | `drive_link_annotation_thread_delete` | `app_drive_link_annotation_thread_delete` |
+| `drive_annotation_thread_list` | `app_drive_annotation_thread_list` |
+| `drive_annotation_thread_create` | `app_drive_annotation_thread_create` |
+| `drive_annotation_comment_create` | `app_drive_annotation_comment_create` |
+| `drive_annotation_comment_update` | `app_drive_annotation_comment_update` |
+| `drive_annotation_comment_delete` | `app_drive_annotation_comment_delete` |
+| `drive_annotation_thread_status_update` | `app_drive_annotation_thread_status_update` |
+| `drive_annotation_thread_delete` | `app_drive_annotation_thread_delete` |
 | `drive_link_materialize` | `app_drive_link_materialize` |
 | `drive_link_download_file` | `app_drive_link_download_file` |
 | `drive_folder_zip_create` | `app_drive_folder_zip_create` |
