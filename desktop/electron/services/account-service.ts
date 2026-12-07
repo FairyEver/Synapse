@@ -37,6 +37,7 @@ import type {
   NotificationSource,
   DriveAnnotationCommentDto,
   DriveAnnotationThreadDto,
+  DriveAnnotationThreadStatus,
   DriveMessageAgentInput,
   DriveMessageCommentDto,
   DriveMessageDto,
@@ -70,6 +71,7 @@ import type {
   DriveLinkAnnotationCommentDeleteInput,
   DriveLinkAnnotationCommentUpdateInput,
   DriveLinkAnnotationThreadCreateInput,
+  DriveLinkAnnotationTargetInput,
   DriveLinkAnnotationThreadDeleteInput,
   DriveLinkAnnotationThreadStatusUpdateInput,
   DriveLinkAnnotationThreadListDto,
@@ -906,6 +908,91 @@ export class AccountService {
 
   async deleteDriveLinkAnnotationThread(input: DriveLinkAnnotationThreadDeleteInput) {
     return this.requestAuthenticatedJson<{ readonly ok: true }>("DELETE", `${apiBaseUrl()}/drive/link-intake/annotations/threads`, input, "删除评论线程失败。")
+  }
+
+  async listOwnerDriveAnnotationThreads(itemId: string): Promise<DriveAnnotationThreadDto[]> {
+    return this.getAuthenticatedJson<DriveAnnotationThreadDto[]>(
+      `${apiBaseUrl()}/drive/browser/owner/items/${encodeURIComponent(itemId)}/annotations`,
+      "评论列表加载失败。",
+    )
+  }
+
+  async createOwnerDriveAnnotationThread(input: {
+    readonly itemId: string
+    readonly target: DriveLinkAnnotationTargetInput
+    readonly body: string
+    readonly idempotencyKey: string
+  }): Promise<DriveAnnotationThreadDto> {
+    return this.requestAuthenticatedJson<DriveAnnotationThreadDto>(
+      "POST",
+      `${apiBaseUrl()}/drive/browser/owner/items/${encodeURIComponent(input.itemId)}/annotations/by-quote`,
+      { target: input.target, body: input.body, idempotencyKey: input.idempotencyKey },
+      "新建评论失败。",
+    )
+  }
+
+  async createOwnerDriveAnnotationComment(input: {
+    readonly itemId: string
+    readonly threadId: string
+    readonly parentCommentId: string | null
+    readonly body: string
+  }): Promise<DriveAnnotationCommentDto> {
+    return this.requestAuthenticatedJson<DriveAnnotationCommentDto>(
+      "POST",
+      `${apiBaseUrl()}/drive/browser/owner/items/${encodeURIComponent(input.itemId)}/annotations/${encodeURIComponent(input.threadId)}/comments`,
+      { parentCommentId: input.parentCommentId, body: input.body },
+      "回复评论失败。",
+    )
+  }
+
+  async updateOwnerDriveAnnotationComment(input: {
+    readonly itemId: string
+    readonly commentId: string
+    readonly body: string
+  }): Promise<DriveAnnotationCommentDto> {
+    return this.requestAuthenticatedJson<DriveAnnotationCommentDto>(
+      "PATCH",
+      `${apiBaseUrl()}/drive/browser/owner/items/${encodeURIComponent(input.itemId)}/annotations/comments/${encodeURIComponent(input.commentId)}`,
+      { body: input.body },
+      "编辑评论失败。",
+    )
+  }
+
+  async deleteOwnerDriveAnnotationComment(input: {
+    readonly itemId: string
+    readonly commentId: string
+  }) {
+    return this.requestAuthenticatedJson<{ readonly ok: true }>(
+      "DELETE",
+      `${apiBaseUrl()}/drive/browser/owner/items/${encodeURIComponent(input.itemId)}/annotations/comments/${encodeURIComponent(input.commentId)}`,
+      undefined,
+      "删除评论失败。",
+    )
+  }
+
+  async updateOwnerDriveAnnotationThreadStatus(input: {
+    readonly itemId: string
+    readonly threadId: string
+    readonly status: DriveAnnotationThreadStatus
+  }): Promise<DriveAnnotationThreadDto> {
+    return this.requestAuthenticatedJson<DriveAnnotationThreadDto>(
+      "PATCH",
+      `${apiBaseUrl()}/drive/browser/owner/items/${encodeURIComponent(input.itemId)}/annotations/${encodeURIComponent(input.threadId)}/status`,
+      { status: input.status },
+      "评论状态更新失败。",
+    )
+  }
+
+  async deleteOwnerDriveAnnotationThread(input: {
+    readonly itemId: string
+    readonly threadId: string
+  }) {
+    return this.requestAuthenticatedJson<{ readonly ok: true }>(
+      "DELETE",
+      `${apiBaseUrl()}/drive/browser/owner/items/${encodeURIComponent(input.itemId)}/annotations/${encodeURIComponent(input.threadId)}`,
+      undefined,
+      "删除评论线程失败。",
+    )
   }
 
   async listDriveMessages(input: Pick<DriveMessageAgentInput, "target">): Promise<DriveMessageListDto> {

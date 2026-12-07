@@ -112,6 +112,13 @@ describe("createDriveCapabilityDispatcher", () => {
       "app_drive_link_annotation_comment_delete",
       "app_drive_link_annotation_thread_status_update",
       "app_drive_link_annotation_thread_delete",
+      "app_drive_annotation_thread_list",
+      "app_drive_annotation_thread_create",
+      "app_drive_annotation_comment_create",
+      "app_drive_annotation_comment_update",
+      "app_drive_annotation_comment_delete",
+      "app_drive_annotation_thread_status_update",
+      "app_drive_annotation_thread_delete",
       "app_drive_message_list",
       "app_drive_message_create",
       "app_drive_message_update",
@@ -579,6 +586,58 @@ describe("createDriveCapabilityDispatcher", () => {
     expect(audit).not.toContain("private reply body")
     expect(audit).not.toContain("private edited body")
     expect(audit).not.toContain("可见原文")
+  })
+
+  it("routes owned Markdown annotation management by item id", async () => {
+    const listOwnerDriveAnnotationThreads = vi.fn(async () => [])
+    const createOwnerDriveAnnotationThread = vi.fn(async () => ({ id: "thread-1" }))
+    const createOwnerDriveAnnotationComment = vi.fn(async () => ({ id: "comment-2" }))
+    const updateOwnerDriveAnnotationComment = vi.fn(async () => ({ id: "comment-2" }))
+    const deleteOwnerDriveAnnotationComment = vi.fn(async () => ({ ok: true as const }))
+    const updateOwnerDriveAnnotationThreadStatus = vi.fn(async () => ({ id: "thread-1", status: "resolved" }))
+    const deleteOwnerDriveAnnotationThread = vi.fn(async () => ({ ok: true as const }))
+    const accountService = createAccountService({
+      listOwnerDriveAnnotationThreads,
+      createOwnerDriveAnnotationThread,
+      createOwnerDriveAnnotationComment,
+      updateOwnerDriveAnnotationComment,
+      deleteOwnerDriveAnnotationComment,
+      updateOwnerDriveAnnotationThreadStatus,
+      deleteOwnerDriveAnnotationThread,
+    })
+    const dispatcher = createDriveCapabilityDispatcher({ accountService, auditSink: createAuditSink() })
+    const base = { itemId: "item-1" }
+
+    await expect(dispatcher.dispatch("app.drive.annotation.thread.list", base, { source: "mcp-stdio" }))
+      .resolves.toEqual({ ok: true, data: [] })
+    await dispatcher.dispatch("app.drive.annotation.thread.create", {
+      ...base,
+      target: { exact: " 原文 ", prefix: " 前文 " },
+      body: "初始评论",
+      idempotencyKey: "owner-thread-1",
+    }, { source: "mcp-stdio" })
+    await dispatcher.dispatch("app.drive.annotation.comment.create", {
+      ...base, threadId: "thread-1", parentCommentId: "comment-1", body: "已改",
+    }, { source: "mcp-stdio" })
+    await dispatcher.dispatch("app.drive.annotation.comment.update", {
+      ...base, commentId: "comment-2", body: "更新评论",
+    }, { source: "mcp-stdio" })
+    await dispatcher.dispatch("app.drive.annotation.comment.delete", { ...base, commentId: "comment-2" }, { source: "mcp-stdio" })
+    await dispatcher.dispatch("app.drive.annotation.thread.status.update", { ...base, threadId: "thread-1", status: "resolved" }, { source: "mcp-stdio" })
+    await dispatcher.dispatch("app.drive.annotation.thread.delete", { ...base, threadId: "thread-1" }, { source: "mcp-stdio" })
+    await expect(dispatcher.dispatch("app.drive.annotation.thread.status.update", { ...base, threadId: "thread-1", status: "done" }, { source: "mcp-stdio" })).rejects.toThrow("Invalid 'status'")
+
+    expect(createOwnerDriveAnnotationThread).toHaveBeenCalledWith({
+      itemId: "item-1",
+      target: { exact: " 原文 ", prefix: " 前文 ", suffix: undefined },
+      body: "初始评论",
+      idempotencyKey: "owner-thread-1",
+    })
+    expect(createOwnerDriveAnnotationComment).toHaveBeenCalledWith({
+      itemId: "item-1", threadId: "thread-1", parentCommentId: "comment-1", body: "已改",
+    })
+    expect(updateOwnerDriveAnnotationThreadStatus).toHaveBeenCalledWith({ itemId: "item-1", threadId: "thread-1", status: "resolved" })
+    expect(deleteOwnerDriveAnnotationThread).toHaveBeenCalledWith({ itemId: "item-1", threadId: "thread-1" })
   })
 
   it("routes owned and shared document messages through distinct targets", async () => {
@@ -2708,6 +2767,13 @@ function createAccountService(overrides: Partial<DriveAccountService> & Record<s
     deleteDriveLinkAnnotationComment: vi.fn(),
     updateDriveLinkAnnotationThreadStatus: vi.fn(),
     deleteDriveLinkAnnotationThread: vi.fn(),
+    listOwnerDriveAnnotationThreads: vi.fn(),
+    createOwnerDriveAnnotationThread: vi.fn(),
+    createOwnerDriveAnnotationComment: vi.fn(),
+    updateOwnerDriveAnnotationComment: vi.fn(),
+    deleteOwnerDriveAnnotationComment: vi.fn(),
+    updateOwnerDriveAnnotationThreadStatus: vi.fn(),
+    deleteOwnerDriveAnnotationThread: vi.fn(),
     listDriveMessages: vi.fn(),
     createDriveMessage: vi.fn(),
     updateDriveMessage: vi.fn(),

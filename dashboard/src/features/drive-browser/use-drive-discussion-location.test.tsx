@@ -107,6 +107,86 @@ it('shows the deleted target after content loading and never focuses an unrelate
     document.activeElement?.hasAttribute('data-drive-message-comment-id')
   ).toBe(false)
 })
+it('focuses a comment by short code', async () => {
+  history.replaceState(
+    null,
+    '',
+    '/drive/items/file#discussion=annotation&code=A3F9'
+  )
+  const thread = {
+    id: 't',
+    status: 'open',
+    anchorStatus: 'attached',
+    createdAt: '2026-10-12T00:00:00Z',
+    targetKind: 'textRange',
+    target: { kind: 'textRange', quote: { exact: 'Quote' } },
+    author,
+    permissions: { canChangeStatus: false, canDelete: false },
+    comments: [
+      {
+        ...comment('c', null),
+        threadId: 't',
+        deleted: false,
+        shortCode: 'A3F9',
+      },
+    ],
+  }
+  await render(
+    <DriveCommentsRail
+      threads={[{ thread, placement: { status: 'unavailable' } }] as never}
+      activeThreadId='t'
+      canReply={false}
+      onFocusThread={() => {}}
+      onReply={vi.fn()}
+      onUpdateComment={vi.fn()}
+      onUpdateThreadStatus={vi.fn()}
+      onDeleteComment={vi.fn()}
+    />
+  )
+  expect(
+    document.activeElement?.getAttribute('data-drive-annotation-comment-id')
+  ).toBe('c')
+})
+it('reports a missing short code after comments load', async () => {
+  history.replaceState(
+    null,
+    '',
+    '/drive/items/file#discussion=annotation&code=ZZZZ'
+  )
+  const thread = {
+    id: 't',
+    status: 'open',
+    anchorStatus: 'attached',
+    createdAt: '2026-10-12T00:00:00Z',
+    targetKind: 'textRange',
+    target: { kind: 'textRange', quote: { exact: 'Quote' } },
+    author,
+    permissions: { canChangeStatus: false, canDelete: false },
+    comments: [
+      {
+        ...comment('c', null),
+        threadId: 't',
+        deleted: false,
+        shortCode: 'A3F9',
+      },
+    ],
+  }
+  await render(
+    <DriveCommentsRail
+      threads={[{ thread, placement: { status: 'unavailable' } }] as never}
+      activeThreadId={null}
+      canReply={false}
+      onFocusThread={() => {}}
+      onReply={vi.fn()}
+      onUpdateComment={vi.fn()}
+      onUpdateThreadStatus={vi.fn()}
+      onDeleteComment={vi.fn()}
+    />
+  )
+  expect(document.querySelector('[role=alert]')?.textContent).toBe(
+    '该评论已删除'
+  )
+})
 it('opens an orphaned resolved comment without changing its status', async () => {
   history.replaceState(
     null,

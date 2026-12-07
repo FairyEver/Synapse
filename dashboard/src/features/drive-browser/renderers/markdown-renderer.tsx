@@ -221,11 +221,18 @@ function DriveMarkdownBody({
       annotations.error
     )
       return
-    if (!annotations.threads.some((thread) => thread.id === target.threadId)) {
+    const thread = 'shortCode' in target
+      ? annotations.threads.find((entry) =>
+          entry.comments.some(
+            (comment) => !comment.deleted && comment.shortCode === target.shortCode
+          )
+        )
+      : annotations.threads.find((entry) => entry.id === target.threadId)
+    if (!thread) {
       pendingDiscussion.unavailable('该评论已删除')
       return
     }
-    setActiveThreadId(target.threadId)
+    setActiveThreadId(thread.id)
     if (isCompact) setCompactPanel('comments')
     else setCommentsOpen(true)
   }, [

@@ -36,6 +36,8 @@ export type DriveDiscussionNotificationDto = {
   readonly readAt: string | null; readonly driveDiscussion?: DriveDiscussionNotificationMetadata
 }
 export type DriveDiscussionLocation =
+  | { readonly kind: "annotation"; readonly shortCode: string }
+  /** Legacy link format. New links use shortCode; keep parsing until old shared URLs age out. */
   | { readonly kind: "annotation"; readonly threadId: string; readonly commentId: string }
   | { readonly kind: "message"; readonly messageId: string; readonly commentId: string | null }
 export type DriveDiscussionOpenResult =
@@ -43,6 +45,7 @@ export type DriveDiscussionOpenResult =
   | { readonly status: "unavailable"; readonly message: "文档已删除或无法访问" }
 
 const idPattern = /^[A-Za-z0-9_-]{1,120}$/u
+const shortCodePattern = /^[A-Z0-9]{1,16}$/u
 export function isDriveDiscussionNotificationOpenPath(pathname: string): boolean {
   const parts = pathname.split("/")
   return parts.length === 4 && parts[0] === "" && parts[1] === "notifications" && idPattern.test(parts[2] ?? "") && parts[3] === "open"
@@ -56,8 +59,12 @@ export function buildDriveDiscussionNotificationOpenUrl(origin: string, notifica
 export function buildDriveDiscussionFragment(location: DriveDiscussionLocation): string {
   const params = new URLSearchParams({ discussion: location.kind })
   if (location.kind === "annotation") {
-    params.set("threadId", location.threadId)
-    params.set("commentId", location.commentId)
+    if ("shortCode" in location) {
+      params.set("code", location.shortCode)
+    } else {
+      params.set("threadId", location.threadId)
+      params.set("commentId", location.commentId)
+    }
   } else {
     params.set("messageId", location.messageId)
     if (location.commentId !== null) params.set("commentId", location.commentId)
@@ -73,8 +80,12 @@ export function parseDriveDiscussionFragment(hash: string): DriveDiscussionLocat
   const kind = params.get("discussion")
   const commentId = params.get("commentId")
   if (kind === "annotation") {
+    const shortCode = params.get("code")
+    if (params.size === 2 && shortCode && shortCodePattern.test(shortCode)) {
+      return { kind, shortCode }
+    }
     const threadId = params.get("threadId")
-    if (params.size !== 3 || !threadId || !commentId || !idPattern.test(threadId) || !idPattern.test(commentId)) return null
+    if (params.size !== 3 || params.has("code") || !threadId || !commentId || !idPattern.test(threadId) || !idPattern.test(commentId)) return null
     return { kind, threadId, commentId }
   }
   if (kind === "message") {

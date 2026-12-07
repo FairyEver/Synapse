@@ -25,23 +25,28 @@ afterEach(() => {
 })
 
 describe('DriveCommentsRail', () => {
-  it('renders each comment short code and copies it on click', async () => {
+  it('renders each comment short code and copies a link without the share password', async () => {
     const writeText = vi.fn(async () => undefined)
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
       value: { writeText },
     })
+    history.replaceState(null, '', '/share/example?password=secret')
     try {
       renderRail()
-      const codeButton = requiredButtonWithLabel('复制评论编号 #A3F9')
+      const codeButton = requiredButtonWithLabel('复制评论链接 #A3F9')
       expect(codeButton.textContent).toContain('#A3F9')
       await click(codeButton)
       await act(async () => {
         await Promise.resolve()
       })
-      expect(writeText).toHaveBeenCalledWith('#A3F9')
-      expect(document.body.textContent).toContain('已复制')
+      const copied = String(writeText.mock.calls[0]?.[0] ?? '')
+      expect(copied).toContain('/share/example')
+      expect(copied).not.toContain('password')
+      expect(copied).toContain('#discussion=annotation&code=A3F9')
+      expect(document.body.textContent).toContain('已复制链接')
     } finally {
+      history.replaceState(null, '', '/')
       Reflect.deleteProperty(navigator, 'clipboard')
     }
   })

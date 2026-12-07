@@ -508,6 +508,26 @@ describe("DriveAnnotationService", () => {
     expect(result.id).toBe("thread-1")
   })
 
+  it("creates an owned annotation from a quoted target", async () => {
+    prisma.driveAnnotationThread.findFirst.mockResolvedValue(null)
+    const result = await service.createOwnerAnnotationByQuote({
+      userId: "owner-1",
+      itemId: "item-1",
+      target: { exact: "Note" },
+      body: "Comment body",
+      idempotencyKey: "owner-quote-1",
+    })
+
+    expect(result.id).toBe("thread-1")
+    expect(prisma.driveAnnotationThread.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        itemId: "item-1",
+        targetKind: "textRange",
+        target: expect.objectContaining({ quote: expect.objectContaining({ exact: "Note" }) }),
+      }),
+    }))
+  })
+
   it("assigns a document-scoped short code to the first comment and every reply", async () => {
     await service.createOwnerAnnotation("owner-1", "item-1", createInput())
     await service.replyOwnerAnnotation("owner-1", "item-1", "thread-1", { parentCommentId: null, body: "Reply body" })

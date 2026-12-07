@@ -301,6 +301,27 @@ For a complete, untruncated Markdown response, `markdownImages` contains each au
 For `/share` children, prefer `itemId` from `app_drive_link_list`; `path` is primarily for `/sites` assets and share fallback lookup.
 Protected `/share` and `/sites` links require `password`; without it, this tool reports that the link needs a password rather than treating the link as missing.
 
+### Owned Markdown annotation tools
+
+These seven tools mirror the shared annotation tools for the current user's owned Markdown documents. They take `itemId` instead of a share URL.
+
+A copied comment link can be either:
+
+- `/share/<shareId>/items/<itemId>#discussion=annotation&code=ABCD` → use `app_drive_link_annotation_*`, pass the URL without the fragment, and match `shortCode`.
+- `/console/drive/items/<itemId>?surface=console#discussion=annotation&code=ABCD` → extract `itemId` from the path, use `app_drive_annotation_*`, and match `shortCode`.
+
+The `code` value is the target comment's `shortCode`; list comments first and match it instead of counting positions. Writes still take the returned `threadId` and `commentId`.
+
+- `app_drive_annotation_thread_list` (`itemId` required) returns the same thread/comment shape as the shared list, including `shortCode`, anchors, status and permissions.
+- `app_drive_annotation_thread_create` (`itemId`, `target`, `body`, `idempotencyKey`): `target` is visible text or a whole image. For an image, pass `imageId` from the current owner preview projection (`app_drive_item_preview_get`). The server rejects stale, missing or ambiguous targets and notifies related accounts automatically.
+- `app_drive_annotation_comment_create` (`itemId`, `threadId`, optional `parentCommentId`, `body`): reply to a thread or a specific comment.
+- `app_drive_annotation_comment_update` (`itemId`, `commentId`, `body`): edit a comment authored by the current user.
+- `app_drive_annotation_comment_delete` (`itemId`, `commentId`): delete a permitted comment and its descendants; deleting the first comment removes the thread.
+- `app_drive_annotation_thread_status_update` (`itemId`, `threadId`, `status: "open" | "resolved"`): only the discussion creator can change status.
+- `app_drive_annotation_thread_delete` (`itemId`, `threadId`): delete a permitted thread.
+
+These tools use the current desktop account session and reuse the existing owned-document annotation permissions, anchor resolution, notifications and audit. They do not expose document editing or collaboration-room controls; use the existing file content tools for edits.
+
 ### Shared Markdown annotation tools
 
 All seven tools accept:
@@ -311,6 +332,8 @@ All seven tools accept:
 - `path` optional: share-relative Markdown path fallback.
 
 They reject `/sites`, `/files`, folders, and files without either a `.md` name or `text/markdown` / `text/x-markdown` MIME type. They do not expose document editing, presence, or collaboration-room controls.
+
+A copied share comment link may carry `#discussion=annotation&code=ABCD`. Remove the fragment before passing `url`, then match `ABCD` against the comment `shortCode` from the list.
 
 All list and mutation results redact author email addresses as `author.email: null`. In every returned thread, `anchor` is the current authoritative position and `target` preserves the original text or image snapshot. Use `anchor.selectors`, `anchor.positionStatus`, and `anchor.quoteStatus` to inspect the current anchor. There is no manual reassociation operation.
 

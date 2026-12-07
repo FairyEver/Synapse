@@ -222,6 +222,25 @@ export class DriveAnnotationService {
     })
   }
 
+  async createOwnerAnnotationByQuote(input: {
+    readonly userId: string
+    readonly itemId: string
+    readonly target: DriveLinkAnnotationTargetInput
+    readonly body: string
+    readonly idempotencyKey: string
+    readonly auditContext?: DriveAuditContext
+  }): Promise<DriveAnnotationThreadDto> {
+    const item = await this.requireOwnerItem(input.userId, input.itemId)
+    assertCommentableItem(item)
+    const anchorInput = await this.resolveQuoteAnchorInput(item, input.target, input.idempotencyKey)
+    return this.createOwnerAnnotation(
+      input.userId,
+      input.itemId,
+      { ...anchorInput, body: input.body },
+      input.auditContext,
+    )
+  }
+
   async replyOwnerAnnotation(userId: string, itemId: string, threadId: string, input: DriveAnnotationReplyInput, auditContext: DriveAuditContext = {}): Promise<DriveAnnotationCommentDto> {
     const item = await this.requireOwnerItem(userId, itemId)
     const { thread, comment } = await this.discussion.mutate(item.id, async (tx) => {

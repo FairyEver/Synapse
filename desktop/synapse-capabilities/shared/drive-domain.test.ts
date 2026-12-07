@@ -43,6 +43,13 @@ describe("Drive capability domain", () => {
       "app_drive_link_annotation_comment_delete",
       "app_drive_link_annotation_thread_status_update",
       "app_drive_link_annotation_thread_delete",
+      "app_drive_annotation_thread_list",
+      "app_drive_annotation_thread_create",
+      "app_drive_annotation_comment_create",
+      "app_drive_annotation_comment_update",
+      "app_drive_annotation_comment_delete",
+      "app_drive_annotation_thread_status_update",
+      "app_drive_annotation_thread_delete",
       "app_drive_message_list",
       "app_drive_message_create",
       "app_drive_message_update",
@@ -114,6 +121,13 @@ describe("Drive capability domain", () => {
     expect(DRIVE_MCP_TOOL_ACTIONS.app_drive_item_restore).toBe("app.drive.item.restore")
     expect(DRIVE_MCP_TOOL_ACTIONS.app_drive_link_resolve).toBe("app.drive.link.resolve")
     expect(DRIVE_MCP_TOOL_ACTIONS.app_drive_link_annotation_thread_list).toBe("app.drive.link.annotation.thread.list")
+    expect(DRIVE_MCP_TOOL_ACTIONS.app_drive_annotation_thread_list).toBe("app.drive.annotation.thread.list")
+    expect(DRIVE_MCP_TOOL_ACTIONS.app_drive_annotation_thread_create).toBe("app.drive.annotation.thread.create")
+    expect(DRIVE_MCP_TOOL_ACTIONS.app_drive_annotation_comment_create).toBe("app.drive.annotation.comment.create")
+    expect(DRIVE_MCP_TOOL_ACTIONS.app_drive_annotation_comment_update).toBe("app.drive.annotation.comment.update")
+    expect(DRIVE_MCP_TOOL_ACTIONS.app_drive_annotation_comment_delete).toBe("app.drive.annotation.comment.delete")
+    expect(DRIVE_MCP_TOOL_ACTIONS.app_drive_annotation_thread_status_update).toBe("app.drive.annotation.thread.status.update")
+    expect(DRIVE_MCP_TOOL_ACTIONS.app_drive_annotation_thread_delete).toBe("app.drive.annotation.thread.delete")
     expect(DRIVE_MCP_TOOL_ACTIONS.app_drive_message_list).toBe("app.drive.message.list")
     expect(DRIVE_MCP_TOOL_ACTIONS).not.toHaveProperty("drive_item_list")
     expect(getActionDomainId("app.drive.item.list")).toBe("drive")
@@ -208,6 +222,11 @@ describe("Drive capability domain", () => {
     expect(tools.get("app_drive_link_annotation_thread_list")?.description).toContain("Markdown MIME type")
     expect(tools.get("app_drive_link_annotation_thread_list")?.description).toContain("document-scoped shortCode")
     expect(tools.get("app_drive_link_annotation_thread_list")?.description).toContain("match shortCode instead of guessing from list order")
+    expect(tools.get("app_drive_annotation_thread_list")?.description).toContain("console link")
+    expect(tools.get("app_drive_annotation_thread_list")?.description).toContain("shortCode")
+    expect(tools.get("app_drive_annotation_thread_create")?.inputSchema.required).toEqual(["itemId", "target", "body", "idempotencyKey"])
+    expect(tools.get("app_drive_annotation_comment_create")?.inputSchema.required).toEqual(["itemId", "threadId", "body"])
+    expect(tools.get("app_drive_annotation_thread_status_update")?.inputSchema.properties.status).toMatchObject({ enum: ["open", "resolved"] })
     expect(tools.get("app_drive_link_read_text")?.description).toContain("markdownImages")
     expect(tools.get("app_drive_link_annotation_thread_create")?.description).toContain("imageId")
   })

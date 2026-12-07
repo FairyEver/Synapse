@@ -1132,6 +1132,40 @@ describe("AccountService", () => {
     expect(JSON.stringify(requestAuthenticatedJson.mock.calls.map((call) => call[1]))).not.toContain("secret")
   })
 
+  it("routes all owned annotation requests through authenticated JSON endpoints", async () => {
+    const { service } = await createTestAccountService()
+    const getAuthenticatedJson = vi.spyOn(service as unknown as {
+      getAuthenticatedJson: (...args: unknown[]) => Promise<unknown>
+    }, "getAuthenticatedJson").mockResolvedValue([])
+    const requestAuthenticatedJson = vi.spyOn(service as unknown as {
+      requestAuthenticatedJson: (...args: unknown[]) => Promise<unknown>
+    }, "requestAuthenticatedJson").mockResolvedValue({ ok: true })
+
+    await service.listOwnerDriveAnnotationThreads("item-1")
+    await service.createOwnerDriveAnnotationThread({ itemId: "item-1", target: { exact: "原文" }, body: "评论", idempotencyKey: "thread-key-1" })
+    await service.createOwnerDriveAnnotationComment({ itemId: "item-1", threadId: "thread-1", parentCommentId: "comment-1", body: "回复" })
+    await service.updateOwnerDriveAnnotationComment({ itemId: "item-1", commentId: "comment-2", body: "编辑" })
+    await service.deleteOwnerDriveAnnotationComment({ itemId: "item-1", commentId: "comment-2" })
+    await service.updateOwnerDriveAnnotationThreadStatus({ itemId: "item-1", threadId: "thread-1", status: "resolved" })
+    await service.deleteOwnerDriveAnnotationThread({ itemId: "item-1", threadId: "thread-1" })
+
+    expect(getAuthenticatedJson).toHaveBeenCalledWith(
+      expectedApiUrl("/drive/browser/owner/items/item-1/annotations"),
+      "评论列表加载失败。",
+    )
+    expect(requestAuthenticatedJson.mock.calls.map(([method, url]) => [method, url])).toEqual([
+      ["POST", expectedApiUrl("/drive/browser/owner/items/item-1/annotations/by-quote")],
+      ["POST", expectedApiUrl("/drive/browser/owner/items/item-1/annotations/thread-1/comments")],
+      ["PATCH", expectedApiUrl("/drive/browser/owner/items/item-1/annotations/comments/comment-2")],
+      ["DELETE", expectedApiUrl("/drive/browser/owner/items/item-1/annotations/comments/comment-2")],
+      ["PATCH", expectedApiUrl("/drive/browser/owner/items/item-1/annotations/thread-1/status")],
+      ["DELETE", expectedApiUrl("/drive/browser/owner/items/item-1/annotations/thread-1")],
+    ])
+    expect(requestAuthenticatedJson.mock.calls[0]?.[2]).toEqual({
+      target: { exact: "原文" }, body: "评论", idempotencyKey: "thread-key-1",
+    })
+  })
+
   it("materializes Drive link text into a local cache manifest", async () => {
     const { service } = await createTestAccountService()
     vi.spyOn(service, "listDriveLink").mockResolvedValueOnce({

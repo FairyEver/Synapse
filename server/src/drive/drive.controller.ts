@@ -213,6 +213,11 @@ const driveLinkAnnotationThreadCreateSchema = driveLinkAnnotationBaseSchema.exte
   body: z.string().trim().min(1).max(DRIVE_ANNOTATION_COMMENT_MAX_LENGTH),
   idempotencyKey: z.string().min(8).max(128),
 }).strict()
+const driveOwnerAnnotationThreadCreateByQuoteSchema = z.object({
+  target: driveLinkAnnotationTargetSchema,
+  body: z.string().trim().min(1).max(DRIVE_ANNOTATION_COMMENT_MAX_LENGTH),
+  idempotencyKey: z.string().min(8).max(128),
+}).strict()
 const driveLinkAnnotationCommentCreateSchema = driveLinkAnnotationBaseSchema.extend({
   threadId: z.string().min(1),
   parentCommentId: z.string().min(1).nullable().optional(),
@@ -935,6 +940,20 @@ export class DriveUserController {
       parseDriveAnnotationCreateBody(body),
       driveAuditContext(request),
     )
+  }
+
+  @Post("/browser/owner/items/:itemId/annotations/by-quote")
+  createOwnerAnnotationByQuote(
+    @Param("itemId") itemId: string,
+    @Body() body: unknown,
+    @Req() request: AuthenticatedUserRequest,
+  ) {
+    return requireDriveAnnotationService(this.annotations).createOwnerAnnotationByQuote({
+      userId: request.user!.id,
+      itemId,
+      ...parseBody(driveOwnerAnnotationThreadCreateByQuoteSchema, body, "新建评论请求无效。"),
+      auditContext: driveAuditContext(request),
+    })
   }
 
   @Post("/browser/owner/items/:itemId/annotations/:threadId/comments")

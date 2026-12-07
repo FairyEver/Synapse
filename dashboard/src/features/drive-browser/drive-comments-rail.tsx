@@ -17,10 +17,12 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
+import { buildDriveDiscussionFragment } from '@synapse/shared'
 import type {
   DriveAnnotationCommentDto,
   DriveAnnotationThreadDto,
   DriveAnnotationThreadStatus,
+  DriveDiscussionLocation,
 } from '@synapse/shared'
 import {
   Check,
@@ -93,6 +95,24 @@ type ThreadEditComposerState = Extract<
     readonly kind: 'edit'
   }
 >
+type AnnotationDiscussionTarget = Extract<
+  DriveDiscussionLocation,
+  { kind: 'annotation' }
+>
+function matchesAnnotationDiscussionTarget(
+  comment: DriveAnnotationCommentDto,
+  target: AnnotationDiscussionTarget
+): boolean {
+  if ('shortCode' in target)
+    return !comment.deleted && comment.shortCode === target.shortCode
+  return comment.threadId === target.threadId && comment.id === target.commentId
+}
+function buildCommentLink(shortCode: string): string {
+  const url = new URL(window.location.href)
+  url.hash = ''
+  url.searchParams.delete('password')
+  return url.toString() + buildDriveDiscussionFragment({ kind: 'annotation', shortCode })
+}
 export type DriveCommentsRailItem = {
   readonly thread: DriveAnnotationThreadDto
   readonly placement:
@@ -238,19 +258,28 @@ export function DriveCommentsRail({
   useEffect(() => {
     const target = pending?.location
     if (!pending || target?.kind !== 'annotation' || loading) return
-    const item = threads.find((item) => item.thread.id === target.threadId)
+    const item = 'shortCode' in target
+      ? threads.find((entry) =>
+          entry.thread.comments.some((comment) =>
+            matchesAnnotationDiscussionTarget(comment, target)
+          )
+        )
+      : threads.find((entry) => entry.thread.id === target.threadId)
     if (!item) {
       pending.unavailable('该评论已删除')
       return
     }
-    const comment = item.thread.comments.find(
-      (comment) => comment.id === target.commentId && !comment.deleted
-    )
-    if (!comment) {
+    if (
+      !item.thread.comments.some((comment) =>
+        matchesAnnotationDiscussionTarget(comment, target)
+      )
+    ) {
       pending.unavailable('该回复已删除')
       return
     }
-    if (unlocatedThreads.some((item) => item.thread.id === target.threadId))
+    if (
+      unlocatedThreads.some((entry) => entry.thread.id === item.thread.id)
+    )
       setUnlocatedDialogOpen(true)
   }, [loading, pending, threads, unlocatedThreads])
   useLayoutEffect(() => {
@@ -689,7 +718,12 @@ function ThreadView({
   const pending = usePendingDriveDiscussion()
   const target = pending?.location
   const fromNotification =
-    target?.kind === 'annotation' && target.threadId === thread.id
+    target?.kind === 'annotation' &&
+    ('shortCode' in target
+      ? thread.comments.some((comment) =>
+          matchesAnnotationDiscussionTarget(comment, target)
+        )
+      : target.threadId === thread.id)
   const [composer, setComposer] = useState<ThreadComposerState>(() =>
     active && !fromNotification
       ? {
@@ -1118,8 +1152,7 @@ function CommentView({
     canFocusFromNotification &&
       !comment.deleted &&
       target?.kind === 'annotation' &&
-      target.threadId === comment.threadId &&
-      target.commentId === comment.id
+      matchesAnnotationDiscussionTarget(comment, target)
   )
   const authorName = displayAuthor(comment.author)
   return (
@@ -1251,7 +1284,7 @@ function CommentShortCode({ shortCode }: { readonly shortCode: string }) {
   )
   const copy = useCallback(async () => {
     try {
-      await navigator.clipboard.writeText(`#${shortCode}`)
+      await navigator.clipboard.writeText(buildCommentLink(shortCode))
       setCopyState('copied')
     } catch {
       setCopyState('failed')
@@ -1270,7 +1303,7 @@ function CommentShortCode({ shortCode }: { readonly shortCode: string }) {
         variant='ghost'
         size='sm'
         className='h-6 min-h-6 min-w-6 gap-1 rounded px-1.5 font-mono text-xs font-medium text-muted'
-        aria-label={`复制评论编号 #${shortCode}`}
+        aria-label={`复制评论链接 #${shortCode}`}
         onPress={() => {
           void copy()
         }}
@@ -1288,7 +1321,7 @@ function CommentShortCode({ shortCode }: { readonly shortCode: string }) {
         )}
       >
         {copyState === 'copied'
-          ? '已复制'
+          ? '已复制链接'
           : copyState === 'failed'
             ? '复制失败'
             : ''}

@@ -4,7 +4,10 @@ import { DriveService } from "./drive.service"
 
 const target = { notificationId: "n-1", itemId: "file", kind: "annotation", action: "replied", threadId: "thread", commentId: "reply", messageId: null, sourceShareId: "original" }
 async function resolver(record: unknown) {
-  const prisma = { userNotification: { findFirst: vi.fn(async () => record) } }
+  const prisma = {
+    userNotification: { findFirst: vi.fn(async () => record) },
+    driveAnnotationComment: { findUnique: vi.fn(async (): Promise<{ shortCode: string } | null> => ({ shortCode: "A3F9" })) },
+  }
   const drive = { getDiscussionBrowserUrl: vi.fn(async () => "/share/original/file") }
   const { DriveDiscussionNotificationTargetService } = await import("./drive-discussion-notification-target.service.js")
   return { service: new DriveDiscussionNotificationTargetService(prisma as never, drive as never), prisma, drive }
@@ -16,10 +19,16 @@ describe("protected discussion notification target", () => {
     expect(prisma.userNotification.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "n-1", userId: "other", deletedAt: null, source: "drive-discussion" } }))
     expect(drive.getDiscussionBrowserUrl).not.toHaveBeenCalled()
   })
-  it("uses only stored IDs and origin, then appends the exact reply", async () => {
-    const { service, drive } = await resolver({ driveDiscussionTarget: target })
-    expect(await service.resolve("reader", "n-1")).toEqual({ status: "ready", browserUrl: "/share/original/file#discussion=annotation&threadId=thread&commentId=reply" })
+  it("appends the comment short code and keeps the origin", async () => {
+    const { service, prisma, drive } = await resolver({ driveDiscussionTarget: target })
+    expect(await service.resolve("reader", "n-1")).toEqual({ status: "ready", browserUrl: "/share/original/file#discussion=annotation&code=A3F9" })
+    expect(prisma.driveAnnotationComment.findUnique).toHaveBeenCalledWith({ where: { id: "reply" }, select: { shortCode: true } })
     expect(drive.getDiscussionBrowserUrl).toHaveBeenCalledWith({ userId: "reader", itemId: "file", sourceShareId: "original" })
+  })
+  it("falls back to the legacy fragment when the comment row is gone", async () => {
+    const { service, prisma } = await resolver({ driveDiscussionTarget: target })
+    prisma.driveAnnotationComment.findUnique.mockResolvedValue(null)
+    expect(await service.resolve("reader", "n-1")).toEqual({ status: "ready", browserUrl: "/share/original/file#discussion=annotation&threadId=thread&commentId=reply" })
   })
   it("returns the same unavailable state for inaccessible content", async () => {
     const { service, drive } = await resolver({ driveDiscussionTarget: target })

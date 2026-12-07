@@ -39,6 +39,13 @@ const driveCapabilities: readonly CapabilityDefinition[] = [
   { id: "app.drive.link.annotation.comment.delete" as CapabilityId, title: "Delete Drive link annotation comment", description: "Delete one permitted annotation comment with its descendant replies; deleting the first comment removes the thread.", mutates: true },
   { id: "app.drive.link.annotation.thread.status.update" as CapabilityId, title: "Update Drive link annotation status", description: "Resolve or reopen a shared Markdown annotation thread as its creator.", mutates: true },
   { id: "app.drive.link.annotation.thread.delete" as CapabilityId, title: "Delete Drive link annotation thread", description: "Delete one annotation thread when the current user has permission.", mutates: true },
+  { id: "app.drive.annotation.thread.list" as CapabilityId, title: "List owned annotation threads", description: "List every visible annotation thread and projected permissions on an owned Markdown document.", mutates: false },
+  { id: "app.drive.annotation.thread.create" as CapabilityId, title: "Create owned annotation thread", description: "Create an anchored annotation thread on uniquely identified visible text or a projected whole image in an owned Markdown document. The server automatically notifies related accounts; do not send a duplicate notification.", mutates: true },
+  { id: "app.drive.annotation.comment.create" as CapabilityId, title: "Reply to owned annotation", description: "Add a comment or nested reply to an annotation thread in an owned Markdown document. The server automatically notifies related accounts; do not send a duplicate notification.", mutates: true },
+  { id: "app.drive.annotation.comment.update" as CapabilityId, title: "Update owned annotation comment", description: "Edit the current user's annotation comment in an owned Markdown document.", mutates: true },
+  { id: "app.drive.annotation.comment.delete" as CapabilityId, title: "Delete owned annotation comment", description: "Delete one permitted annotation comment with its descendant replies in an owned Markdown document; deleting the first comment removes the thread.", mutates: true },
+  { id: "app.drive.annotation.thread.status.update" as CapabilityId, title: "Update owned annotation status", description: "Resolve or reopen an owned Markdown annotation thread as its creator.", mutates: true },
+  { id: "app.drive.annotation.thread.delete" as CapabilityId, title: "Delete owned annotation thread", description: "Delete one annotation thread from an owned Markdown document when the current user has permission.", mutates: true },
   { id: "app.drive.message.list" as CapabilityId, title: "List Drive document messages", description: "List unanchored messages and replies on an owned or shared Markdown document.", mutates: false },
   { id: "app.drive.message.create" as CapabilityId, title: "Create Drive document message", description: "Post an unanchored message below an owned or shared Markdown document. The server automatically notifies related accounts; do not send a duplicate notification.", mutates: true },
   { id: "app.drive.message.update" as CapabilityId, title: "Update Drive document message", description: "Edit one message authored by the current user.", mutates: true },
@@ -133,6 +140,33 @@ const driveLinkAnnotationBaseProperties = {
   url: stringField("Absolute current Synapse Drive /share URL."),
   path: stringField("Optional share-relative path to a Markdown file. Ignored when itemId is supplied."),
   itemId: stringField("Optional Drive item id inside the share. Takes precedence over path."),
+}
+const ownerAnnotationBaseProperties = {
+  itemId: stringField("Owned Markdown document item id. A copied console link /console/drive/items/<itemId>... carries it in the path."),
+}
+const ownerAnnotationTargetProperty = {
+  description: "Visible Markdown text or a whole Markdown image in the owned document. For an image, pass imageId from the current owner preview projection (app_drive_item_preview_get).",
+  oneOf: [
+    {
+      type: "object",
+      properties: {
+        exact: { type: "string", minLength: 1, maxLength: 1000, description: "Exact visible text to anchor." },
+        prefix: { type: "string", maxLength: 200, description: "Optional visible text immediately before exact for disambiguation." },
+        suffix: { type: "string", maxLength: 200, description: "Optional visible text immediately after exact for disambiguation." },
+      },
+      required: ["exact"],
+      additionalProperties: false,
+    },
+    {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["image"] },
+        imageId: stringField("Current owner preview image id from markdownProjection.images."),
+      },
+      required: ["kind", "imageId"],
+      additionalProperties: false,
+    },
+  ],
 }
 const driveFileVersionSourceValues = ["upload", "online_edit", "collaboration", "restore"]
 const driveDocumentTargetProperty = {
@@ -569,6 +603,83 @@ export function buildDriveTools(): McpToolDefinition[] {
         type: "object",
         properties: { ...driveLinkAnnotationBaseProperties, threadId: stringField("Annotation thread id to delete.") },
         required: ["url", "threadId"],
+      },
+    },
+    {
+      name: "drive_annotation_thread_list",
+      description: "List every visible annotation thread on an owned Markdown document, including discussion status, anchors, authors, nested comments, permissions, and a document-scoped shortCode per comment. Use this for copied console links /console/drive/items/<itemId>... whose fragment is #discussion=annotation&code=ABCD: extract itemId from the path, match shortCode instead of guessing from list order, and pass the real threadId or commentId to write tools. This is the owned-document counterpart of drive_link_annotation_thread_list.",
+      inputSchema: { type: "object", properties: ownerAnnotationBaseProperties, required: ["itemId"] },
+    },
+    {
+      name: "drive_annotation_thread_create",
+      description: "Create an annotation thread on visible text or one whole projected image in an owned Markdown document. Chinese intent: 在我自己的文档上加批注, 在我的文档正文上添加评论. For an image, pass imageId from the current owner preview projection. The server rejects stale, missing, or ambiguous targets instead of guessing. The server automatically notifies related accounts; do not send a duplicate notification.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          ...ownerAnnotationBaseProperties,
+          target: ownerAnnotationTargetProperty,
+          body: { type: "string", minLength: 1, maxLength: 4000, description: "Initial comment body." },
+          idempotencyKey: { type: "string", minLength: 8, maxLength: 128, description: "Stable caller-generated key. Reuse it when retrying the same creation." },
+        },
+        required: ["itemId", "target", "body", "idempotencyKey"],
+      },
+    },
+    {
+      name: "drive_annotation_comment_create",
+      description: "Add a comment to an owned Markdown annotation thread. Supply parentCommentId to reply to a specific visible comment, for example after matching a copied console link's code. The server automatically notifies related accounts; do not send a duplicate notification.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          ...ownerAnnotationBaseProperties,
+          threadId: stringField("Annotation thread id."),
+          parentCommentId: { anyOf: [{ type: "string" }, { type: "null" }], description: "Optional parent comment id for a nested reply." },
+          body: { type: "string", minLength: 1, maxLength: 4000, description: "Reply body." },
+        },
+        required: ["itemId", "threadId", "body"],
+      },
+    },
+    {
+      name: "drive_annotation_comment_update",
+      description: "Edit one annotation comment authored by the current user on an owned Markdown document.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          ...ownerAnnotationBaseProperties,
+          commentId: stringField("Annotation comment id."),
+          body: { type: "string", minLength: 1, maxLength: 4000, description: "Replacement comment body." },
+        },
+        required: ["itemId", "commentId", "body"],
+      },
+    },
+    {
+      name: "drive_annotation_comment_delete",
+      description: "Delete one permitted annotation comment and all of its descendant replies on an owned Markdown document. Deleting the first comment removes the entire thread. Call only when the user explicitly identifies the deletion target.",
+      inputSchema: {
+        type: "object",
+        properties: { ...ownerAnnotationBaseProperties, commentId: stringField("Annotation comment id to delete.") },
+        required: ["itemId", "commentId"],
+      },
+    },
+    {
+      name: "drive_annotation_thread_status_update",
+      description: "Set an owned Markdown annotation discussion to resolved (标记评论为已解决) or open (重新打开评论). Only the discussion creator may change status; file owners, reply authors, and document editors receive no additional permission unless they created the discussion. List first and use the identified thread id and permissions.canChangeStatus. All comments, anchors, and replies remain visible; replies never reopen the discussion automatically.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          ...ownerAnnotationBaseProperties,
+          threadId: stringField("Annotation thread id."),
+          status: { type: "string", enum: ["open", "resolved"], description: "Desired discussion status." },
+        },
+        required: ["itemId", "threadId", "status"],
+      },
+    },
+    {
+      name: "drive_annotation_thread_delete",
+      description: "Delete one annotation thread from an owned Markdown document when permitted. Call only when the user explicitly identifies the deletion target.",
+      inputSchema: {
+        type: "object",
+        properties: { ...ownerAnnotationBaseProperties, threadId: stringField("Annotation thread id to delete.") },
+        required: ["itemId", "threadId"],
       },
     },
     {

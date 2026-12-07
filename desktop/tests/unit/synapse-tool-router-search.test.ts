@@ -227,6 +227,8 @@ describe("synapse tool router search", () => {
       { query: "在这段原文上评论", expected: "app_drive_link_annotation_thread_create" },
       { query: "给这段正文添加评论", expected: "app_drive_link_annotation_thread_create" },
       { query: "对这段原文发表评论", expected: "app_drive_link_annotation_thread_create" },
+      { query: "我的文档有哪些批注", expected: "app_drive_annotation_thread_list" },
+      { query: "在我自己的文档上加批注", expected: "app_drive_annotation_thread_create" },
     ] as const
 
     for (const { query, expected } of cases) {

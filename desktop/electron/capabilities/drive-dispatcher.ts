@@ -159,6 +159,31 @@ type DriveAccountServicePort = {
   readonly deleteDriveLinkAnnotationComment: (input: DriveLinkAnnotationCommentDeleteInput) => Promise<unknown>
   readonly updateDriveLinkAnnotationThreadStatus: (input: DriveLinkAnnotationThreadStatusUpdateInput) => Promise<unknown>
   readonly deleteDriveLinkAnnotationThread: (input: DriveLinkAnnotationThreadDeleteInput) => Promise<unknown>
+  readonly listOwnerDriveAnnotationThreads: (itemId: string) => Promise<unknown>
+  readonly createOwnerDriveAnnotationThread: (input: {
+    itemId: string
+    target: DriveLinkAnnotationThreadCreateInput["target"]
+    body: string
+    idempotencyKey: string
+  }) => Promise<unknown>
+  readonly createOwnerDriveAnnotationComment: (input: {
+    itemId: string
+    threadId: string
+    parentCommentId: string | null
+    body: string
+  }) => Promise<unknown>
+  readonly updateOwnerDriveAnnotationComment: (input: {
+    itemId: string
+    commentId: string
+    body: string
+  }) => Promise<unknown>
+  readonly deleteOwnerDriveAnnotationComment: (input: { itemId: string; commentId: string }) => Promise<unknown>
+  readonly updateOwnerDriveAnnotationThreadStatus: (input: {
+    itemId: string
+    threadId: string
+    status: "open" | "resolved"
+  }) => Promise<unknown>
+  readonly deleteOwnerDriveAnnotationThread: (input: { itemId: string; threadId: string }) => Promise<unknown>
   readonly listDriveMessages: (input: { target: DriveMessageTarget }) => Promise<unknown>
   readonly createDriveMessage: (input: { target: DriveMessageTarget; body: string }) => Promise<unknown>
   readonly updateDriveMessage: (input: { target: DriveMessageTarget; messageId: string; body: string }) => Promise<unknown>
@@ -484,6 +509,41 @@ export function createDriveCapabilityDispatcher(deps: DriveCapabilityDispatcherD
           return dispatchDriveMutation(deps, action, params, context, async () => ({
             ok: true,
             data: await deps.accountService.deleteDriveLinkAnnotationThread(parseDriveLinkAnnotationThreadDeleteInput(params)),
+          }))
+        case "app.drive.annotation.thread.list":
+          return dispatchDriveRead(deps, action, params, context, async () => ({
+            ok: true,
+            data: await deps.accountService.listOwnerDriveAnnotationThreads(requireString(params, "itemId")),
+          }))
+        case "app.drive.annotation.thread.create":
+          return dispatchDriveMutation(deps, action, params, context, async () => ({
+            ok: true,
+            data: await deps.accountService.createOwnerDriveAnnotationThread(parseOwnerAnnotationThreadCreateInput(params)),
+          }))
+        case "app.drive.annotation.comment.create":
+          return dispatchDriveMutation(deps, action, params, context, async () => ({
+            ok: true,
+            data: await deps.accountService.createOwnerDriveAnnotationComment(parseOwnerAnnotationCommentCreateInput(params)),
+          }))
+        case "app.drive.annotation.comment.update":
+          return dispatchDriveMutation(deps, action, params, context, async () => ({
+            ok: true,
+            data: await deps.accountService.updateOwnerDriveAnnotationComment(parseOwnerAnnotationCommentUpdateInput(params)),
+          }))
+        case "app.drive.annotation.comment.delete":
+          return dispatchDriveMutation(deps, action, params, context, async () => ({
+            ok: true,
+            data: await deps.accountService.deleteOwnerDriveAnnotationComment(parseOwnerAnnotationCommentDeleteInput(params)),
+          }))
+        case "app.drive.annotation.thread.status.update":
+          return dispatchDriveMutation(deps, action, params, context, async () => ({
+            ok: true,
+            data: await deps.accountService.updateOwnerDriveAnnotationThreadStatus(parseOwnerAnnotationThreadStatusUpdateInput(params)),
+          }))
+        case "app.drive.annotation.thread.delete":
+          return dispatchDriveMutation(deps, action, params, context, async () => ({
+            ok: true,
+            data: await deps.accountService.deleteOwnerDriveAnnotationThread(parseOwnerAnnotationThreadDeleteInput(params)),
           }))
         case "app.drive.message.list":
           return dispatchDriveRead(deps, action, params, context, async () => ({ ok: true, data: await deps.accountService.listDriveMessages({ target: parseDriveMessageTarget(params.target) }) }))
@@ -1982,6 +2042,60 @@ function parseDriveLinkAnnotationThreadStatusUpdateInput(params: Record<string, 
 function parseDriveLinkAnnotationThreadDeleteInput(params: Record<string, unknown>): DriveLinkAnnotationThreadDeleteInput {
   return {
     ...parseDriveLinkAnnotationBaseInput(params),
+    threadId: requireString(params, "threadId"),
+  }
+}
+
+function parseOwnerAnnotationBaseInput(params: Record<string, unknown>): { readonly itemId: string } {
+  return { itemId: requireString(params, "itemId") }
+}
+
+function parseOwnerAnnotationThreadCreateInput(params: Record<string, unknown>) {
+  return {
+    ...parseOwnerAnnotationBaseInput(params),
+    target: parseDriveLinkAnnotationTarget(params.target),
+    body: requireString(params, "body"),
+    idempotencyKey: requireString(params, "idempotencyKey"),
+  }
+}
+
+function parseOwnerAnnotationCommentCreateInput(params: Record<string, unknown>) {
+  return {
+    ...parseOwnerAnnotationBaseInput(params),
+    threadId: requireString(params, "threadId"),
+    parentCommentId: optionalNullableString(params.parentCommentId),
+    body: requireString(params, "body"),
+  }
+}
+
+function parseOwnerAnnotationCommentUpdateInput(params: Record<string, unknown>) {
+  return {
+    ...parseOwnerAnnotationBaseInput(params),
+    commentId: requireString(params, "commentId"),
+    body: requireString(params, "body"),
+  }
+}
+
+function parseOwnerAnnotationCommentDeleteInput(params: Record<string, unknown>) {
+  return {
+    ...parseOwnerAnnotationBaseInput(params),
+    commentId: requireString(params, "commentId"),
+  }
+}
+
+function parseOwnerAnnotationThreadStatusUpdateInput(params: Record<string, unknown>): {
+  readonly itemId: string
+  readonly threadId: string
+  readonly status: "open" | "resolved"
+} {
+  const status = requireString(params, "status")
+  if (status !== "open" && status !== "resolved") throw new Error("Invalid 'status': expected open or resolved")
+  return { ...parseOwnerAnnotationBaseInput(params), threadId: requireString(params, "threadId"), status }
+}
+
+function parseOwnerAnnotationThreadDeleteInput(params: Record<string, unknown>) {
+  return {
+    ...parseOwnerAnnotationBaseInput(params),
     threadId: requireString(params, "threadId"),
   }
 }

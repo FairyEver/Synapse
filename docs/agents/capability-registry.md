@@ -1,5 +1,7 @@
 # 能力注册清单
 
+2026-12-07 云盘批注短编号与链接定位：为每条评论增加文档内唯一 4 位短编号（`shortCode`），评论栏点击编号复制带 `#discussion=annotation&code=ABCD` 定位的完整链接；分享页和控制台均支持。通知跳转改用短编号，旧 `threadId`/`commentId` fragment 保留过渡兼容。新增 7 项 `app.drive.annotation.*` capability / `app_drive_annotation_*` MCP 索引（自有 Markdown 文档的线程列表、新建、回复、编辑、删除、改状态、删除线程），复用服务端既有 owner 批注接口；新建线程通过 `/api/drive/browser/owner/items/:itemId/annotations/by-quote` 解析文字/图片目标。`drive` 域由 76 增至 83 项，全局 capability 由 396 增至 403 项，MCP 索引由 392 增至 399 项；公开路由工具仍仅 `search` / `invoke` 2 项，System App、默认 Dock、Workflow、Automation、桌面 IPC 与 Deep Link 数量不变。同步更新系统 Skill（`drive/index.md`、`drive/api-reference.md`）与 MCP 描述。
+
 2026-11-26 云盘文档变更历史 MCP 开放与性能升级：新增只读 `app.drive.file_change_diff.get` capability / `app_drive_file_change_diff_get` MCP 索引（支持自有文件与 `/share/...` 分享链接的单次修改、任意版本范围、时段累计与 `recentCount` 多版本概览结构化 unified diff、Markdown `sectionHeading` 章节上下文、摘要模式与 hunk 分页）；扩展既有 `app.drive.file_version.list` 支持 `target: owned | share` 与 `source` / `createdAfter` / `createdBefore` 服务端筛选（返回可选 `precedingVersion` 与 `changesUrl`）；扩展既有 `app.drive.link.read_text` 与 `app.drive.link.download_file` 支持可选 `versionId` 读取/下载分享文档指定历史版本。桌面 MCP 通过服务端 `/api/drive/change-history-intake/{versions,diff}` 与既有 `network.connect` 权限/审计调用；服务端增加不可变历史版本文本有界 LRU 缓存与私有 `immutable` 缓存头；网页变更历史升级为共享线性空间 Myers diff、分块渐进渲染、大折叠块分段展开与按次总览懒加载。`drive` 域由 75 增至 76 项，全局 capability 由 395 增至 396 项，MCP 索引由 391 增至 392 项；公开路由工具仍仅 `search` / `invoke` 2 项，System App、默认 Dock、Workflow Node、Automation Action、桌面 IPC 与 Deep Link 数量不变。同步更新系统 Skill（`drive/index.md`、`drive/api-reference.md`）与检索词表。
 
 2026-11-26 云盘历史版本移除「保留 / 取消保留」能力：因历史版本已长期保留且不再自动清理，移除 `app.drive.file_version_pin.update` capability / `app_drive_file_version_pin_update` MCP 索引、对应桌面 IPC（`synapse:app:drive:file_version_pin:update` / `drive.fileVersionPin.update`）、服务端 `PATCH /api/drive/items/:id/versions/:versionId` 与网页历史版本弹窗中的图钉保留操作及「保留」标记，同步移除 `deleteFileVersion` 对旧 `isPinned` 字段的删除阻断并更新系统 Skill（`drive/index.md`、`drive/api-reference.md`）。`drive` 域由 76 降至 75 项，全局 capability 由 396 降至 395 项，MCP 索引由 392 降至 391 项；公开路由工具仍仅 `search` / `invoke` 2 项，System App、默认 Dock、Workflow Node、Automation Action 与 Deep Link 数量不变。
@@ -302,7 +304,7 @@ Meeting 是普通 System App（界面上的名字是「录音」），不新增 
 | `automation` | 15 | 15 |
 | `workflow` | 19 | 19 |
 | `content` | 16 | 16 |
-| `drive` | 76 | 76 |
+| `drive` | 83 | 83 |
 | `mail_internal` | 18 | 18 |
 | `mail` | 50 | 50 |
 | `todos` | 6 | 6 |
@@ -310,11 +312,11 @@ Meeting 是普通 System App（界面上的名字是「录音」），不新增 
 | `cloud_tables` | 21 | 21 |
 | `channels` | 12 | 12 |
 | `state_sync` | 14 | 14 |
-| 合计 | 396 | 392 |
+| 合计 | 403 | 399 |
 
 `synapse-tool-router` 的 `search`、`invoke` 是所有 MCP 客户端的**唯一**公开工具表面：`/mcp` 的 `tools/list` 只返回这两个工具，`initialize` 返回说明两段式调用流程的 instructions。内置 Agent 会话通过 SDK 注入进程内 server（名字前缀 `synapse-tool-router`），外部客户端通过 `/mcp` 看到的是 `synapse-mcp` 的 `search`、`invoke`，两者共用同一实现、同一 instructions 与同一 action router。
 
-上表 391 个工具仍注册在 capability catalog 与 `MCP_TOOL_ACTIONS` 中，作为 `search` 的索引和 `invoke` 的 action 映射，但不再出现在 `tools/list` 里。它们计入 MCP Tool 数，不计入公开工具数——公开工具数恒为 2。
+上表 399 个工具仍注册在 capability catalog 与 `MCP_TOOL_ACTIONS` 中，作为 `search` 的索引和 `invoke` 的 action 映射，但不再出现在 `tools/list` 里。它们计入 MCP Tool 数，不计入公开工具数——公开工具数恒为 2。
 
 `app` domain 中不映射 MCP tool 的四个 capability 固定为：
 

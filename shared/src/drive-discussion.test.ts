@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest"
 import * as discussion from "./index"
 
 describe("Drive discussion locations", () => {
+  it("round trips the short-code annotation target", () => {
+    const location = { kind: "annotation", shortCode: "A3F9" } as const
+    expect(discussion.buildDriveDiscussionFragment(location)).toBe("#discussion=annotation&code=A3F9")
+    expect(discussion.parseDriveDiscussionFragment("#discussion=annotation&code=A3F9")).toEqual(location)
+  })
   it("round trips the exact annotation reply without losing the comment ID", () => {
     const location = { kind: "annotation", threadId: "thread_1", commentId: "comment_2" } as const
     expect(discussion.buildDriveDiscussionFragment(location)).toBe("#discussion=annotation&threadId=thread_1&commentId=comment_2")
@@ -15,6 +20,8 @@ describe("Drive discussion locations", () => {
     "#discussion=annotation&threadId=t1", "#discussion=message&messageId=m1&threadId=t1",
     "#discussion=annotation&threadId=t1&commentId=c1&commentId=c2",
     "#discussion=annotation&threadId=t1&commentId=c%2F1",
+    "#discussion=annotation&code=a3f9", "#discussion=annotation&code=", "#discussion=annotation&code=A3F9&threadId=t1",
+    "#discussion=annotation&code=A3F9&code=B2C3", "#discussion=annotation&code=A3F9&extra=1",
     "#discussion=message&messageId=m1&selector=body", "#discussion=other&messageId=m1",
     "#discussion=message&messageId=", "#heading",
   ])("rejects invalid or unrelated fragment %s", (hash) => {
