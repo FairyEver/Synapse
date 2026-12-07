@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto"
+import { createHash, randomInt } from "node:crypto"
 import { DriveDiscussionNotificationService } from "./drive-discussion-notification.service"
 import { makeDriveDiscussionEvent } from "./drive-discussion-notification.types"
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common"
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, InternalServerErrorException, Logger, NotFoundException, Optional } from "@nestjs/common"
 import type { Prisma } from "@prisma/client"
 import type {
   DriveAnnotationAnchorDto,
@@ -27,6 +27,18 @@ import { DriveService } from "./drive.service"
 import { LocalDriveCollaborationBus } from "./drive-collaboration-bus"
 import { measureAnnotationStage, measureAnnotationStageSync, recordAnnotationMetrics, traceAnnotationOperation } from "./drive-annotation-diagnostics"
 import { AnnotationComputationCache, shareAnnotationComputation } from "./drive-annotation-cache"
+
+const COMMENT_SHORT_CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
+const COMMENT_SHORT_CODE_LENGTH = 4
+const COMMENT_SHORT_CODE_MAX_ATTEMPTS = 20
+
+function randomCommentShortCode(): string {
+  let code = ""
+  for (let index = 0; index < COMMENT_SHORT_CODE_LENGTH; index += 1) {
+    code += COMMENT_SHORT_CODE_ALPHABET[randomInt(COMMENT_SHORT_CODE_ALPHABET.length)]
+  }
+  return code
+}
 
 type DriveAnnotationItem = {
   readonly id: string
@@ -83,6 +95,7 @@ type AnnotationCommentRecord = {
   readonly threadId: string
   readonly parentCommentId: string | null
   readonly body: string
+  readonly shortCode: string
   readonly createdByUserId: string
   readonly createdByUser: { readonly id: string; readonly email: string; readonly handle: string | null }
   readonly createdAt: Date
@@ -135,6 +148,18 @@ export class DriveAnnotationService {
     @Optional() private readonly collaborationBus?: LocalDriveCollaborationBus,
   ) {}
 
+  private async allocateCommentShortCode(tx: Prisma.TransactionClient, itemId: string): Promise<string> {
+    for (let attempt = 0; attempt < COMMENT_SHORT_CODE_MAX_ATTEMPTS; attempt += 1) {
+      const shortCode = randomCommentShortCode()
+      const existing = await tx.driveAnnotationComment.findUnique({
+        where: { itemId_shortCode: { itemId, shortCode } },
+        select: { id: true },
+      })
+      if (!existing) return shortCode
+    }
+    throw new InternalServerErrorException("无法生成评论编号。")
+  }
+
   async listOwnerAnnotations(userId: string, itemId: string): Promise<DriveAnnotationThreadDto[]> {
     return traceAnnotationOperation("owner.list", async () => {
       const item = await measureAnnotationStage("access", () => this.requireOwnerItem(userId, itemId))
@@ -160,6 +185,7 @@ export class DriveAnnotationService {
       if (existing) return toThreadDto(existing, userId, item.userId)
       const thread = await measureAnnotationStage("write.transaction", () => this.discussion.mutate(item.id, async (tx) => {
         await measureAnnotationStage("write.access", () => this.drive.validateDiscussionWriteAccess(tx, { kind: "owned", itemId: item.id, actorUserId: userId }))
+        const shortCode = await this.allocateCommentShortCode(tx, item.id)
         const thread = await measureAnnotationStage("write.save", () => tx.driveAnnotationThread.create({
           data: {
             itemId,
@@ -170,7 +196,7 @@ export class DriveAnnotationService {
             createdByUserId: userId,
             sourceShareId: item.sourceShareId ?? null,
             anchor: { create: buildAnchorCreateData(item.id, baseVersionId, anchor.selectors, anchor.resolution, input.idempotencyKey) },
-            comments: { create: { body: input.body, createdByUserId: userId, sourceShareId: item.sourceShareId ?? null } },
+            comments: { create: { body: input.body, itemId: item.id, shortCode, createdByUserId: userId, sourceShareId: item.sourceShareId ?? null } },
           },
           include: annotationInclude,
         }))
@@ -204,11 +230,14 @@ export class DriveAnnotationService {
       if (!thread) throw new NotFoundException("评论不存在。")
       const parent = input.parentCommentId ? await tx.driveAnnotationComment.findFirst({ where: { id: input.parentCommentId, threadId: thread.id, deletedAt: null }, include: { createdByUser: { select: { handle: true } } } }) : null
       if (input.parentCommentId && !parent) throw new NotFoundException("回复目标不存在。")
+      const shortCode = await this.allocateCommentShortCode(tx, item.id)
       const comment = await tx.driveAnnotationComment.create({
         data: {
           threadId,
           parentCommentId: input.parentCommentId ?? null,
           body: input.body,
+          itemId: item.id,
+          shortCode,
           createdByUserId: userId,
           sourceShareId: item.sourceShareId ?? null,
         },
@@ -371,6 +400,7 @@ export class DriveAnnotationService {
       if (existing) return toThreadDto(existing, input.actorUserId, item.userId, true, true)
       const thread = await measureAnnotationStage("write.transaction", () => this.discussion.mutate(item.id, async (tx) => {
         await measureAnnotationStage("write.access", () => this.drive.validateDiscussionWriteAccess(tx, { kind: "share", itemId: item.id, actorUserId: input.actorUserId, shareId: input.shareId, sourceShareId: item.sourceShareId ?? null, password: input.password, cookie: input.cookie }))
+        const shortCode = await this.allocateCommentShortCode(tx, item.id)
         const thread = await measureAnnotationStage("write.save", () => tx.driveAnnotationThread.create({
           data: {
             itemId: item.id,
@@ -381,7 +411,7 @@ export class DriveAnnotationService {
             createdByUserId: input.actorUserId,
             sourceShareId: item.sourceShareId ?? null,
             anchor: { create: buildAnchorCreateData(item.id, baseVersionId, anchor.selectors, anchor.resolution, input.body.idempotencyKey) },
-            comments: { create: { body: input.body.body, createdByUserId: input.actorUserId, sourceShareId: item.sourceShareId ?? null } },
+            comments: { create: { body: input.body.body, itemId: item.id, shortCode, createdByUserId: input.actorUserId, sourceShareId: item.sourceShareId ?? null } },
           },
           include: annotationInclude,
         }))
@@ -448,11 +478,14 @@ export class DriveAnnotationService {
       if (!thread) throw new NotFoundException("评论不存在。")
       const parent = input.body.parentCommentId ? await tx.driveAnnotationComment.findFirst({ where: { id: input.body.parentCommentId, threadId: thread.id, deletedAt: null }, include: { createdByUser: { select: { handle: true } } } }) : null
       if (input.body.parentCommentId && !parent) throw new NotFoundException("回复目标不存在。")
+      const shortCode = await this.allocateCommentShortCode(tx, item.id)
       const comment = await tx.driveAnnotationComment.create({
         data: {
           threadId: input.threadId,
           parentCommentId: input.body.parentCommentId ?? null,
           body: input.body.body,
+          itemId: item.id,
+          shortCode,
           createdByUserId: input.actorUserId,
           sourceShareId: item.sourceShareId ?? null,
         },
@@ -1379,6 +1412,7 @@ function toCommentDto(
     threadId: record.threadId,
     parentCommentId: record.parentCommentId,
     body: deleted ? "" : record.body,
+    shortCode: record.shortCode,
     author: toAuthorDto(record.createdByUser, redactAuthorEmail),
     createdAt: record.createdAt.toISOString(),
     updatedAt: record.updatedAt.toISOString(),

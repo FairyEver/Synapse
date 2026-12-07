@@ -1187,6 +1187,8 @@ model DriveAnnotationComment {
   parentComment   DriveAnnotationComment?  @relation("DriveAnnotationCommentReplies", fields: [parentCommentId], references: [id], onDelete: Restrict)
   replies         DriveAnnotationComment[] @relation("DriveAnnotationCommentReplies")
   body            String
+  itemId          String
+  shortCode       String                   @db.VarChar(8)
   createdByUserId String
   createdByUser   User                     @relation(fields: [createdByUserId], references: [id], onDelete: Restrict)
   createdAt       DateTime                 @default(now())
@@ -1194,6 +1196,7 @@ model DriveAnnotationComment {
   editedAt        DateTime?
   deletedAt       DateTime?
 
+  @@unique([itemId, shortCode])
   @@index([threadId, createdAt])
   @@index([parentCommentId])
   @@index([createdByUserId, createdAt])

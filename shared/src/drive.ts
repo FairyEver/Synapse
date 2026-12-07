@@ -1410,6 +1410,7 @@ export interface DriveAnnotationCommentDto {
   readonly threadId: string
   readonly parentCommentId: string | null
   readonly body: string
+  readonly shortCode: string
   readonly author: DriveAnnotationAuthorDto
   readonly createdAt: string
   readonly updatedAt: string

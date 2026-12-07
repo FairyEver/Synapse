@@ -25,14 +25,35 @@ afterEach(() => {
 })
 
 describe('DriveCommentsRail', () => {
+  it('renders each comment short code and copies it on click', async () => {
+    const writeText = vi.fn(async () => undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    try {
+      renderRail()
+      const codeButton = requiredButtonWithLabel('复制评论编号 #A3F9')
+      expect(codeButton.textContent).toContain('#A3F9')
+      await click(codeButton)
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(writeText).toHaveBeenCalledWith('#A3F9')
+      expect(document.body.textContent).toContain('已复制')
+    } finally {
+      Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
+
   it('lets the owner resolve and reopen an entire discussion without removing its comments', async () => {
     const onUpdateThreadStatus = vi.fn(async () => undefined)
     renderRail({ onUpdateThreadStatus })
-    expect(requiredButtonWithLabel('标记为已解决').textContent).toBe(
-      '标记为已解决'
+    expect(requiredButtonWithLabel('标为已解决').textContent).toBe(
+      '标为已解决'
     )
     expect(document.body.textContent).not.toContain('未解决')
-    await click(requiredButtonWithLabel('标记为已解决'))
+    await click(requiredButtonWithLabel('标为已解决'))
     expect(onUpdateThreadStatus).toHaveBeenCalledWith({
       threadId: 'thread-1',
       status: 'resolved',
@@ -62,10 +83,10 @@ describe('DriveCommentsRail', () => {
     })
     expect(document.body.textContent).toContain('已解决')
     expect(document.body.textContent).not.toContain('重新打开')
-    expect(document.body.textContent).not.toContain('标记为已解决')
+    expect(document.body.textContent).not.toContain('标为已解决')
     expect(buttonWithLabel('重新打开')).toBeNull()
     expect(buttonWithLabel('已解决')).toBeNull()
-    expect(buttonWithLabel('标记为已解决')).toBeNull()
+    expect(buttonWithLabel('标为已解决')).toBeNull()
     await openCommentMenu()
     expect(menuItemWithText('编辑评论')).not.toBeNull()
   })
@@ -79,8 +100,8 @@ describe('DriveCommentsRail', () => {
         })
     )
     renderRail({ onUpdateThreadStatus })
-    await click(requiredButtonWithLabel('标记为已解决'))
-    const button = requiredButtonWithLabel('标记为已解决')
+    await click(requiredButtonWithLabel('标为已解决'))
+    const button = requiredButtonWithLabel('标为已解决')
     expect(button.disabled).toBe(true)
     await click(button)
     expect(onUpdateThreadStatus).toHaveBeenCalledTimes(1)
@@ -90,7 +111,7 @@ describe('DriveCommentsRail', () => {
     expect(document.querySelector('[role="alert"]')?.textContent).toBe(
       '保存失败，请重试'
     )
-    expect(button.textContent).toBe('标记为已解决')
+    expect(button.textContent).toBe('标为已解决')
     expect(buttonWithLabel('已解决')).toBeNull()
     expect(button.disabled).toBe(false)
     onUpdateThreadStatus.mockResolvedValueOnce(undefined)
@@ -125,7 +146,7 @@ describe('DriveCommentsRail', () => {
       '重新打开失败，请重试'
     )
     expect(requiredButtonWithLabel('已解决').disabled).toBe(false)
-    expect(buttonWithLabel('标记为已解决')).toBeNull()
+    expect(buttonWithLabel('标为已解决')).toBeNull()
     onUpdateThreadStatus.mockResolvedValueOnce(undefined)
     await openStatusMenu()
     await click(menuItemWithText('重新打开'))
@@ -137,7 +158,7 @@ describe('DriveCommentsRail', () => {
     const onReply = vi.fn(async () => undefined)
     renderRail({ activeThreadId: 'thread-1', onReply })
     await inputValue(textarea(), 'Unsent reply')
-    await click(requiredButtonWithLabel('标记为已解决'))
+    await click(requiredButtonWithLabel('标为已解决'))
     rerenderRail({
       threads: [thread({ status: 'resolved' })],
       activeThreadId: 'thread-1',
@@ -164,14 +185,14 @@ describe('DriveCommentsRail', () => {
     renderRail({ activeThreadId: 'thread-1', onReply })
     await inputValue(textarea(), 'Reply')
     await click(buttonWithText('发送'))
-    expect(requiredButtonWithLabel('标记为已解决').disabled).toBe(true)
+    expect(requiredButtonWithLabel('标为已解决').disabled).toBe(true)
     await act(async () => {
       finishReply()
     })
-    expect(requiredButtonWithLabel('标记为已解决').disabled).toBe(false)
+    expect(requiredButtonWithLabel('标为已解决').disabled).toBe(false)
     await editComment()
     await inputValue(textarea(), 'Edited draft')
-    await click(requiredButtonWithLabel('标记为已解决'))
+    await click(requiredButtonWithLabel('标为已解决'))
     rerenderRail({
       threads: [thread({ status: 'resolved' })],
       activeThreadId: 'thread-1',
@@ -207,7 +228,7 @@ describe('DriveCommentsRail', () => {
       onUpdateThreadStatus,
     })
     await click(buttonWithText('未定位评论'))
-    await click(requiredButtonWithLabel('标记为已解决'))
+    await click(requiredButtonWithLabel('标为已解决'))
     expect(onUpdateThreadStatus).toHaveBeenCalledWith({
       threadId: 'thread-1',
       status: 'resolved',
@@ -270,7 +291,7 @@ describe('DriveCommentsRail', () => {
     const onUpdateThreadStatus = vi.fn(async () => undefined)
     renderRail({ threads: [imageItem], onUpdateThreadStatus })
     await click(buttonWithText('未定位评论'))
-    await click(requiredButtonWithLabel('标记为已解决'))
+    await click(requiredButtonWithLabel('标为已解决'))
     expect(onUpdateThreadStatus).toHaveBeenCalledWith({
       threadId: 'thread-1',
       status: 'resolved',
@@ -540,7 +561,7 @@ describe('DriveCommentsRail', () => {
     expect(action.className).toContain('min-w-0')
     expect(action.className).toContain('flex-1')
     expect(excerpt?.className).toContain('max-w-full')
-    expect(excerpt?.className).toContain('line-clamp-2')
+    expect(excerpt?.className).toContain('truncate')
   })
 
   it('marks the active thread quote action as current', () => {
@@ -1329,7 +1350,7 @@ describe('DriveCommentsRail', () => {
     const onFocusThread = vi.fn()
     const onUpdateThreadStatus = vi.fn(async () => undefined)
     renderRail({ onFocusThread, onUpdateThreadStatus })
-    await click(requiredButtonWithLabel('标记为已解决'))
+    await click(requiredButtonWithLabel('标为已解决'))
     expect(onUpdateThreadStatus).toHaveBeenCalledWith({
       threadId: 'thread-1',
       status: 'resolved',
@@ -1361,7 +1382,7 @@ describe('DriveCommentsRail', () => {
       })
     })
     renderRail({ onUpdateThreadStatus })
-    const action = requiredButtonWithLabel('标记为已解决')
+    const action = requiredButtonWithLabel('标为已解决')
     await act(async () => {
       action.focus()
     })
@@ -1383,7 +1404,7 @@ describe('DriveCommentsRail', () => {
       reopen.focus()
     })
     await keyDown(reopen, { key: 'Enter' })
-    expect(document.activeElement).toBe(requiredButtonWithLabel('标记为已解决'))
+    expect(document.activeElement).toBe(requiredButtonWithLabel('标为已解决'))
   })
 
   it('does not take focus from a reply being written while the status update finishes', async () => {
@@ -1395,7 +1416,7 @@ describe('DriveCommentsRail', () => {
         })
     )
     renderRail({ activeThreadId: 'thread-1', onUpdateThreadStatus })
-    const action = requiredButtonWithLabel('标记为已解决')
+    const action = requiredButtonWithLabel('标为已解决')
     await act(async () => {
       action.focus()
     })
@@ -1572,6 +1593,7 @@ function thread(
           parentCommentId: null,
           body:
             input.body ?? 'First line\nSecond line\n<strong>unsafe</strong>',
+          shortCode: 'A3F9',
           author: { id: 'user-1', email, handle },
           createdAt: '2026-06-21T00:00:00.000Z',
           updatedAt: '2026-06-21T00:00:00.000Z',

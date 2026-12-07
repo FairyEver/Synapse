@@ -25,6 +25,7 @@ describe("DriveAnnotationService", () => {
     prisma.driveAnnotationThread.update.mockResolvedValue({ ...threadRecord(), deletedAt: new Date("2026-06-21T00:00:00.000Z") })
     prisma.driveAnnotationComment.create.mockResolvedValue(commentRecord({ createdByUserId: "owner-1" }))
     prisma.driveAnnotationComment.findFirst.mockResolvedValue(commentRecord())
+    prisma.driveAnnotationComment.findUnique.mockResolvedValue(null)
     prisma.driveAnnotationComment.update.mockResolvedValue(commentRecord({ body: "updated", createdByUserId: "owner-1" }))
     prisma.driveAnnotationAnchor.upsert.mockResolvedValue(anchorRecord())
     prisma.user.findUnique.mockImplementation(async ({ where }: { readonly where: { readonly id: string } }) => ({ email: `${where.id}@example.com` }))
@@ -501,10 +502,44 @@ describe("DriveAnnotationService", () => {
         itemId: "item-1",
         baseVersionId: "version-1",
         createdByUserId: "owner-1",
-        comments: { create: expect.objectContaining({ body: "Comment body" }) },
+        comments: { create: expect.objectContaining({ body: "Comment body", itemId: "item-1", shortCode: expect.stringMatching(/^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}$/) }) },
       }),
     }))
     expect(result.id).toBe("thread-1")
+  })
+
+  it("assigns a document-scoped short code to the first comment and every reply", async () => {
+    await service.createOwnerAnnotation("owner-1", "item-1", createInput())
+    await service.replyOwnerAnnotation("owner-1", "item-1", "thread-1", { parentCommentId: null, body: "Reply body" })
+
+    const threadComment = prisma.driveAnnotationThread.create.mock.calls[0]?.[0]?.data?.comments?.create
+    const reply = prisma.driveAnnotationComment.create.mock.calls[0]?.[0]?.data
+    expect(threadComment).toEqual(expect.objectContaining({
+      itemId: "item-1",
+      shortCode: expect.stringMatching(/^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}$/),
+    }))
+    expect(reply).toEqual(expect.objectContaining({
+      itemId: "item-1",
+      shortCode: expect.stringMatching(/^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}$/),
+    }))
+  })
+
+  it("retries when a generated short code is already used in the document", async () => {
+    prisma.driveAnnotationComment.findUnique
+      .mockResolvedValueOnce({ id: "other-comment" })
+      .mockResolvedValue(null)
+
+    await service.createOwnerAnnotation("owner-1", "item-1", createInput())
+
+    expect(prisma.driveAnnotationComment.findUnique).toHaveBeenCalledTimes(2)
+    expect(prisma.driveAnnotationThread.create).toHaveBeenCalledTimes(1)
+  })
+
+  it("fails the create when no unused short code can be allocated", async () => {
+    prisma.driveAnnotationComment.findUnique.mockResolvedValue({ id: "other-comment" })
+
+    await expect(service.createOwnerAnnotation("owner-1", "item-1", createInput())).rejects.toThrow("无法生成评论编号")
+    expect(prisma.driveAnnotationThread.create).not.toHaveBeenCalled()
   })
 
   it("records owner annotation write audits without comment content", async () => {
@@ -1146,6 +1181,7 @@ function commentRecord(input: {
   readonly id?: string
   readonly parentCommentId?: string | null
   readonly body?: string
+  readonly shortCode?: string
   readonly createdByUserId?: string
   readonly deletedAt?: Date | null
 } = {}) {
@@ -1156,6 +1192,7 @@ function commentRecord(input: {
     threadId: "thread-1",
     parentCommentId: input.parentCommentId ?? null,
     body: input.body ?? "Comment body",
+    shortCode: input.shortCode ?? "A3F9",
     createdByUserId,
     createdByUser: { id: createdByUserId, email: `${createdByUserId}@example.com`, handle: createdByUserId },
     createdAt,
@@ -1182,6 +1219,7 @@ function createPrismaMock() {
     driveAnnotationComment: {
       create: vi.fn(),
       findFirst: vi.fn(),
+      findUnique: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn(),
     },

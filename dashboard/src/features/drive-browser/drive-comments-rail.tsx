@@ -23,6 +23,7 @@ import type {
   DriveAnnotationThreadStatus,
 } from '@synapse/shared'
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -32,7 +33,6 @@ import {
   Pencil,
   Quote,
   RefreshCw,
-  Reply,
   RotateCcw,
   Trash2,
 } from 'lucide-react'
@@ -862,7 +862,7 @@ function ThreadView({
   return (
     <section
       className={cn(
-        'relative cursor-default overflow-hidden rounded-lg border bg-surface p-4 text-sm transition-colors hover:border-accent/60 focus-within:border-accent contain-inline-size',
+        'relative cursor-default overflow-hidden rounded-lg border bg-surface p-3 text-sm transition-colors hover:border-accent/60 focus-within:border-accent contain-inline-size',
         emphasized ? 'border-accent' : 'border-border',
         active && 'ring-2 ring-inset ring-accent'
       )}
@@ -876,7 +876,7 @@ function ThreadView({
       }}
     >
       {active ? <span className='sr-only'>当前评论</span> : null}
-      <div className='mb-4 space-y-2'>
+      <div className='space-y-2'>
         <div className='flex items-center gap-2'>
           <Tooltip>
             <Button
@@ -884,15 +884,15 @@ function ThreadView({
               variant='ghost'
               size='sm'
               className={cn(
-                'h-auto min-h-10 min-w-0 flex-1 items-start justify-start py-2',
+                'min-w-0 flex-1 justify-start text-muted',
                 compact && 'min-h-11'
               )}
               aria-label={`查看评论：${quote}`}
               aria-current={active ? 'true' : undefined}
               onPress={() => onFocusThread(thread.id)}
             >
-              <Quote aria-hidden className='mt-0.5 shrink-0 text-muted' />
-              <span className='line-clamp-2 min-w-0 w-0 max-w-full flex-1 whitespace-normal break-words text-left'>
+              <Quote aria-hidden className='shrink-0 text-muted' />
+              <span className='min-w-0 w-0 max-w-full flex-1 truncate text-left text-xs'>
                 {quote}
               </span>
             </Button>
@@ -906,7 +906,7 @@ function ThreadView({
                 <Button
                   ref={statusButtonRef}
                   type='button'
-                  variant='secondary'
+                  variant='ghost'
                   size='sm'
                   className={compact ? 'min-h-11' : undefined}
                   isDisabled={composerSubmitting || statusSubmitting}
@@ -918,7 +918,9 @@ function ThreadView({
                       aria-hidden
                       className='animate-spin motion-reduce:animate-none'
                     />
-                  ) : null}
+                  ) : (
+                    <Check aria-hidden />
+                  )}
                   已解决
                   <ChevronDown aria-hidden />
                 </Button>
@@ -946,12 +948,12 @@ function ThreadView({
               <Button
                 ref={statusButtonRef}
                 type='button'
-                variant='secondary'
+                variant='ghost'
                 size='sm'
                 className={compact ? 'min-h-11' : undefined}
                 data-drive-telemetry-event='web.drive.comment.status-update'
                 isDisabled={composerSubmitting || statusSubmitting}
-                aria-label='标记为已解决'
+                aria-label='标为已解决'
                 aria-busy={statusSubmitting}
                 onPress={() => {
                   void changeStatus()
@@ -963,7 +965,7 @@ function ThreadView({
                     className='animate-spin motion-reduce:animate-none'
                   />
                 ) : null}
-                标记为已解决
+                标为已解决
               </Button>
             )
           ) : (
@@ -987,7 +989,7 @@ function ThreadView({
           </div>
         ) : null}
       </div>
-      <div className='space-y-4'>
+      <div className='mt-3 space-y-3 border-t border-separator pt-3'>
         {thread.comments.map((comment) => (
           <CommentView
             key={comment.id}
@@ -1127,21 +1129,37 @@ function CommentView({
       data-drive-annotation-comment-id={comment.id}
       className='group/comment'
     >
-      <div className='flex items-start gap-3'>
-        <Avatar className='size-8'>
+      <div className='flex items-start gap-2.5'>
+        <Avatar className='size-6'>
           <Avatar.Fallback className='text-xs font-medium text-muted'>
             {getDisplayNameInitials(authorName)}
           </Avatar.Fallback>
         </Avatar>
-        <div className='min-w-0 flex-1 space-y-1'>
-          <div className='flex min-h-9 items-center justify-between gap-2'>
-            <div className='min-w-0 space-y-0.5'>
-              <div className='truncate text-sm font-medium' title={authorName}>{authorName}</div>
-              <div className='flex flex-wrap items-baseline gap-x-1.5 text-xs text-muted'>
-                <RelativeTime value={comment.createdAt} />
-                {comment.editedAt ? <span>已编辑</span> : null}
-              </div>
-            </div>
+        <div className='min-w-0 flex-1'>
+          <div className='flex min-h-6 items-center gap-1.5'>
+            <span
+              className='min-w-0 truncate text-sm font-medium'
+              title={authorName}
+            >
+              {authorName}
+            </span>
+            {replyToName ? (
+              <span className='min-w-0 shrink truncate text-xs text-muted'>
+                回复 {replyToName}
+              </span>
+            ) : null}
+            <span aria-hidden className='shrink-0 text-xs text-muted'>
+              ·
+            </span>
+            <RelativeTime
+              value={comment.createdAt}
+              className='shrink-0 text-xs text-muted'
+            />
+            {comment.editedAt ? (
+              <span className='shrink-0 text-xs text-muted'>已编辑</span>
+            ) : null}
+            <CommentShortCode shortCode={comment.shortCode} />
+            <span className='flex-1' />
             {(comment.permissions.canEdit || comment.permissions.canDelete) &&
             !actionsHidden ? (
               <div className='shrink-0'>
@@ -1160,9 +1178,6 @@ function CommentView({
               </div>
             ) : null}
           </div>
-          {replyToName ? (
-            <div className='text-xs text-muted'>回复 {replyToName}</div>
-          ) : null}
           {editComposer ? (
             <CommentComposer
               dataAttribute='edit'
@@ -1181,23 +1196,27 @@ function CommentView({
             />
           ) : (
             <>
-              <p className='whitespace-pre-wrap break-words text-sm leading-6'>
+              <p className='mt-1 whitespace-pre-wrap break-words text-sm leading-6'>
                 {comment.body}
               </p>
               {!actionsHidden && canReply ? (
-                <div className='-ml-3 pt-1'>
+                <div className='-ml-2 mt-1'>
                   <Button
                     data-drive-telemetry-event='web.drive.comment.reply-open'
                     type='button'
                     variant='ghost'
-                    className={compact ? 'min-h-11' : undefined}
+                    size='sm'
+                    className={
+                      compact
+                        ? 'min-h-11'
+                        : 'h-6 min-h-6 px-2 text-xs text-muted'
+                    }
                     isDisabled={actionsDisabled}
                     onPress={() => {
                       setDeleteConfirming(false)
                       onStartReply()
                     }}
                   >
-                    <Reply aria-hidden />
                     回复
                   </Button>
                 </div>
@@ -1216,6 +1235,65 @@ function CommentView({
         </div>
       </div>
     </article>
+  )
+}
+function CommentShortCode({ shortCode }: { readonly shortCode: string }) {
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>(
+    'idle'
+  )
+  const resetTimerRef = useRef<number | null>(null)
+  useEffect(
+    () => () => {
+      if (resetTimerRef.current !== null)
+        window.clearTimeout(resetTimerRef.current)
+    },
+    []
+  )
+  const copy = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(`#${shortCode}`)
+      setCopyState('copied')
+    } catch {
+      setCopyState('failed')
+    }
+    if (resetTimerRef.current !== null)
+      window.clearTimeout(resetTimerRef.current)
+    resetTimerRef.current = window.setTimeout(() => {
+      setCopyState('idle')
+      resetTimerRef.current = null
+    }, 1800)
+  }, [shortCode])
+  return (
+    <span className='relative shrink-0'>
+      <Button
+        type='button'
+        variant='ghost'
+        size='sm'
+        className='h-6 min-h-6 min-w-6 gap-1 rounded px-1.5 font-mono text-xs font-medium text-muted'
+        aria-label={`复制评论编号 #${shortCode}`}
+        onPress={() => {
+          void copy()
+        }}
+      >
+        #{shortCode}
+        {copyState === 'copied' ? (
+          <Check aria-hidden className='text-success' />
+        ) : null}
+      </Button>
+      <span
+        aria-live='polite'
+        className={cn(
+          'pointer-events-none absolute bottom-full left-1/2 z-20 mb-1 -translate-x-1/2 whitespace-nowrap rounded-md border border-border bg-overlay px-2 py-1 text-xs text-foreground shadow-overlay transition-opacity',
+          copyState === 'idle' ? 'opacity-0' : 'opacity-100'
+        )}
+      >
+        {copyState === 'copied'
+          ? '已复制'
+          : copyState === 'failed'
+            ? '复制失败'
+            : ''}
+      </span>
+    </span>
   )
 }
 function CommentComposer({
@@ -1349,7 +1427,11 @@ function CommentActionsMenu({
         type='button'
         variant='ghost'
         isIconOnly
-        className={compact ? 'size-11' : undefined}
+        className={
+          compact
+            ? 'size-11'
+            : "relative size-6 min-h-6 min-w-6 p-0 after:absolute after:-inset-2 after:content-['']"
+        }
         aria-label={`评论操作：${authorName}`}
         isDisabled={disabled}
       >

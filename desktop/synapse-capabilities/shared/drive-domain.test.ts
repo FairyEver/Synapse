@@ -206,6 +206,8 @@ describe("Drive capability domain", () => {
     expect(tools.get("app_drive_link_annotation_thread_list")?.description).toContain("Author emails are redacted")
     expect(tools.get("app_drive_link_annotation_thread_list")?.description).toContain("anchor field is the current authority")
     expect(tools.get("app_drive_link_annotation_thread_list")?.description).toContain("Markdown MIME type")
+    expect(tools.get("app_drive_link_annotation_thread_list")?.description).toContain("document-scoped shortCode")
+    expect(tools.get("app_drive_link_annotation_thread_list")?.description).toContain("match shortCode instead of guessing from list order")
     expect(tools.get("app_drive_link_read_text")?.description).toContain("markdownImages")
     expect(tools.get("app_drive_link_annotation_thread_create")?.description).toContain("imageId")
   })

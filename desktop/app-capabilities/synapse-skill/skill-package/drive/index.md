@@ -57,6 +57,8 @@ For “打开第二个”, use the most recently displayed result-to-ID mapping,
 
 New Markdown annotation threads, document messages, and their replies automatically notify related accounts on the server. Do not send a second System Notifier message for the same creation. Editing, deleting, resolving, and reopening do not notify; historical creations are not backfilled. Notifications contain plain-text excerpts, an optional event-time context snapshot, and an exact discussion link subject to the current document and original share access. The snapshot includes a full detail title, up to 500 code points of new content, and up to 200 each of the original quote and replied-to content, with the replied-to author. Image comments include only a description, never an image resource URL. Missing snapshots on old notifications are expected; snapshots are not current document contents and must not be used to relocate anchors. Legacy participation without a recorded share can still receive new-reply notifications, but its link can be unavailable; do not create or choose another share to work around this.
 
+Annotation comments carry a document-scoped `shortCode` such as `#A3F9`, shown in the document comment rail. When the user refers to a comment by that code, call `app_drive_link_annotation_thread_list` and match `shortCode`; never infer the target from list position. Use the returned `threadId` and `commentId` for writes. After addressing a referenced comment, reply “已改” under it; do not repeat the parent code in the reply body, and list the processed codes in the final summary. Resolve or reopen remains limited to the discussion creator.
+
 Use these tools only for Synapse Drive:
 
 - `app_drive_item_list`

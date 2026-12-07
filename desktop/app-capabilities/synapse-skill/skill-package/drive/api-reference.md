@@ -316,7 +316,7 @@ All list and mutation results redact author email addresses as `author.email: nu
 
 ### `app_drive_link_annotation_thread_list`
 
-Returns `{ itemId, canComment, threads }`. `threads` includes every visible cross-version thread, nested comments, authoritative anchors, author-safe metadata with email addresses redacted, and projected thread/comment permissions including `permissions.canChangeStatus`. Every thread has `status: "open" | "resolved"`, independent from anchor position and deletion.
+Returns `{ itemId, canComment, threads }`. `threads` includes every visible cross-version thread, nested comments, authoritative anchors, author-safe metadata with email addresses redacted, and projected thread/comment permissions including `permissions.canChangeStatus`. Every thread has `status: "open" | "resolved"`, independent from anchor position and deletion. Every comment includes a document-scoped `shortCode` such as `A3F9`, displayed as `#A3F9` in the comment rail. When the user refers to a comment by that code, match `shortCode`; list order is not a stable identifier. Writes still take the returned `threadId` and `commentId`.
 
 ### `app_drive_link_annotation_thread_create`
 
@@ -331,6 +331,8 @@ The server resolves the current Markdown projection and version. Missing text or
 ### `app_drive_link_annotation_comment_create`
 
 Additional input: `threadId`, optional `parentCommentId`, and `body` up to 4000 characters. Omit `parentCommentId` for a top-level thread reply.
+
+When the user referenced a comment by its `#ABCD` code and that comment has been addressed, reply “已改” under that comment. The reply receives its own `shortCode`; do not repeat the parent comment's code in the reply body. Mention the processed codes in the final summary instead. Resolving or reopening a discussion remains limited to its creator.
 
 ### `app_drive_link_annotation_comment_update`
 

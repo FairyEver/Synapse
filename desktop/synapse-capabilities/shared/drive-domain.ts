@@ -496,7 +496,7 @@ export function buildDriveTools(): McpToolDefinition[] {
     },
     {
       name: "drive_link_annotation_thread_list",
-      description: "List every visible annotation thread on a shared Markdown document identified by a .md name or Markdown MIME type, including discussion status, anchors, authors, nested comments, and permissions.canChangeStatus plus per-comment permissions. Returns itemId and canComment. Author emails are redacted. The anchor field is the current authority; target preserves the original quote snapshot.",
+      description: "List every visible annotation thread on a shared Markdown document identified by a .md name or Markdown MIME type, including discussion status, anchors, authors, nested comments, and permissions.canChangeStatus plus per-comment permissions. Returns itemId and canComment. Every comment carries a document-scoped shortCode; when the user refers to a comment as #ABCD, match shortCode instead of guessing from list order, and still pass the real threadId or commentId to write tools. Author emails are redacted. The anchor field is the current authority; target preserves the original quote snapshot.",
       inputSchema: { type: "object", properties: driveLinkAnnotationBaseProperties, required: ["url"] },
     },
     {
