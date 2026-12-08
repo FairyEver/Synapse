@@ -663,6 +663,104 @@ describe("AttachmentStagingService", { timeout: 30_000 }, () => {
     }
   })
 
+  it("resolves only live staged attachments for a restored draft", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "synapse-agent-draft-restore-"))
+    try {
+      let now = new Date("2026-12-08T00:00:00.000Z")
+      let nextId = 0
+      const service = new AttachmentStagingService({
+        rootDirectory: root,
+        metadata: new MemoryNamespace<AgentAttachmentMetadataEntry>("agent.artifacts"),
+        permissionGuard: createPermissionGuard(),
+        auditSink: new InMemoryAuditSink(),
+        now: () => now,
+        randomId: () => `attachment_${nextId += 1}`,
+      })
+      const staged = await service.stageBytes({
+        actor: { kind: "user", id: "renderer" },
+        projectId: "project_1",
+        draftScopeId: "draft_1",
+        attachments: [
+          { kind: "file", name: "first.txt", data: new Uint8Array([1]) },
+          { kind: "file", name: "second.txt", data: new Uint8Array([2]) },
+        ],
+      })
+      const otherScope = await service.stageBytes({
+        actor: { kind: "user", id: "renderer" },
+        projectId: "project_1",
+        draftScopeId: "draft_2",
+        attachments: [{ kind: "file", name: "other.txt", data: new Uint8Array([3]) }],
+      })
+
+      const resolved = await service.resolveDraftAttachments({
+        projectId: "project_1",
+        draftScopeId: "draft_1",
+        attachmentIds: [
+          staged[1]!.ref.attachmentId,
+          staged[0]!.ref.attachmentId,
+          otherScope[0]!.ref.attachmentId,
+          "missing-attachment",
+        ],
+      })
+      expect(resolved.refs.map((ref) => ref.name)).toEqual(["second.txt", "first.txt"])
+      expect(resolved.droppedCount).toBe(2)
+
+      now = new Date("2026-12-09T01:00:00.000Z")
+      const expired = await service.resolveDraftAttachments({
+        projectId: "project_1",
+        draftScopeId: "draft_1",
+        attachmentIds: [staged[0]!.ref.attachmentId, staged[1]!.ref.attachmentId],
+      })
+      expect(expired.refs).toEqual([])
+      expect(expired.droppedCount).toBe(2)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it("discards staged attachments without touching committed ones", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "synapse-agent-draft-discard-"))
+    try {
+      let nextId = 0
+      const metadata = new MemoryNamespace<AgentAttachmentMetadataEntry>("agent.artifacts")
+      const service = new AttachmentStagingService({
+        rootDirectory: root,
+        metadata,
+        permissionGuard: createPermissionGuard(),
+        auditSink: new InMemoryAuditSink(),
+        randomId: () => `attachment_${nextId += 1}`,
+      })
+      const staged = await service.stageBytes({
+        actor: { kind: "user", id: "renderer" },
+        projectId: "project_1",
+        draftScopeId: "draft_1",
+        attachments: [
+          { kind: "file", name: "keep.txt", data: new Uint8Array([1]) },
+          { kind: "file", name: "drop.txt", data: new Uint8Array([2]) },
+        ],
+      })
+      await service.commit({
+        actor: { kind: "user", id: "renderer" },
+        projectId: "project_1",
+        draftScopeId: "draft_1",
+        attachmentIds: [staged[0]!.ref.attachmentId],
+        conversationId: "conversation_1",
+        turnId: "turn_1",
+      })
+
+      await service.discardStaged({
+        projectId: "project_1",
+        draftScopeId: "draft_1",
+        attachmentIds: [staged[0]!.ref.attachmentId, staged[1]!.ref.attachmentId],
+      })
+
+      expect(await metadata.get(staged[0]!.ref.attachmentId)).not.toBeNull()
+      expect(await metadata.get(staged[1]!.ref.attachmentId)).toBeNull()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it("records a denial without writing staged data", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "synapse-agent-denied-staging-"))
     try {

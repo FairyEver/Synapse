@@ -292,6 +292,70 @@ describe("agentIpcModule", () => {
     )).rejects.toThrow(releaseFailure)
   })
 
+  it("loads and saves conversation drafts through the project agent", async () => {
+    const loadConversationDraft = vi.fn(async () => ({
+      text: "未发送的内容",
+      draftScopeId: "scope-1",
+      attachments: [testImageRef("attachment-1")],
+      updatedAt: "2026-12-08T00:00:00.000Z",
+    }))
+    const saveConversationDraft = vi.fn(async () => ({ persisted: true }))
+    const harness = createHarness({ agent: { loadConversationDraft, saveConversationDraft } })
+
+    await expect(harness.invoke(
+      "synapse:app:agent:operation:get_conversation_draft",
+      { projectId: "project-1", conversationId: "conv-1", sessionKey: "local:renderer" },
+    )).resolves.toMatchObject({
+      text: "未发送的内容",
+      draftScopeId: "scope-1",
+    })
+    expect(loadConversationDraft).toHaveBeenCalledWith({
+      conversationId: "conv-1",
+      sessionKey: "local:renderer",
+    })
+
+    await expect(harness.invoke(
+      "synapse:app:agent:operation:save_conversation_draft",
+      {
+        projectId: "project-1",
+        conversationId: "conv-1",
+        sessionKey: "local:renderer",
+        text: "更新后的内容",
+        draftScopeId: "scope-1",
+        attachmentIds: ["attachment-1"],
+        clientUpdatedAt: "2026-12-08T00:00:01.000Z",
+      },
+    )).resolves.toEqual({ persisted: true })
+    expect(saveConversationDraft).toHaveBeenCalledWith({
+      conversationId: "conv-1",
+      sessionKey: "local:renderer",
+      text: "更新后的内容",
+      draftScopeId: "scope-1",
+      attachmentIds: ["attachment-1"],
+      clientUpdatedAt: "2026-12-08T00:00:01.000Z",
+    })
+  })
+
+  it("rejects conversation draft requests with invalid fields", async () => {
+    const harness = createHarness({})
+    await expect(harness.invoke(
+      "synapse:app:agent:operation:get_conversation_draft",
+      { projectId: "project-1", conversationId: "conv-1" },
+    )).rejects.toThrow()
+    await expect(harness.invoke(
+      "synapse:app:agent:operation:save_conversation_draft",
+      {
+        projectId: "project-1",
+        conversationId: "conv-1",
+        sessionKey: "local:renderer",
+        text: "content",
+        draftScopeId: "scope-1",
+        attachmentIds: [],
+        clientUpdatedAt: "not-a-time",
+      },
+    )).rejects.toThrow()
+  })
+
   it("opens the project container and sends local renderer messages through AgentRuntime", async () => {
     const send = vi.fn().mockResolvedValue({
       conversationId: "conv-1",
@@ -2591,6 +2655,13 @@ function createHarness(overrides: {
       draftScopeId: "draft-1",
       refs: attachmentIds.map((attachmentId) => testImageRef(attachmentId)),
     })),
+    loadConversationDraft: vi.fn().mockResolvedValue({
+      text: "",
+      draftScopeId: null,
+      attachments: [],
+      updatedAt: null,
+    }),
+    saveConversationDraft: vi.fn().mockResolvedValue({ persisted: true }),
     listPendingPermissions: vi.fn().mockReturnValue([]),
     respondPermission: vi.fn().mockResolvedValue(undefined),
     ...overrides.agent,

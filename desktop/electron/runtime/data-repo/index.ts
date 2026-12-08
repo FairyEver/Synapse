@@ -1,5 +1,9 @@
 export { ManagedAssetStore } from "./assets"
 export { agentTaskProgressSchema, type AgentTaskProgressEntryV1 } from "./schemas/agent-task-progress"
+export {
+  agentConversationDraftsSchema,
+  type AgentConversationDraftEntryV1,
+} from "./schemas/agent-conversation-drafts"
 /**
  * Phase 0.2 — DataRepository module entrypoint.
  *

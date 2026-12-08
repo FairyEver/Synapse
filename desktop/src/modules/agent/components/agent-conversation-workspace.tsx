@@ -1,4 +1,5 @@
 import { useAgentClaudeCodeContinuation } from "../hooks/use-agent-claude-code-continuation"
+import { useAgentConversationDraft } from "../hooks/use-agent-conversation-draft"
 import { type FormEvent, type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { AlertTriangle, CircleHelp, Copy, Download, ExternalLink, LoaderCircle, Share2, ShieldAlert, Terminal } from "lucide-react"
 import { toast } from "sonner"
@@ -188,7 +189,9 @@ function AgentConversationWorkspace({
   const { config, updateConfig } = useAppConfig()
   const referenceActions = useAgentReferenceActions(target.projectId)
   const projectGit = useProjectGitActions(project)
-  const [draft, setDraft] = useState("")
+  const draftState = useAgentConversationDraft(target)
+  const draft = draftState.text
+  const setDraft = draftState.setText
   const [pendingMessages, setPendingMessages] = useState<PendingMessage[]>([])
   const [creatingConversation, setCreatingConversation] = useState(false)
   const [isExportingConversation, setIsExportingConversation] = useState(false)
@@ -290,10 +293,6 @@ function AgentConversationWorkspace({
     recentSlashSkillsRef.current = config.agent.recentSlashSkills
   }, [config.agent.recentSlashSkills])
 
-  useEffect(() => {
-    setDraft("")
-  }, [target.conversationId, target.projectId, target.sessionKey])
-
   const personas = chat.personas ?? []
   const activePersona = personas.find((item) => item.id === session.activeMainThreadPersonaId)
   const personaUnavailable = Boolean(
@@ -378,19 +377,31 @@ function AgentConversationWorkspace({
     if (share.active || continuation.readOnly || continuation.continuing) return false
     const attachments = options.attachments ?? []
     if (!content.trim() && attachments.length === 0) return false
-    if (!options.preserveDraft) setDraft("")
+    if (!options.preserveDraft) setDraft("", { persist: false })
     stick.forcePin()
     if (chat.sending) {
-      return queueMessage(content, target, attachments)
+      const queued = queueMessage(content, target, attachments)
+      if (!options.preserveDraft) {
+        if (queued) void draftState.flush()
+        else {
+          setDraft(content)
+          void draftState.flush()
+        }
+      }
+      return queued
     }
     const sent = attachments.length > 0
       ? await chat.sendMessage(content, target, { attachments })
       : await chat.sendMessage(content, target)
     if (!sent) {
-      if (!options.preserveDraft) setDraft(content)
+      if (!options.preserveDraft) {
+        setDraft(content)
+        void draftState.flush()
+      }
       return false
     }
     recordRecentSlashSkill(content)
+    if (!options.preserveDraft) void draftState.flush()
     return true
   }
 
@@ -898,12 +909,15 @@ function AgentConversationWorkspace({
         ) : undefined}
       />
 
-      {continuation.readOnly ? null : <div className={share.active ? "hidden" : "contents"}><AgentComposer
-        key={`${target.projectId}:${target.conversationId}:${target.sessionKey}`}
+      {continuation.readOnly || !draftState.ready ? null : <div className={share.active ? "hidden" : "contents"}><AgentComposer
+        key={`${target.projectId}:${target.conversationId}:${target.sessionKey}:${draftState.revision}`}
         projectId={target.projectId}
         focusInputKey={`${target.projectId}:${target.conversationId}:${target.sessionKey}`}
         dropTargetRef={workspaceRef}
         draft={draft}
+        initialAttachments={draftState.attachments}
+        initialDraftScopeId={draftState.draftScopeId}
+        onAttachmentsChange={draftState.setAttachments}
         disabled={share.active || !target.projectId || personaUnavailable || continuation.continuing}
         canSend={Boolean(!share.active && draft.trim() && target.projectId && !personaUnavailable && !continuation.continuing)}
         sending={chat.sending}

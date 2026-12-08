@@ -299,6 +299,8 @@ export const IPC_CHANNELS = {
     "setPermissionMode": "synapse:app:agent:operation:set_permission_mode",
     "cancelTurn": "synapse:app:agent:operation:cancel_turn",
     "forceKillTurn": "synapse:app:agent:operation:force_kill_turn",
+    "getConversationDraft": "synapse:app:agent:operation:get_conversation_draft",
+    "saveConversationDraft": "synapse:app:agent:operation:save_conversation_draft",
     "readShareImageResource": "synapse:app:agent:operation:read_share_image_resource",
     "exportShareImage": "synapse:app:agent:operation:export_share_image",
     "completeShareRender": "synapse:app:agent:share_render:complete",

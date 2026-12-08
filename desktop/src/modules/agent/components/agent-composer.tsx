@@ -42,6 +42,7 @@ import { getPermissionModeCapability } from "../permission-mode-capability"
 import { permissionModeConfirmationText, permissionModeLabels } from "../permission-mode-options"
 import type { PendingMessage } from "../pending-message-queue"
 import { formatDraftAttachmentsForMessage, type AgentDraftAttachment } from "../attachments"
+import { createDraftScopeId } from "../draft-scope"
 import { AgentComposerInputBox } from "./agent-composer-input-box"
 import { AgentAttachmentMenu } from "./agent-attachment-menu"
 import { AgentComposerAttachmentStrip } from "./agent-composer-attachment-strip"
@@ -114,6 +115,9 @@ function AgentComposer({
   dropTargetRef,
   focusInputKey,
   projectId,
+  initialAttachments = [],
+  initialDraftScopeId,
+  onAttachmentsChange,
 }: {
   readonly draft: string
   readonly disabled: boolean
@@ -166,6 +170,12 @@ function AgentComposer({
   readonly dropTargetRef?: RefObject<HTMLElement | null>
   readonly focusInputKey?: string
   readonly projectId?: string
+  readonly initialAttachments?: readonly AgentDraftAttachment[]
+  readonly initialDraftScopeId?: string | null
+  readonly onAttachmentsChange?: (
+    attachments: readonly AgentDraftAttachment[],
+    draftScopeId: string,
+  ) => void
 }) {
   const formRef = useRef<HTMLFormElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -197,26 +207,26 @@ function AgentComposer({
   const [pendingModeAction, setPendingModeAction] = useState<"switch" | "new-session">("switch")
   const [slashMenuDismissed, setSlashMenuDismissed] = useState(false)
   const [highlightedSlashIndex, setHighlightedSlashIndex] = useState(0)
-  const [selectionStart, setSelectionStart] = useState(0)
+  const [selectionStart, setSelectionStart] = useState(draft.length)
   const composerSelectionRef = useRef({ start: draft.length, end: draft.length })
-  const [attachments, setAttachments] = useState<AgentDraftAttachment[]>([])
+  const [attachments, setAttachments] = useState<AgentDraftAttachment[]>(() => [...initialAttachments])
   const [dropActive, setDropActive] = useState(false)
   const [pathDropActive, setPathDropActive] = useState(false)
   const [choosingAttachments, setChoosingAttachments] = useState(false)
   const [attachmentSubmissionPending, setAttachmentSubmissionPending] = useState(false)
   const attachmentSubmissionPendingRef = useRef(false)
-  const draftScopeIdRef = useRef(createDraftScopeId())
+  const draftScopeIdRef = useRef(initialDraftScopeId ?? createDraftScopeId())
   const attachmentActions = useAgentAttachmentActions(projectId)
   const workspacePanel = useOptionalAgentWorkspacePanel()
-  const attachmentsRef = useRef<readonly AgentDraftAttachment[]>([])
+  const attachmentsRef = useRef<readonly AgentDraftAttachment[]>(attachments)
   attachmentsRef.current = attachments
 
-  useEffect(() => () => {
-    void attachmentActions.release(
-      draftScopeIdRef.current,
-      attachmentsRef.current.map((attachment) => attachment.attachmentId),
-    )
-  }, [attachmentActions])
+  const publishAttachments = useCallback((
+    next: readonly AgentDraftAttachment[],
+    draftScopeId: string,
+  ) => {
+    onAttachmentsChange?.([...next], draftScopeId)
+  }, [onAttachmentsChange])
   const activeSlashFragment = useMemo(
     () => findAgentSlashFragment(draft, selectionStart),
     [draft, selectionStart],
@@ -238,7 +248,16 @@ function AgentComposer({
 
   useEffect(() => {
     if (!focusInputKey || disabled) return undefined
-    const timeoutId = window.setTimeout(() => textareaRef.current?.focus(), 0)
+    const timeoutId = window.setTimeout(() => {
+      const textarea = textareaRef.current
+      textarea?.focus()
+      if (textarea && textarea.value.length > 0 && textarea.selectionStart === 0) {
+        const end = textarea.value.length
+        textarea.setSelectionRange(end, end)
+        composerSelectionRef.current = { start: end, end }
+        setSelectionStart(end)
+      }
+    }, 0)
     return () => window.clearTimeout(timeoutId)
   }, [disabled, focusInputKey])
 
@@ -264,15 +283,19 @@ function AgentComposer({
       const merged = [...attachmentsRef.current, ...accepted]
       attachmentsRef.current = merged
       setAttachments(merged)
+      publishAttachments(merged, draftScopeIdRef.current)
     }
     if (duplicateIds.length > 0) {
       void attachmentActions.release(draftScopeIdRef.current, duplicateIds)
     }
     if (duplicateCount > 0) toast("已忽略重复附件")
-  }, [attachmentActions])
+  }, [attachmentActions, publishAttachments])
 
   const removeAttachment = (id: string) => {
-    setAttachments((current) => current.filter((attachment) => attachment.attachmentId !== id))
+    const next = attachmentsRef.current.filter((attachment) => attachment.attachmentId !== id)
+    attachmentsRef.current = next
+    setAttachments(next)
+    publishAttachments(next, draftScopeIdRef.current)
     void attachmentActions.release(draftScopeIdRef.current, [id])
     window.setTimeout(() => textareaRef.current?.focus(), 0)
   }
@@ -288,7 +311,10 @@ function AgentComposer({
     attachmentSubmissionPendingRef.current = true
     setAttachmentSubmissionPending(true)
     const submittedIds = new Set(submittedAttachments.map((attachment) => attachment.attachmentId))
-    setAttachments((current) => current.filter((attachment) => !submittedIds.has(attachment.attachmentId)))
+    const remaining = attachmentsRef.current.filter((attachment) => !submittedIds.has(attachment.attachmentId))
+    attachmentsRef.current = remaining
+    setAttachments(remaining)
+    publishAttachments(remaining, draftScopeIdRef.current)
     let completed = false
     const finish = () => {
       attachmentSubmissionPendingRef.current = false
@@ -298,11 +324,13 @@ function AgentComposer({
       if (completed) return
       completed = true
       draftScopeIdRef.current = submittedDraftScopeId
-      setAttachments((current) => {
-        const currentIds = new Set(current.map((attachment) => attachment.attachmentId))
-        const missing = submittedAttachments.filter((attachment) => !currentIds.has(attachment.attachmentId))
-        return missing.length === 0 ? current : [...current, ...missing]
-      })
+      const current = attachmentsRef.current
+      const currentIds = new Set(current.map((attachment) => attachment.attachmentId))
+      const missing = submittedAttachments.filter((attachment) => !currentIds.has(attachment.attachmentId))
+      const next = missing.length === 0 ? current : [...current, ...missing]
+      attachmentsRef.current = next
+      setAttachments([...next])
+      publishAttachments(next, submittedDraftScopeId)
       finish()
     }) as RestoreAttachments
     restore.complete = () => {
@@ -1112,10 +1140,6 @@ function errorDiagnostic(error: unknown): Record<string, unknown> {
   return {
     errorName: error instanceof Error ? error.name : typeof error,
   }
-}
-
-function createDraftScopeId(): string {
-  return globalThis.crypto?.randomUUID?.() ?? `draft-${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
 
 export { AgentComposer }

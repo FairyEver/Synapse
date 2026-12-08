@@ -29,6 +29,11 @@ import type { ProviderService } from "../provider"
 import type { ModelPriceRule } from "../model-price"
 import { AgentCommandRouter } from "./command-router"
 import { agentConversationDeliveryOptions } from "./event-delivery"
+import type {
+  AgentConversationDraftSaveResult,
+  AgentConversationDraftService,
+  AgentConversationDraftSnapshot,
+} from "./agent-conversation-draft-service"
 import {
   AGENT_ABORTED_BEFORE_EXECUTION_MESSAGE,
   AGENT_ASK_USER_QUESTION_ALL_ANSWERS_REQUIRED_MESSAGE,
@@ -167,6 +172,7 @@ export interface AgentRuntimeServiceDeps {
   readonly generatedUiStates?: DataNamespace<GeneratedUiStateEntry>
   readonly agentArtifactStore?: AgentArtifactStore
   readonly attachmentStagingService?: AttachmentStagingService
+  readonly conversationDrafts?: AgentConversationDraftService
   readonly getUsagePriceRules?: () => readonly ModelPriceRule[]
   readonly loadEnabledConnectorIds?: () => readonly string[] | Promise<readonly string[]>
   readonly executeSynapseTool?: SessionManagerDeps["executeSynapseTool"]
@@ -1567,6 +1573,32 @@ export class AgentRuntimeService {
     return true
   }
 
+  async loadConversationDraft(input: {
+    readonly conversationId: string
+    readonly sessionKey: string
+  }): Promise<AgentConversationDraftSnapshot> {
+    const drafts = this.deps.conversationDrafts
+    if (!drafts) return { text: "", draftScopeId: null, attachments: [], updatedAt: null }
+    const conversation = await this.repository.get(input.conversationId)
+    if (!conversation) return { text: "", draftScopeId: null, attachments: [], updatedAt: null }
+    return drafts.load(input)
+  }
+
+  async saveConversationDraft(input: {
+    readonly conversationId: string
+    readonly sessionKey: string
+    readonly text: string
+    readonly draftScopeId: string
+    readonly attachmentIds: readonly string[]
+    readonly clientUpdatedAt: string
+  }): Promise<AgentConversationDraftSaveResult> {
+    const drafts = this.deps.conversationDrafts
+    if (!drafts) return { persisted: false, reason: "unavailable" }
+    const conversation = await this.repository.get(input.conversationId)
+    if (!conversation) return { persisted: false, reason: "conversation-missing" }
+    return drafts.save(input)
+  }
+
   async deleteSession(conversationIdValue: string): Promise<boolean> {
     const deleted = await this.sessionLifecycle.deleteSession(conversationIdValue)
     if (deleted) {
@@ -1574,6 +1606,7 @@ export class AgentRuntimeService {
       await this.deps.agentArtifactStore?.removeConversationArtifacts(conversationIdValue)
       await this.fileCheckpoints?.removeConversation(conversationIdValue)
       await this.generatedUi?.removeConversation(conversationIdValue)
+      await this.deps.conversationDrafts?.removeConversation(conversationIdValue)
     }
     return deleted
   }

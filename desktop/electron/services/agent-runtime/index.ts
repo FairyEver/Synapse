@@ -5,6 +5,7 @@ import type {
   AgentArtifactEntry,
   AgentCommandEntryV1,
   AgentCompressStateEntryV1,
+  AgentConversationDraftEntryV1,
   AgentEventEntryV1,
   AgentFileCheckpointEntryV1,
   AgentTaskProgressEntryV1,
@@ -40,6 +41,7 @@ import {
   type AgentAttachmentMetadataEntry,
   type AgentImageDerivativeResult,
 } from "./attachment-staging-service"
+import { AgentConversationDraftService } from "./agent-conversation-draft-service"
 import type { AgentAttachmentImageMimeType } from "../../../src/types/agent-attachment"
 import type { SynapseConfig } from "../../../src/types/config"
 import {
@@ -130,6 +132,12 @@ export {
   AttachmentStagingService,
   type AgentAttachmentMetadataEntry,
 } from "./attachment-staging-service"
+export {
+  AgentConversationDraftService,
+  type AgentConversationDraftSaveResult,
+  type AgentConversationDraftSnapshot,
+  type AgentConversationDraftTarget,
+} from "./agent-conversation-draft-service"
 export {
   SkillRegistry,
   buildSkillInvocationPrompt,
@@ -247,6 +255,12 @@ export function createAgentRuntimeProjectService(): ProjectScopedService<AgentRu
           errorName: error instanceof Error ? error.name : typeof error,
         })
       })
+      const conversationDrafts = new AgentConversationDraftService({
+        projectId: ctx.projectId,
+        drafts: ctx.dataRepo.namespace<AgentConversationDraftEntryV1>("agent.conversation-drafts"),
+        attachments: attachmentStagingService,
+        logger: ctx.logger,
+      })
       try {
         await agentArtifactStore.retryOrphanCleanup(
           ctx.projectId,
@@ -297,6 +311,7 @@ export function createAgentRuntimeProjectService(): ProjectScopedService<AgentRu
         taskProgress: ctx.dataRepo.namespace<AgentTaskProgressEntryV1>("agent.task-progress"),
         agentArtifactStore,
         attachmentStagingService,
+        conversationDrafts,
         getUsagePriceRules: () => listModelPriceRules(getModelPriceDb()),
         executeSynapseTool: async (toolName, args, context) => {
           const action = MCP_TOOL_ACTIONS[toolName]

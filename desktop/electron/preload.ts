@@ -312,6 +312,20 @@ function summarizeSecretsMutationRequest(input: unknown): unknown {
   }
 }
 
+function summarizeAgentConversationDraftSaveRequest(input: unknown): unknown {
+  if (!input || typeof input !== "object") {
+    return { inputType: typeof input }
+  }
+  const request = input as Record<string, unknown>
+  return {
+    projectId: typeof request.projectId === "string" ? request.projectId : undefined,
+    conversationId: typeof request.conversationId === "string" ? request.conversationId : undefined,
+    sessionKey: typeof request.sessionKey === "string" ? request.sessionKey : undefined,
+    textLength: typeof request.text === "string" ? request.text.length : 0,
+    attachmentCount: Array.isArray(request.attachmentIds) ? request.attachmentIds.length : 0,
+  }
+}
+
 function binaryDataByteLength(value: unknown): number | undefined {
   if (Object.prototype.toString.call(value) === "[object ArrayBuffer]") {
     return (value as ArrayBuffer).byteLength
@@ -1395,6 +1409,11 @@ const synapseBridge: SynapseBridge = {
     resolveAttachmentPaths: (args) => invoke(IPC_CHANNELS.agent.resolveAttachmentPaths)(args),
     stageClipboardImage: (args) => invoke(IPC_CHANNELS.agent.stageClipboardImage)(args),
     releaseAttachments: (args) => invoke(IPC_CHANNELS.agent.releaseAttachments)(args),
+    getConversationDraft: (args) => invoke(IPC_CHANNELS.agent.getConversationDraft)(args),
+    saveConversationDraft: invokeWithFailureLogRequest(
+      IPC_CHANNELS.agent.saveConversationDraft,
+      summarizeAgentConversationDraftSaveRequest,
+    ),
     listPendingPermissions: (projectId) =>
       invoke(IPC_CHANNELS.agent.listPendingPermissions)({ projectId }),
     respondPermission: (args) => invoke(IPC_CHANNELS.agent.respondPermission)(args),

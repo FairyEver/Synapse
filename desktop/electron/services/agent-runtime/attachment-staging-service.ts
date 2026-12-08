@@ -524,6 +524,83 @@ export class AttachmentStagingService {
     return { draftScopeId, refs: entries.map((entry) => this.toRef(entry)) }
   }
 
+  /**
+   * 恢复持久化草稿时使用：按保存顺序返回仍然有效的暂存附件。
+   * 任何一个 id 缺失、过期、属于其它草稿或文件已不存在，都只跳过该项，不抛错。
+   */
+  async resolveDraftAttachments(input: {
+    readonly projectId: string
+    readonly draftScopeId: string
+    readonly attachmentIds: readonly string[]
+  }): Promise<{ readonly refs: readonly AgentAttachmentRef[]; readonly droppedCount: number }> {
+    if (!input.draftScopeId || input.attachmentIds.length === 0) {
+      return { refs: [], droppedCount: 0 }
+    }
+    const now = this.deps.now?.() ?? new Date()
+    const refs: AgentAttachmentRef[] = []
+    let droppedCount = 0
+    for (const attachmentId of input.attachmentIds) {
+      try {
+        const entry = await this.deps.metadata.get(attachmentId)
+        if (
+          !entry
+          || entry.projectId !== input.projectId
+          || entry.draftScopeId !== input.draftScopeId
+          || entry.lifecycle !== "staged"
+          || Date.parse(entry.expiresAt) <= now.getTime()
+        ) {
+          droppedCount += 1
+          continue
+        }
+        if (entry.kind === "directory") {
+          const sourceStat = await assertSelectedPathSafe(entry.sourcePath)
+          if (!sourceStat.isDirectory()) throw new Error("附件文件夹已失效。")
+        } else {
+          for (const storagePath of [entry.storagePath, entry.previewStoragePath, entry.thumbnailStoragePath]) {
+            if (!storagePath) continue
+            if (!this.isInsideRoot(storagePath)) throw new Error("附件路径不在受控目录中。")
+            const fileStat = await lstat(storagePath)
+            if (!fileStat.isFile()) throw new Error("附件文件已失效。")
+          }
+        }
+        refs.push(this.toRef(entry))
+      } catch {
+        droppedCount += 1
+      }
+    }
+    if (droppedCount > 0) {
+      this.deps.logger?.warn("Agent draft attachments dropped while restoring.", {
+        boundary: "agent.attachment.resolve-draft",
+        projectId: input.projectId,
+        attachmentCount: input.attachmentIds.length,
+        droppedCount,
+      })
+    }
+    return { refs, droppedCount }
+  }
+
+  /** 仅用于删除会话等受信任清理路径，不触发权限提示。 */
+  async discardStaged(input: {
+    readonly projectId: string
+    readonly draftScopeId: string
+    readonly attachmentIds: readonly string[]
+  }): Promise<void> {
+    await this.withMutationLock(async () => {
+      for (const attachmentId of input.attachmentIds) {
+        const entry = await this.deps.metadata.get(attachmentId)
+        if (!entry || entry.projectId !== input.projectId || entry.draftScopeId !== input.draftScopeId) continue
+        if (entry.lifecycle !== "staged") continue
+        await this.removeEntry(entry).catch((error: unknown) => {
+          this.deps.logger?.warn("Agent draft attachment discard failed.", {
+            boundary: "agent.attachment.discard-staged",
+            projectId: input.projectId,
+            errorName: error instanceof Error ? error.name : typeof error,
+          })
+        })
+      }
+    })
+  }
+
   async resolveOpenPath(input: {
     readonly projectId: string
     readonly attachmentId: string

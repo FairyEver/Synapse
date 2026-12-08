@@ -448,7 +448,7 @@ describe("AgentComposer", () => {
     expect(document.activeElement).toBe(textarea)
   })
 
-  it("releases draft attachments when the conversation focus key changes", async () => {
+  it("keeps draft attachments staged when the conversation focus key changes", async () => {
     let attachmentSequence = 0
     const chooseAttachments = vi.fn(async (_input: { readonly draftScopeId: string }) => {
       attachmentSequence += 1
@@ -475,7 +475,20 @@ describe("AgentComposer", () => {
     document.body.appendChild(container)
     const root = createRoot(container)
     roots.push(root)
-    const renderComposer = (focusInputKey: string) => (
+    const renderComposer = (
+      focusInputKey: string,
+      restored?: {
+        readonly attachments: readonly {
+          readonly version: 2
+          readonly attachmentId: string
+          readonly kind: "file"
+          readonly name: string
+          readonly byteSize: number
+          readonly sha256: string
+        }[]
+        readonly draftScopeId: string
+      },
+    ) => (
       <AgentComposer
         key={focusInputKey}
         draft=""
@@ -484,6 +497,8 @@ describe("AgentComposer", () => {
         sending={false}
         cancelPhase="idle"
         focusInputKey={focusInputKey}
+        initialAttachments={restored?.attachments}
+        initialDraftScopeId={restored?.draftScopeId}
         onDraftChange={vi.fn()}
         onInputKeyDown={vi.fn()}
         onSubmit={vi.fn()}
@@ -506,16 +521,22 @@ describe("AgentComposer", () => {
     expect(container.textContent).toContain("conversation-1.txt")
 
     await act(async () => {
-      root.render(renderComposer("project-1:conversation-2:local"))
+      root.render(renderComposer("project-1:conversation-2:local", {
+        draftScopeId: firstDraftScopeId,
+        attachments: [{
+          version: 2 as const,
+          attachmentId: "conversation-file-1",
+          kind: "file" as const,
+          name: "conversation-1.txt",
+          byteSize: 1,
+          sha256: "1".repeat(64),
+        }],
+      }))
       await wait(0)
     })
 
-    expect(container.textContent).not.toContain("conversation-1.txt")
-    expect(releaseAttachments).toHaveBeenCalledWith(expect.objectContaining({
-      projectId: "project-1",
-      draftScopeId: firstDraftScopeId,
-      attachmentIds: ["conversation-file-1"],
-    }))
+    expect(container.textContent).toContain("conversation-1.txt")
+    expect(releaseAttachments).not.toHaveBeenCalled()
 
     openAttachmentMenu(container)
     await act(async () => {
@@ -524,7 +545,7 @@ describe("AgentComposer", () => {
         ?.click()
       await wait(20)
     })
-    expect(chooseAttachments.mock.calls[1]?.[0].draftScopeId).not.toBe(firstDraftScopeId)
+    expect(chooseAttachments.mock.calls[1]?.[0].draftScopeId).toBe(firstDraftScopeId)
   })
 
   it("requires a new session when switching a non-bypass conversation to bypassPermissions", () => {

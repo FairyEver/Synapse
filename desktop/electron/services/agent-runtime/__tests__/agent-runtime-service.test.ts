@@ -10,6 +10,7 @@ import type {
 } from "../../../runtime/data-repo"
 import type { ProviderService } from "../../provider"
 import { AgentRuntimeService, conversationId, permissionActionForTool } from "../agent-runtime-service"
+import type { AgentConversationDraftService } from "../agent-conversation-draft-service"
 import {
   AGENT_PERMISSION_NOT_PENDING_MESSAGE,
   AGENT_PERMISSION_UPDATED_INPUT_UNSUPPORTED_MESSAGE,
@@ -2290,6 +2291,75 @@ describe("AgentRuntimeService", () => {
 
     expect(router.forgetSavedSdkSession).toHaveBeenCalledWith(id)
     expect(router.forgetSavedSdkSession).toHaveBeenCalledTimes(2)
+  })
+
+  it("removes the persisted conversation draft when deleting a session", async () => {
+    const conversations = new MemoryNamespace<ConversationEntryV1>("conversations")
+    const id = conversationId("local", "s1", "active")
+    await conversations.upsert({
+      id,
+      schemaVersion: 1,
+      projectId: "project-1",
+      sessionKey: "s1",
+      platform: "local",
+      name: "s1",
+      active: true,
+      history: [],
+      createdAt: fixedNow().toISOString(),
+      updatedAt: fixedNow().toISOString(),
+    })
+    const removeConversation = vi.fn(async () => undefined)
+    const service = new AgentRuntimeService({
+      projectId: "project-1",
+      workDir: "/repo",
+      conversations,
+      providerService: new FakeProviderService("anthropic", {}) as unknown as ProviderService,
+      conversationDrafts: { removeConversation } as unknown as AgentConversationDraftService,
+      now: fixedNow,
+    })
+
+    await service.deleteSession(id)
+
+    expect(removeConversation).toHaveBeenCalledWith(id)
+  })
+
+  it("does not read or save drafts for a missing conversation", async () => {
+    const conversations = new MemoryNamespace<ConversationEntryV1>("conversations")
+    const load = vi.fn(async () => ({
+      text: "restored",
+      draftScopeId: "scope-1",
+      attachments: [],
+      updatedAt: "2026-12-08T00:00:00.000Z",
+    }))
+    const save = vi.fn(async () => ({ persisted: true as const }))
+    const service = new AgentRuntimeService({
+      projectId: "project-1",
+      workDir: "/repo",
+      conversations,
+      providerService: new FakeProviderService("anthropic", {}) as unknown as ProviderService,
+      conversationDrafts: { load, save } as unknown as AgentConversationDraftService,
+      now: fixedNow,
+    })
+
+    await expect(service.loadConversationDraft({
+      conversationId: "missing",
+      sessionKey: "s1",
+    })).resolves.toEqual({
+      text: "",
+      draftScopeId: null,
+      attachments: [],
+      updatedAt: null,
+    })
+    await expect(service.saveConversationDraft({
+      conversationId: "missing",
+      sessionKey: "s1",
+      text: "content",
+      draftScopeId: "scope-1",
+      attachmentIds: [],
+      clientUpdatedAt: "2026-12-08T00:00:00.000Z",
+    })).resolves.toEqual({ persisted: false, reason: "conversation-missing" })
+    expect(load).not.toHaveBeenCalled()
+    expect(save).not.toHaveBeenCalled()
   })
 
   it("deleteSession resolves queued sends for a busy conversation", async () => {

@@ -7,6 +7,11 @@ export { mailSchemas, type MailRecord, type MailEntity } from "./mail"
 import { agentGeneratedUiStateSchema } from "./agent-generated-ui"
 export { agentTaskProgressSchema, type AgentTaskProgressEntryV1 } from "./agent-task-progress"
 import { agentTaskProgressSchema } from "./agent-task-progress"
+export {
+  agentConversationDraftsSchema,
+  type AgentConversationDraftEntryV1,
+} from "./agent-conversation-drafts"
+import { agentConversationDraftsSchema } from "./agent-conversation-drafts"
 /**
  * Phase 0.2 — Schema barrel.
  *
@@ -334,6 +339,7 @@ export const allSchemas: readonly NamespaceSchema<unknown>[] = [
   agentGeneratedUiStateSchema,
   agentShareImagesSchema,
   agentTaskProgressSchema,
+  agentConversationDraftsSchema,
   systemNotifierSettingsSchemaDefinition,
   updateInstallRecoverySchema,
   terminalAgentNotificationSettingsSchemaDefinition,

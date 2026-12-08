@@ -122,6 +122,7 @@ describe("Phase 0.2 schema registration (T2.8 + T2.9)", () => {
         "agent.command-settings",
         "agent.commands",
         "agent.compress_state",
+        "agent.conversation-drafts",
         "agent.artifacts",
         "agent.events",
         "agent.file-checkpoints",

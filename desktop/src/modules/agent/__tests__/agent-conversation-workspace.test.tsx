@@ -9,6 +9,7 @@ import type { SynapseAgentPublishedCommand, SynapseAgentSessionSummary } from "@
 import type { SynapseProjectConfig } from "@/types/config"
 import { AgentConversationWorkspace } from "../components/agent-conversation-workspace"
 import type { AgentConversationWorkspaceController } from "../components/agent-conversation-workspace"
+import { resetAgentConversationDraftCacheForTests } from "../hooks/use-agent-conversation-draft"
 
 const mocks = vi.hoisted(() => ({
   referenceActions: {
@@ -117,6 +118,7 @@ const session: SynapseAgentSessionSummary = {
 let roots: Root[] = []
 
 beforeEach(() => {
+  resetAgentConversationDraftCacheForTests()
   mocks.timelineProps.length = 0
   mocks.composerProps.length = 0
   mocks.config.agent.recentSlashSkills = []
@@ -462,11 +464,14 @@ describe("AgentConversationWorkspace", () => {
     expect(container.textContent).not.toContain("待回答 1")
   })
 
-  it("clears an unsent draft when switching conversations", async () => {
+  it("restores an unsent draft when switching back to a conversation", async () => {
     const container = document.createElement("div")
     document.body.appendChild(container)
     const root = createRoot(container)
     roots.push(root)
+
+    const firstTarget = { projectId: "project-1", conversationId: "conversation-1", sessionKey: "local:renderer" }
+    const secondTarget = { projectId: "project-1", conversationId: "conversation-2", sessionKey: "local:conversation-2" }
 
     await act(async () => {
       root.render(workspaceElement({ mode: "embedded" }))
@@ -476,25 +481,30 @@ describe("AgentConversationWorkspace", () => {
     })
     expect(mocks.composerProps.at(-1)?.draft).toBe("conversation-one-draft")
 
+    const secondSession: SynapseAgentSessionSummary = {
+      ...session,
+      id: "conversation-2",
+      sessionKey: "local:conversation-2",
+      name: "第二个会话",
+    }
     await act(async () => {
       root.render(workspaceElement({
         mode: "embedded",
-        session: {
-          ...session,
-          id: "conversation-2",
-          sessionKey: "local:conversation-2",
-          name: "第二个会话",
-        },
-        target: {
-          projectId: "project-1",
-          conversationId: "conversation-2",
-          sessionKey: "local:conversation-2",
-        },
+        session: secondSession,
+        target: secondTarget,
       }))
       await Promise.resolve()
     })
-
     expect(mocks.composerProps.at(-1)?.draft).toBe("")
+
+    await act(async () => {
+      root.render(workspaceElement({
+        mode: "embedded",
+        target: firstTarget,
+      }))
+      await Promise.resolve()
+    })
+    expect(mocks.composerProps.at(-1)?.draft).toBe("conversation-one-draft")
   })
 
   it("shows the fixed persona name in the conversation header", () => {

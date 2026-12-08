@@ -306,6 +306,7 @@
 
 - Agent 会话基于内置“本地对话”工作区或已配置项目，新会话绑定 `agentType`；运行状态按 conversation 隔离，同项目多会话不得共享队列、busy 或 live session。
 - Agent 大型文本工具结果属于会话私有 artifact：正文只写入主进程受控目录和 `agent.artifacts` 元数据，SDK 仅可读，Renderer、普通对话导出、MCP、Workflow 与公开 capability 均不得获得正文读取入口；删除会话时同步清理。
+- Agent 未发送草稿按 `projectId + conversationId + sessionKey` 保存在本机 `agent.conversation-drafts`，只保存文字、`draftScopeId` 与附件 ID，不进入配置备份、云端或其它设备；发送成功后删除，恢复时丢弃已过期、缺失或不属于同一草稿的附件，删除会话时同步清理草稿行与暂存附件。
 - Agent 对话深度链接只通过既有 Agent System App 的导航能力定位本机 DataRepository 中的对话，唯一格式为 `synapse://threads/<thread-id>`。路径只包含从项目与内部对话 ID 确定性派生的短校验定位符主体；主进程通过有界摘要扫描跨项目解析唯一目标。不得注册或解析旧 `synapse://app/agent/open?projectId=...&conversationId=...` 入口。链接不得包含标题、session key、消息正文、密钥或授权。MCP 首次调用必须允许把完整 `deepLink` 交给 Synapse 解析，后续使用返回的 `projectId + conversationRef`，不得要求 Agent 拆解或重写内部 ID。
 - Agent Conversation MCP 的读取与协作控制集中在独立主进程服务，不得通过数据库旁路驱动 Agent Runtime。所有来源可读，只有 `local` / `local-renderer` 用户对话可控制；发送异步接纳，steer/停止/强停/权限响应使用精确回合与请求校验，且继续经过 `PermissionGuard` 与无正文审计。该能力不得新增第二个 System App、Dock、Workflow/Automation 节点或 Deep Link action。
 - persona 是 conversation 级固定身份，只能在新建对话时选择，创建后不得在 composer、IPC 或 live session 切换。

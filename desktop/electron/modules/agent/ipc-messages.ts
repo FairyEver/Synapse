@@ -71,7 +71,7 @@ function isAbsoluteAttachmentPath(value: string): boolean {
   return value.startsWith("/") && !value.startsWith("//")
 }
 
-const attachmentRefSchema = z.discriminatedUnion("kind", [
+export const attachmentRefSchema = z.discriminatedUnion("kind", [
   z.object({
     version: z.literal(2), attachmentId: z.string().min(1), kind: z.literal("image"), name: z.string(),
     byteSize: z.number().int().nonnegative(), mimeType: agentImageMimeTypeSchema,

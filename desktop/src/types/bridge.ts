@@ -806,6 +806,18 @@ export type SynapseAgentAttachmentSelectionResult = {
   readonly rejectedCount: number
 }
 
+export type SynapseAgentConversationDraftSnapshot = {
+  readonly text: string
+  readonly draftScopeId: string | null
+  readonly attachments: readonly AgentAttachmentRef[]
+  readonly updatedAt: string | null
+}
+
+export type SynapseAgentConversationDraftSaveResult = {
+  readonly persisted: boolean
+  readonly reason?: "stale" | "too-large" | "conversation-missing" | "unavailable"
+}
+
 export type ModelPriceRule = {
   readonly id: string
   readonly modelPattern: string
@@ -1829,6 +1841,20 @@ export type SynapseBridge = {
     releaseAttachments: (
       args: { projectId: string; draftScopeId: string; attachmentIds: readonly string[] },
     ) => Promise<{ releasedCount: number }>
+    getConversationDraft: (
+      args: { projectId: string; conversationId: string; sessionKey: string },
+    ) => Promise<SynapseAgentConversationDraftSnapshot>
+    saveConversationDraft: (
+      args: {
+        projectId: string
+        conversationId: string
+        sessionKey: string
+        text: string
+        draftScopeId: string
+        attachmentIds: readonly string[]
+        clientUpdatedAt: string
+      },
+    ) => Promise<SynapseAgentConversationDraftSaveResult>
     listPendingPermissions: (projectId: string) => Promise<SynapseAgentPendingPermission[]>
     respondPermission: (
       args: {

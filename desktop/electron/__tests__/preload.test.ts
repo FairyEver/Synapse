@@ -1464,6 +1464,43 @@ describe("preload bridge", () => {
     expect(serializedLog).not.toContain("agent-content-secret")
   })
 
+  it("forwards conversation draft requests and keeps draft text out of failure logs", async () => {
+    const bridge = await loadPreloadBridge()
+    electronMock.ipcRenderer.invoke.mockResolvedValueOnce({
+      text: "",
+      draftScopeId: null,
+      attachments: [],
+      updatedAt: null,
+    })
+    const target = { projectId: "project-1", conversationId: "conv-1", sessionKey: "local:renderer" }
+    await expect(bridge.agent.getConversationDraft(target)).resolves.toMatchObject({ text: "" })
+    expect(electronMock.ipcRenderer.invoke).toHaveBeenCalledWith(
+      "synapse:app:agent:operation:get_conversation_draft",
+      target,
+    )
+
+    const failure = new Error("save unavailable")
+    electronMock.ipcRenderer.invoke.mockImplementation((channel: string) => (
+      channel === "synapse:app:agent:operation:save_conversation_draft"
+        ? Promise.reject(failure)
+        : Promise.resolve(undefined)
+    ))
+    await expect(bridge.agent.saveConversationDraft({
+      ...target,
+      text: "未发送的敏感内容",
+      draftScopeId: "scope-1",
+      attachmentIds: ["attachment-1"],
+      clientUpdatedAt: "2026-12-08T00:00:00.000Z",
+    })).rejects.toThrow("save unavailable")
+
+    const logCall = electronMock.ipcRenderer.invoke.mock.calls.find(([channel]) =>
+      channel === "synapse:app:log:entry:write")
+    const serializedLog = JSON.stringify(logCall?.[1])
+    expect(serializedLog).toContain("app.agent.operation.save_conversation_draft")
+    expect(serializedLog).not.toContain("未发送的敏感内容")
+    expect(serializedLog).toContain('"textLength":8')
+  })
+
   it("redacts workflow definition and params content when runDefinition IPC fails", async () => {
     const bridge = await loadPreloadBridge()
     const failure = new Error("workflow unavailable")
