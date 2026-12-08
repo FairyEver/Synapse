@@ -832,6 +832,10 @@ describe('DriveCommentsRail', () => {
     expect(threadCard('thread-1').className).toContain('bg-surface')
     expect(threadCard('thread-1').className).toContain('ring-inset')
     expect(threadCard('thread-1').className).toContain('ring-accent')
+    expect(
+      threadCard('thread-1').querySelector('[data-drive-annotation-comment-id]')
+        ?.className
+    ).toContain('focus-visible:outline-none')
     expect(threadCard('thread-1').querySelector('.bg-amber-400')).toBeNull()
     expect(buttonWithText('回复').className).toContain('button--ghost')
     expect(buttonWithText('回复').className).toContain('button')

@@ -1160,7 +1160,9 @@ function CommentView({
       ref={elementRef}
       tabIndex={-1}
       data-drive-annotation-comment-id={comment.id}
-      className='group/comment'
+      // The pending-discussion locator focuses this container; the thread card
+      // already carries the accent highlight, so suppress the UA focus ring here.
+      className='group/comment focus-visible:outline-none'
     >
       <div className='flex items-start gap-2.5'>
         <Avatar className='size-6'>
