@@ -266,6 +266,7 @@ export function DriveMDXeditorRenderer({
     projection: preview.markdownProjection,
     imagePreviewUrls: relativeImagePreviewUrls,
     sourceMode,
+    isClean: !dirty,
     stateResetKey: initialText,
     preserveStateOnReset: saveAcknowledged,
   })

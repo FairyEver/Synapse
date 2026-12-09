@@ -570,7 +570,7 @@ function DriveMarkdownBody({
   }, [liveCollaboration.state?.messageRevision])
   useLayoutEffect(() => {
     measureAnnotationLayout()
-  }, [commentsOpen, measureAnnotationLayout, outlineOpen, widthMode])
+  }, [commentsOpen, isCompact, measureAnnotationLayout, outlineOpen, widthMode])
   useEffect(() => {
     const root = bodyRef.current
     if (!root || typeof ResizeObserver === 'undefined') return
@@ -594,7 +594,7 @@ function DriveMarkdownBody({
       root.removeEventListener('scroll', scheduleMeasurement, true)
       if (frame !== null) window.cancelAnimationFrame(frame)
     }
-  }, [measureAnnotationLayout])
+  }, [isCompact, measureAnnotationLayout])
   useEffect(() => {
     if (
       isCompact ||
@@ -818,10 +818,10 @@ function DriveMarkdownBody({
     }
   }, [canCreateAnnotation, syncSelectionActionFromCurrentSelection])
   useEffect(() => {
-    const root = bodyRef.current
-    if (!root) return
-    const syncTextSelectionState = () =>
-      setTextSelectionActive(hasSelectionWithin(root))
+    const syncTextSelectionState = () => {
+      const root = bodyRef.current
+      setTextSelectionActive(root ? hasSelectionWithin(root) : false)
+    }
     document.addEventListener('selectionchange', syncTextSelectionState)
     return () =>
       document.removeEventListener('selectionchange', syncTextSelectionState)

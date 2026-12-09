@@ -1,9 +1,13 @@
 // @vitest-environment jsdom
 
-import type { DriveAnnotationThreadDto } from '@synapse/shared'
+import type {
+  DriveAnnotationThreadDto,
+  DriveMarkdownProjectionDto,
+} from '@synapse/shared'
 import { describe, expect, it } from 'vitest'
 import {
   createDriveEditorTextModel,
+  findDriveEditorCommentImage,
   initialWorkingRanges,
   mapWorkingRange,
 } from './drive-editor-comment-geometry'
@@ -250,7 +254,155 @@ describe('MDXEditor comment geometry', () => {
     ).get('thread-drift')
     expect(recovered).toEqual({ start: start + 4, end: end + 4 })
   })
+
+  it('marks inline line breaks as measurable and reads CodeMirror cmTile docs when no Lexical map is supplied', () => {
+    const root = document.createElement('div')
+    root.innerHTML = '<p>第一行<br>第二行</p><div class="cm-content"><div class="cm-line">visible-only</div></div><p>尾部</p>'
+    const cmContent = root.querySelector<HTMLElement>('.cm-content') as HTMLElement & {
+      cmTile?: { view: { state: { doc: { toString(): string } } } }
+    }
+    cmContent.cmTile = {
+      view: { state: { doc: { toString: () => 'line-1\nline-2\nline-3' } } },
+    }
+
+    const model = createDriveEditorTextModel(root)
+    expect(model.text).toBe('第一行\n第二行line-1\nline-2\nline-3尾部')
+    const brSegment = model.segments.find((segment) => segment.start === 3 && segment.end === 4)
+    expect(brSegment?.node).toBeNull()
+    expect(brSegment?.unmeasurable).toBe(false)
+    expect(brSegment?.domBoundary).toBeDefined()
+    const codeSegment = model.segments.find((segment) => segment.start === 7)
+    expect(codeSegment?.unmeasurable).toBe(true)
+  })
+
+  it('normalizes empty image title attributes when matching duplicate-src images by unique alt', () => {
+    const root = document.createElement('div')
+    root.innerHTML = [
+      '<img src="/files/asset_dup" alt="" title="">',
+      '<img src="/files/asset_dup" alt="" title="">',
+      '<img src="/files/asset_dup" alt="独立原始图片说明" title="">',
+    ].join('')
+
+    const projection: DriveMarkdownProjectionDto = {
+      parserVersion: 'test',
+      blocks: [],
+      segments: [],
+      images: [
+        {
+          imageId: 'img-empty-1',
+          segmentId: 'seg-1',
+          blockId: 'blk-1',
+          documentIndex: 0,
+          sourceStart: 0,
+          sourceEnd: 50,
+          renderedStart: 0,
+          renderedEnd: 0,
+          source: '/files/asset_dup',
+          resourceKey: 'file:asset_dup',
+          alt: '',
+          title: null,
+        },
+        {
+          imageId: 'img-empty-2',
+          segmentId: 'seg-2',
+          blockId: 'blk-2',
+          documentIndex: 1,
+          sourceStart: 60,
+          sourceEnd: 110,
+          renderedStart: 10,
+          renderedEnd: 10,
+          source: '/files/asset_dup',
+          resourceKey: 'file:asset_dup',
+          alt: '',
+          title: null,
+        },
+        {
+          imageId: 'img-unique-alt',
+          segmentId: 'seg-3',
+          blockId: 'blk-3',
+          documentIndex: 2,
+          sourceStart: 120,
+          sourceEnd: 180,
+          renderedStart: 20,
+          renderedEnd: 28,
+          source: '/files/asset_dup',
+          resourceKey: 'file:asset_dup',
+          alt: '独立原始图片说明',
+          title: null,
+        },
+      ],
+    }
+
+    const uniqueAltThread = imageCommentThread({
+      id: 'thread-img-alt',
+      imageId: 'img-unique-alt',
+      resourceKey: 'file:asset_dup',
+      sourceStart: 120,
+      sourceEnd: 180,
+      alt: '独立原始图片说明',
+    })
+    const duplicateEmptyAltThread = imageCommentThread({
+      id: 'thread-img-dup',
+      imageId: 'img-empty-1',
+      resourceKey: 'file:asset_dup',
+      sourceStart: 0,
+      sourceEnd: 50,
+      alt: '',
+    })
+
+    const matched = findDriveEditorCommentImage(root, uniqueAltThread, projection, new Map())
+    expect(matched?.alt).toBe('独立原始图片说明')
+    expect(findDriveEditorCommentImage(root, duplicateEmptyAltThread, projection, new Map())).toBeNull()
+  })
 })
+
+function imageCommentThread(input: {
+  readonly id: string
+  readonly imageId: string
+  readonly resourceKey: string
+  readonly sourceStart: number
+  readonly sourceEnd: number
+  readonly alt: string
+}): DriveAnnotationThreadDto {
+  return {
+    id: input.id,
+    itemId: 'file',
+    baseVersionId: 'version-1',
+    targetKind: 'image',
+    target: {
+      schemaVersion: 1,
+      kind: 'image',
+      surface: 'markdownRenderedImage',
+      imageId: input.imageId,
+      resourceKey: input.resourceKey,
+      snapshot: { alt: input.alt, src: '/files/asset_dup', title: null },
+      source: { startOffset: input.sourceStart, endOffset: input.sourceEnd },
+    },
+    anchorStatus: 'attached',
+    anchor: {
+      schemaVersion: 2,
+      baseVersionId: 'version-1',
+      selectors: {
+        schemaVersion: 2,
+        kind: 'image',
+        identity: { imageId: input.imageId, resourceKey: input.resourceKey },
+        position: { start: input.sourceStart, end: input.sourceEnd },
+      },
+      positionStatus: 'attached',
+      quoteStatus: 'exact',
+      resolvedSourceRange: { start: input.sourceStart, end: input.sourceEnd },
+      resolvedRenderedRange: null,
+      confidence: 1,
+      lastResolvedVersionId: 'version-1',
+    },
+    author: { id: 'user-1', email: null, handle: 'author' },
+    comments: [],
+    createdAt: '2026-09-01T00:00:00.000Z',
+    updatedAt: '2026-09-01T00:00:00.000Z',
+    status: 'open',
+    permissions: { canDelete: true, canChangeStatus: true },
+  } as DriveAnnotationThreadDto
+}
 
 function commentThread(input: {
   readonly exact: string

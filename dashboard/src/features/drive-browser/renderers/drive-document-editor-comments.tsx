@@ -80,6 +80,7 @@ export function useDriveDocumentEditorComments({
   projection,
   imagePreviewUrls,
   sourceMode,
+  isClean,
   stateResetKey,
   preserveStateOnReset,
 }: {
@@ -89,6 +90,7 @@ export function useDriveDocumentEditorComments({
   readonly projection?: DriveMarkdownProjectionDto | null
   readonly imagePreviewUrls: ReadonlyMap<string, string | null>
   readonly sourceMode: boolean
+  readonly isClean?: boolean
   readonly stateResetKey: string
   readonly preserveStateOnReset: boolean
 }) {
@@ -181,6 +183,7 @@ export function useDriveDocumentEditorComments({
     scrollRef: editorContainerRef,
     contentHostRef: editorContentHostRef,
     codeBlockTextReaderRef,
+    isClean,
   }
   const { geometry, notifyEditorUpdate, scheduleGeometry } =
     useDriveEditorCommentGeometry(geometryInput)

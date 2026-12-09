@@ -213,16 +213,98 @@ describe('useDriveEditorCommentGeometry', () => {
     expect(observer.observedTargets.length).toBe(observedTargetCount)
     expect(resultElement().dataset.anchors).toBe('thread-after-code:110')
   })
+
+  it('measures comments spanning inline <br> elements and re-seeds clean documents after async decorator hydration', async () => {
+    const frames = new Map<number, FrameRequestCallback>()
+    let nextFrameId = 1
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      const id = nextFrameId
+      nextFrameId += 1
+      frames.set(id, callback)
+      return id
+    })
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      frames.delete(id)
+    })
+    vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(function () {
+      return [rect({ top: 140, left: 20, width: 100, height: 18 })] as unknown as DOMRectList
+    })
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      function () {
+        if (this.hasAttribute('data-test-scroll'))
+          return rect({ top: 10, left: 0, width: 600, height: 400 })
+        if (this.hasAttribute('data-test-host'))
+          return rect({ top: 10, left: 0, width: 600, height: 300 })
+        return rect({})
+      }
+    )
+
+    // Exact quote "目标" appears twice; thread-2 has stale context, so it only matches
+    // once the async image decorator hydrates "示意图" (3 chars) and aligns offset to 11..13.
+    const repeatedThread: DriveAnnotationThreadDto = {
+      ...commentThread('thread-repeat', { start: 11, end: 13 }, '目标'),
+      target: {
+        schemaVersion: 1,
+        kind: 'textRange',
+        surface: 'markdownRenderedText',
+        range: { start: 11, end: 13 },
+        quote: { exact: '目标', prefix: '旧前缀', suffix: '旧后缀' },
+      },
+      anchor: {
+        ...commentThread('thread-repeat', { start: 11, end: 13 }, '目标').anchor!,
+        selectors: {
+          schemaVersion: 2,
+          kind: 'textRange',
+          position: { start: 11, end: 13 },
+          quote: { exact: '目标', prefix: '旧前缀', suffix: '旧后缀' },
+        },
+      },
+    }
+    const brThread = commentThread('thread-br', { start: 15, end: 22 }, '第一行\n第二行')
+
+    renderHook([repeatedThread, brThread], {
+      isClean: true,
+      customContent: (
+        <>
+          <span data-lexical-decorator='true' data-test-img-portal='true' />
+          <p>甲目标乙丙新前缀目标新后缀</p>
+          <p>第一行<br />第二行</p>
+        </>
+      ),
+    })
+    await flushFrames(frames)
+
+    // Before portal hydrates, "示意图" (3 chars) is missing -> offset drifted by -3
+    expect(resultElement().dataset.anchors).toBe('thread-repeat:null,thread-br:130')
+
+    // Async React portal mounts <img alt="示意图"> inside the empty decorator span
+    await act(async () => {
+      const portal = document.querySelector('[data-test-img-portal="true"]')!
+      const img = document.createElement('img')
+      img.src = '/asset.png'
+      img.alt = '示意图'
+      portal.append(img)
+      await Promise.resolve()
+    })
+    await flushFrames(frames)
+
+    // Clean document re-seeds working ranges on hydration -> both threads positioned
+    expect(resultElement().dataset.anchors).toBe('thread-repeat:130,thread-br:130')
+  })
 })
 
 function GeometryHarness({
   threads,
   withCodeMirror = false,
   codeBlockReader = null,
+  isClean,
+  customContent,
 }: {
   readonly threads: readonly DriveAnnotationThreadDto[]
   readonly withCodeMirror?: boolean
   readonly codeBlockReader?: DriveEditorCodeBlockTextReader | null
+  readonly isClean?: boolean
+  readonly customContent?: React.ReactNode
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const contentHostRef = useRef<HTMLDivElement | null>(null)
@@ -240,6 +322,7 @@ function GeometryHarness({
     scrollRef,
     contentHostRef,
     ...(codeBlockReader ? { codeBlockTextReaderRef } : {}),
+    ...(isClean !== undefined ? { isClean } : {}),
   })
   const anchors = Object.entries(geometry.anchorTopByThreadId)
     .map(([threadId, top]) => `${threadId}:${top}`)
@@ -248,19 +331,23 @@ function GeometryHarness({
     <div ref={scrollRef} data-test-scroll='true'>
       <div ref={contentHostRef} data-test-host='true'>
         <div className='drive-mdxeditor-content'>
-          {withCodeMirror ? (
+          {customContent ?? (
             <>
-              <img src='/asset.png' alt='' />
-              <div data-test-codeblock='true'>
-                <div className='cm-editor'>
-                  <div className='cm-content'>
-                    <div className='cm-line'>line-1</div>
+              {withCodeMirror ? (
+                <>
+                  <img src='/asset.png' alt='' />
+                  <div data-test-codeblock='true'>
+                    <div className='cm-editor'>
+                      <div className='cm-content'>
+                        <div className='cm-line'>line-1</div>
+                      </div>
+                    </div>
                   </div>
-                </div>
-              </div>
+                </>
+              ) : null}
+              Notes
             </>
-          ) : null}
-          Notes
+          )}
         </div>
       </div>
       <output data-test-result='true' data-anchors={anchors} />
@@ -273,6 +360,8 @@ function renderHook(
   options?: {
     readonly withCodeMirror?: boolean
     readonly codeBlockReader?: DriveEditorCodeBlockTextReader | null
+    readonly isClean?: boolean
+    readonly customContent?: React.ReactNode
   }
 ) {
   host = document.createElement('div')
@@ -284,6 +373,8 @@ function renderHook(
         threads={threads}
         withCodeMirror={options?.withCodeMirror}
         codeBlockReader={options?.codeBlockReader}
+        isClean={options?.isClean}
+        customContent={options?.customContent}
       />
     )
   )

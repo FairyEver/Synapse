@@ -13,11 +13,31 @@ export const DRIVE_EDITOR_COMMENT_IGNORED_SELECTOR = [
 
 type TextRange = { readonly start: number; readonly end: number }
 
+type DriveEditorDomBoundary = {
+  readonly parent: Node
+  readonly startOffset: number
+  readonly endOffset: number
+}
+
 type DriveEditorTextSegment = {
   readonly start: number
   readonly end: number
   readonly node: Text | null
   readonly utf16Offsets: readonly number[]
+  readonly unmeasurable?: boolean
+  readonly domBoundary?: DriveEditorDomBoundary
+}
+
+type CodeMirrorContentElement = HTMLElement & {
+  readonly cmTile?: {
+    readonly view?: {
+      readonly state?: {
+        readonly doc?: {
+          toString(): string
+        }
+      }
+    }
+  }
 }
 
 export type DriveEditorCommentOverlayRect = {
@@ -47,6 +67,7 @@ export type DriveEditorCommentGeometryInput = {
   readonly scrollRef: RefObject<HTMLDivElement | null>
   readonly contentHostRef: RefObject<HTMLDivElement | null>
   readonly codeBlockTextReaderRef?: RefObject<DriveEditorCodeBlockTextReader | null>
+  readonly isClean?: boolean
 }
 
 const EMPTY_GEOMETRY: DriveEditorCommentGeometry = {
@@ -98,7 +119,7 @@ export function useDriveEditorCommentGeometry(input: DriveEditorCommentGeometryI
       const nextModel = createDriveEditorTextModel(contentRoot, codeBlockTextByElement)
       observeContentImages(contentRoot, resizeObserverRef.current, observedImagesRef.current)
       const previousText = previousTextRef.current
-      if (previousText === null) {
+      if (previousText === null || (current.isClean && previousText !== nextModel.text)) {
         workingRangesRef.current = initialWorkingRanges(current.threads, nextModel.text)
       } else if (previousText !== nextModel.text) {
         workingRangesRef.current = mapWorkingRanges(previousText, nextModel.text, workingRangesRef.current)
@@ -257,10 +278,23 @@ export function createDriveEditorTextModel(
     values.push(value)
     cursor += length
   }
-  const appendSynthetic = (value: string) => {
+  const appendSynthetic = (
+    value: string,
+    options?: {
+      readonly unmeasurable?: boolean
+      readonly domBoundary?: DriveEditorDomBoundary
+    },
+  ) => {
     if (!value) return
     const length = codePointLength(value)
-    segments.push({ start: cursor, end: cursor + length, node: null, utf16Offsets: [] })
+    segments.push({
+      start: cursor,
+      end: cursor + length,
+      node: null,
+      utf16Offsets: [],
+      unmeasurable: options?.unmeasurable ?? true,
+      ...(options?.domBoundary ? { domBoundary: options.domBoundary } : {}),
+    })
     values.push(value)
     cursor += length
   }
@@ -288,10 +322,18 @@ export function createDriveEditorTextModel(
     }
     if (node.tagName === 'BR') {
       if (isEditorPlaceholderBreak(node)) return
-      appendSynthetic('\n')
+      appendSynthetic('\n', {
+        unmeasurable: false,
+        domBoundary: elementDomBoundary(node) ?? undefined,
+      })
       return
     }
     if (node.classList.contains('cm-content')) {
+      const codeMirrorDoc = (node as CodeMirrorContentElement).cmTile?.view?.state?.doc?.toString()
+      if (typeof codeMirrorDoc === 'string') {
+        appendSynthetic(normalizeAnnotationText(codeMirrorDoc))
+        return
+      }
       const lines = Array.from(node.querySelectorAll<HTMLElement>(':scope > .cm-line'))
       appendSynthetic(lines.map((line) => line.textContent ?? '').join('\n'))
       return
@@ -761,19 +803,48 @@ function measureGeometry(input: {
   }
 }
 
+function elementDomBoundary(element: Element): DriveEditorDomBoundary | null {
+  const parent = element.parentNode
+  if (!parent) return null
+  const index = Array.prototype.indexOf.call(parent.childNodes, element) as number
+  if (index < 0) return null
+  return { parent, startOffset: index, endOffset: index + 1 }
+}
+
 function measureTextRange(model: DriveEditorTextModel, range: TextRange): readonly DOMRect[] {
   const start = findBoundary(model.segments, range.start, 'start')
   const end = findBoundary(model.segments, range.end, 'end')
-  if (!start || !end || !start.segment.node || !end.segment.node) return []
+  if (!start || !end) return []
   for (let index = start.index; index <= end.index; index += 1) {
     const segment = model.segments[index]!
-    if (segment.node === null && segment.start < range.end && segment.end > range.start) return []
+    if (segment.unmeasurable && segment.start < range.end && segment.end > range.start) return []
   }
+  const startPoint = resolveSegmentDomPoint(start.segment, start.offset, 'start')
+  const endPoint = resolveSegmentDomPoint(end.segment, end.offset, 'end')
+  if (!startPoint || !endPoint) return []
 
   const domRange = document.createRange()
-  domRange.setStart(start.segment.node, start.segment.utf16Offsets[start.offset] ?? 0)
-  domRange.setEnd(end.segment.node, end.segment.utf16Offsets[end.offset] ?? end.segment.node.length)
+  domRange.setStart(startPoint.node, startPoint.offset)
+  domRange.setEnd(endPoint.node, endPoint.offset)
   return Array.from(domRange.getClientRects()).filter((rect) => rect.width > 0 && rect.height > 0)
+}
+
+function resolveSegmentDomPoint(
+  segment: DriveEditorTextSegment,
+  offset: number,
+  bias: 'start' | 'end',
+): { readonly node: Node; readonly offset: number } | null {
+  if (segment.node) {
+    const fallback = bias === 'start' ? 0 : segment.node.length
+    return { node: segment.node, offset: segment.utf16Offsets[offset] ?? fallback }
+  }
+  if (!segment.unmeasurable && segment.domBoundary) {
+    return {
+      node: segment.domBoundary.parent,
+      offset: offset === 0 ? segment.domBoundary.startOffset : segment.domBoundary.endOffset,
+    }
+  }
+  return null
 }
 
 function findBoundary(
@@ -859,7 +930,7 @@ function sameProjectedImageDescriptor(
   const rightSource = imagePreviewUrls.get(right.source) ?? right.source
   return sameImageSourceValue(leftSource, rightSource)
     && left.alt === right.alt
-    && left.title === right.title
+    && normalizeImageTitle(left.title) === normalizeImageTitle(right.title)
 }
 
 function sameProjectedImage(
@@ -871,7 +942,11 @@ function sameProjectedImage(
   const previewSource = imagePreviewUrls.get(projected.source) ?? projected.source
   return sameImageSource(image, previewSource)
     && image.alt === projected.alt
-    && image.getAttribute('title') === projected.title
+    && normalizeImageTitle(image.getAttribute('title')) === normalizeImageTitle(projected.title)
+}
+
+function normalizeImageTitle(value: string | null | undefined): string | null {
+  return value ? value : null
 }
 
 function sameImageSource(image: HTMLImageElement, expected: string): boolean {
