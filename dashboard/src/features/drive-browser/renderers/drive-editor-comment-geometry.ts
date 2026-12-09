@@ -318,6 +318,7 @@ export function createDriveEditorTextModel(
       || node.getAttribute('aria-hidden') === 'true'
       || node.tagName === 'TEXTAREA'
       || node.classList.contains('cm-gutters')
+      || node.classList.contains('ProseMirror-separator')
       || isIgnoredEditorCommentElement(node)
     ) return
     if (node instanceof HTMLImageElement) {
@@ -387,6 +388,7 @@ function isInsideCodeMirror(target: Node): boolean {
 }
 
 function isEditorPlaceholderBreak(node: HTMLElement): boolean {
+  if (node.classList.contains('ProseMirror-trailingBreak')) return true
   const parent = node.parentElement
   if (!parent || !PLACEHOLDER_BREAK_BLOCK_TAGS.has(parent.tagName)) return false
   if (!node.nextSibling && node.previousSibling instanceof HTMLElement

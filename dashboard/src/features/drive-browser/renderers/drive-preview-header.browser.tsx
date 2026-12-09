@@ -185,9 +185,11 @@ describe.each([
         expect(title.scrollWidth).toBeGreaterThan(title.clientWidth)
         expect(getComputedStyle(title).textOverflow).toBe('ellipsis')
         const rendererGroup = menu.querySelector('[role="group"][aria-label="打开方式"]')!
-        expect(rendererGroup).not.toBeNull()
-        expect(rendererGroup.querySelectorAll('[role="menuitemradio"]')).toHaveLength(3)
-        expect(rendererGroup.querySelector('[aria-checked="true"]')?.textContent).toBe('预览')
+        await assertRendererMenuGeometry({
+          menu,
+          expectedLabels: ['预览', 'TipTap', 'MDXeditor', '代码'],
+          selectedLabel: '预览',
+        })
         const commandLabel = menu.querySelector('[role="menuitem"] [data-slot="label"]')!
         for (const label of rendererGroup.querySelectorAll('[data-slot="label"]')) {
           expect(Math.abs(label.getBoundingClientRect().left - commandLabel.getBoundingClientRect().left)).toBeLessThan(1)
@@ -210,12 +212,91 @@ describe.each([
         const rendererTrigger = [...document.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.trim() === '打开方式')!
         rendererTrigger.focus()
         await userEvent.keyboard('{Enter}')
-        await waitForElement('[role="menu"]')
+        const rendererMenu = await waitForElement('[role="menu"]')
+        await assertRendererMenuGeometry({
+          menu: rendererMenu,
+          expectedLabels: ['预览', 'TipTap', 'MDXeditor', '代码'],
+          selectedLabel: '预览',
+        })
         await userEvent.keyboard('{End}{Enter}')
         expect(onRendererChange).toHaveBeenCalledExactlyOnceWith('code')
       }
     } finally {
       await screen.unmount()
+    }
+  })
+
+  it('displays TipTap as selectable for pure .md and omits TipTap for .mdx without clipping', async () => {
+    await page.viewport(mode === 'compact' ? 390 : 1440, 900)
+    const onRendererChange = vi.fn()
+    const mdScreen = await render(
+      <div className={widthClass}>
+        <FilePreviewLayout>
+          <DrivePreviewHeader
+            snapshot={snapshot()}
+            rendererItems={[]}
+            rendererOptions={[]}
+            selectedRendererId='tiptap'
+            onRendererChange={onRendererChange}
+            onOpenVersions={vi.fn()}
+          />
+        </FilePreviewLayout>
+      </div>
+    )
+    try {
+      await expect.poll(() => document.querySelector('[data-file-preview-header]')?.getAttribute('data-file-preview-header')).toBe(mode)
+      const trigger = mode === 'compact'
+        ? document.querySelector<HTMLButtonElement>('button[aria-label="更多操作"]')!
+        : [...document.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.trim() === '打开方式')!
+      await userEvent.click(trigger)
+      const menu = await waitForElement('[role="menu"]')
+      await assertRendererMenuGeometry({
+        menu,
+        expectedLabels: ['预览', 'TipTap', 'MDXeditor', '代码'],
+        selectedLabel: 'TipTap',
+      })
+      await userEvent.click(menuItem('MDXeditor'))
+      expect(onRendererChange).toHaveBeenCalledExactlyOnceWith('mdxeditor')
+      await expect.poll(() => document.querySelector('[role="menu"]')).toBeNull()
+    } finally {
+      await mdScreen.unmount()
+      await page.viewport(1440, 900)
+    }
+
+    await page.viewport(mode === 'compact' ? 390 : 1440, 900)
+    const base = snapshot()
+    const mdxScreen = await render(
+      <div className={widthClass}>
+        <FilePreviewLayout>
+          <DrivePreviewHeader
+            snapshot={{
+              ...base,
+              current: { ...base.current, name: 'guide.mdx' },
+            }}
+            rendererItems={[]}
+            rendererOptions={[]}
+            selectedRendererId='mdxeditor'
+            onRendererChange={vi.fn()}
+            onOpenVersions={vi.fn()}
+          />
+        </FilePreviewLayout>
+      </div>
+    )
+    try {
+      await expect.poll(() => document.querySelector('[data-file-preview-header]')?.getAttribute('data-file-preview-header')).toBe(mode)
+      const trigger = mode === 'compact'
+        ? document.querySelector<HTMLButtonElement>('button[aria-label="更多操作"]')!
+        : [...document.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.trim() === '打开方式')!
+      await userEvent.click(trigger)
+      const menu = await waitForElement('[role="menu"]')
+      await assertRendererMenuGeometry({
+        menu,
+        expectedLabels: ['预览', 'MDXeditor', '代码'],
+        selectedLabel: 'MDXeditor',
+      })
+    } finally {
+      await mdxScreen.unmount()
+      await page.viewport(1440, 900)
     }
   })
 
@@ -243,8 +324,12 @@ describe.each([
         : [...document.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.trim() === '打开方式')!
       await userEvent.click(trigger)
       const menu = await waitForElement('[role="menu"]')
-      const disabled = menu.querySelector('[role="menuitemradio"][aria-disabled="true"]')!
-      expect(disabled.querySelector('[data-slot="description"]')?.textContent).toBe('超过富文本限制')
+      const disabledItems = [...menu.querySelectorAll<HTMLElement>('[role="menuitemradio"][aria-disabled="true"]')]
+      expect(disabledItems).toHaveLength(2)
+      expect(disabledItems.map((item) => item.querySelector('[data-slot="label"]')?.textContent?.trim())).toEqual(['TipTap', 'MDXeditor'])
+      for (const disabled of disabledItems) {
+        expect(disabled.querySelector('[data-slot="description"]')?.textContent).toBe('超过富文本限制')
+      }
       menuItem('预览').focus()
       await userEvent.keyboard('{ArrowDown}')
       expect(document.activeElement?.textContent).toBe('代码')
@@ -256,6 +341,59 @@ describe.each([
     }
   })
 })
+
+async function assertRendererMenuGeometry({
+  menu,
+  expectedLabels,
+  selectedLabel,
+}: {
+  readonly menu: HTMLElement
+  readonly expectedLabels: readonly string[]
+  readonly selectedLabel: string
+}): Promise<void> {
+  const popover = menu.closest<HTMLElement>('[data-slot="dropdown-popover"]')!
+  await Promise.all(popover.getAnimations().map((animation) => animation.finished))
+  await expect.poll(() => popover.hasAttribute('data-entering')).toBe(false)
+
+  const popoverRect = popover.getBoundingClientRect()
+  expect(popoverRect.left).toBeGreaterThanOrEqual(0)
+  expect(popoverRect.right).toBeLessThanOrEqual(window.innerWidth)
+  expect(popoverRect.bottom).toBeLessThanOrEqual(window.innerHeight)
+  expect(popover.scrollWidth).toBeLessThanOrEqual(popover.clientWidth + 1)
+
+  const rendererGroup = menu.querySelector<HTMLElement>('[role="group"][aria-label="打开方式"]')!
+  expect(rendererGroup).not.toBeNull()
+  const radios = [...rendererGroup.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
+  const labels = radios.map((item) => item.querySelector<HTMLElement>('[data-slot="label"]')!)
+  expect(labels.map((label) => label.textContent?.trim())).toEqual(expectedLabels)
+
+  const firstLeft = labels[0]!.getBoundingClientRect().left
+  for (const [index, item] of radios.entries()) {
+    const label = labels[index]!
+    const labelText = label.textContent?.trim()
+    const indicator = item.querySelector<HTMLElement>('[data-slot="menu-item-indicator"]')!
+    expect(indicator).not.toBeNull()
+
+    if (labelText === selectedLabel) {
+      expect(item.getAttribute('aria-checked')).toBe('true')
+      expect(indicator.getAttribute('data-visible')).toBe('true')
+      const svgRect = indicator.querySelector('svg')!.getBoundingClientRect()
+      expect(svgRect.width).toBeGreaterThan(0)
+      expect(svgRect.height).toBeGreaterThan(0)
+    } else {
+      expect(item.getAttribute('aria-checked')).not.toBe('true')
+      expect(indicator.hasAttribute('data-visible')).toBe(false)
+    }
+
+    const itemRect = item.getBoundingClientRect()
+    const labelRect = label.getBoundingClientRect()
+    expect(Math.abs(labelRect.left - firstLeft)).toBeLessThan(1)
+    expect(itemRect.left).toBeGreaterThanOrEqual(popoverRect.left - 0.5)
+    expect(itemRect.right).toBeLessThanOrEqual(popoverRect.right + 0.5)
+    expect(labelRect.right).toBeLessThanOrEqual(itemRect.right + 0.5)
+    expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth + 1)
+  }
+}
 
 function menuItem(label: string) {
   const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"]')].find((element) => element.textContent?.trim() === label)

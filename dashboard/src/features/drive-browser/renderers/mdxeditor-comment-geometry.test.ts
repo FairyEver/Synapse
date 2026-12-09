@@ -52,6 +52,19 @@ describe('MDXEditor comment geometry', () => {
     expect(model.segments.filter((segment) => segment.node === null)).toHaveLength(2)
   })
 
+  it('ignores ProseMirror trailing breaks and separator imgs while keeping real line breaks', () => {
+    const root = document.createElement('div')
+    root.innerHTML = [
+      '<p><span class="node-driveImage"><img src="/a.png" alt="图"></span><img class="ProseMirror-separator" alt=""><br class="ProseMirror-trailingBreak"></p>',
+      '<p>前段<br><br class="ProseMirror-trailingBreak"></p>',
+      '<p>后段</p>',
+    ].join('')
+
+    const model = createDriveEditorTextModel(root)
+
+    expect(model.text).toBe('图前段\n后段')
+  })
+
   it('keeps CodeMirror text in the offset model without exposing a precise DOM range', () => {
     const root = document.createElement('div')
     root.innerHTML = '<p>之前</p><div class="cm-content"><div class="cm-line"><span>const value = 1</span></div><div class="cm-line">return value</div></div><p>之后</p>'

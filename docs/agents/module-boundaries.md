@@ -285,8 +285,8 @@
 - 本地 Markdown/文件夹上传仍将引用图片作为普通用户 Drive 文件并保留相对路径；HTML 及其依赖仍走 Drive 文件或 Site；用户明确要求图床、直链或公开素材时仍创建计入其配额的 `/files/<assetId>`。平台托管文档图片不注册 MCP 上传、列表或管理工具。
 - 独立 HTML 在用户未明确发布整个文件夹时默认 `/share/...`；多文件站点或明确发布文件夹时使用 `/sites/...`。文件夹即使只有 `index.html` 也可发布为 Site；仅指定上传目标文件夹或泛称网站不等于发布整个文件夹。
 - 单文件 HTML 分享预览保留 `allow-same-origin`，允许分享页面使用 `localStorage` / `sessionStorage`；因此它与 Synapse 主站同源，不是账号会话隔离边界，只应分享可信 HTML。
-- 普通 Markdown 正文与文末留言共用 MDXEditor CommonMark 配置，设置 `suppressHtmlProcessing` 关闭 JSX 解析，不为 JSX 预改写比较符、泛型和自动链接。HTML 注释隐藏保留，未知 HTML 以不可执行的源码节点原样往返，不参与评论精确定位；普通图片与 `br` 保留编辑支持。普通 Markdown 保存不得再用 HTML 图片正则改写原文。`.mdx` 继续使用既有 JSX、表达式和 ESM 源码回退路径。
-- Markdown 源文本是协同与版本历史的权威数据。Yjs 更新先进入协同日志，只有检查点进入 `DriveFileVersion`；上传覆盖、历史恢复与 MDXEditor 整文保存必须经过同一 item 级协调器并切换协同代际。
+- 纯 Markdown（非 `.mdx`）在保持「预览」为默认渲染器的同时并行提供「TipTap」与「MDXeditor」编辑器；`.mdx` 继续只提供「预览 / MDXeditor / 代码」，使用既有 JSX、表达式和 ESM 源码回退路径。TipTap 编辑器与 MDXEditor 零代码耦合，基于 `remark` 解析与序列化未建模语法透传节点（Frontmatter、未知 HTML、脚注、引用链接/定义及未知块级/行内节点），未修改顶层块按原始源码切片与分隔符无损回填，仅重序列化脏块；HTML 注释隐藏保留，比较符与泛型（如 `List<OrderDTO>`）不按 JSX 解析，未知 HTML 以不可执行的源码节点原样往返，不参与评论精确定位；普通图片、`imageReference` 与 `br` 保留编辑支持，保存不得再用 HTML 图片正则改写原文。MDXeditor 的普通 Markdown 模式仍保留既有 CommonMark 配置（`suppressHtmlProcessing`）与独立源码回退路径。
+- Markdown 源文本是协同与版本历史的权威数据。Yjs 更新先进入协同日志，只有检查点进入 `DriveFileVersion`；上传覆盖、历史恢复与富文本编辑器（TipTap / MDXeditor）整文保存必须经过同一 item 级协调器并切换协同代际。
 - 云盘历史版本不再自动清理：上传覆盖、在线编辑与历史恢复产生的 `DriveFileVersion` 全部长期保留，只有用户显式删除历史版本才会释放对象与配额；自动保存检查点同样计入版本与云盘配额。历史版本不再提供「保留 / 取消保留」（pin）功能，非当前历史版本（含早期遗留记录）均允许直接删除。文本类文档（Markdown、纯文本、HTML 源码）在历史版本弹窗顶部提供「变更历史」入口，新标签页打开 `/drive/items/:itemId/changes` 独立查看单次 Diff、任意版本范围对比、时间段累计变更与按次总览（服务端 `GET /api/drive/items/:id/versions/:versionId/content` 仅限文件所有者且限制单版本 1 MB 以内）；独立文档路由 `/drive/items/:itemId` 不再强制附加冗余的 `?surface=standalone` 查询参数。
 - Markdown 评论讨论状态为 `open` / `resolved`，新旧评论默认未解决；只有讨论创建人可解决或重新打开，回复作者、文件所有者和正文编辑权限不能代替讨论创建人身份。已解决讨论保留原位和所有回复，回复、正文修改或锚点失效不改变状态，状态更新复用审计及评论变更事件。
 - 分享性能优化保持现有 `/share/`、`/render`、`/reader` 与 `/sites/` 各自入口，不新增分享 HTML 或 SSR。纯解析缓存最多 16 项、32 MiB（含解析树），只保存权限无关结果；每次独立复验访问、版本和当前投影摘要，图片访问 URL 按请求解析；实时修订按代际和正文/投影内容失效，不落入历史版本。已有有效投影不重复写入，首次重建仍等待持久化完成。
@@ -296,7 +296,7 @@
 - 评论解析缓存仅复用权限无关的正文投影、差异映射及锚点计算；每次仍复验访问并读取当前讨论和权限。缓存按正文/投影内容、解析算法、版本、代际、selectors、当前 CRDT 区间和源码证据强度失效，不能仅用检查点版本判断实时正文未变化。非实时正文每次核对当前有效持久投影摘要，同版本重建块标识也必须失效，且结果只能按实际加载的摘要保存。实时未检查点的投影不得持久化到历史检查点版本；同修订并发任务可合并，失败必须释放并允许重试。
 - Anchor V2 首次上线会一次性清理旧版评论，不转换 UTF-16 旧坐标；文档、分享标识和历史版本不得随评论清理发生变化。上线后的新评论同时保留 V2 权威锚点与回滚兼容投影。
 - Markdown 实时协同仅属于浏览器 Monaco/阅读界面；Drive MCP 内容写入继续走版本化服务，不加入协同房间。分享评论支持文件名以 `.md` 结尾或 MIME 为 `text/markdown`、`text/x-markdown` 的 Markdown 文件，并只能通过 `app.drive.link.annotation.*` 能力读取和管理；不得扩展为 presence、协同房间控制或分享正文编辑旁路。
-- Markdown 文末留言独立于正文锚点评论与文件版本，阅读器和 MDXEditor 在正文后展示。留言与回复的新旧正文统一按 Markdown 渲染，原始 `body` 限 4000 字符，DTO 的 `bodyHtml` 由服务端安全生成且不落库；划词评论仍为纯文本。浏览器复用紧凑 MDXEditor，支持粘贴、拖入和选择平台托管图片，图片激活与留言/回复新建或编辑处于同一权限复验事务。`app.drive.message.*` 可按自有 itemId 或当前 `/share/...` 链接访问；分享可读者能查看，已登录可读者能发布。作者可编辑和删除自己的留言或回复；文件所有者仅可额外删除他人的内容。删除目标时连同全部后代回复移除，MCP 不修改正文或协同状态。
+- Markdown 文末留言独立于正文锚点评论与文件版本，阅读器和富文本编辑器（TipTap / MDXeditor）在正文后展示。留言与回复的新旧正文统一按 Markdown 渲染，原始 `body` 限 4000 字符，DTO 的 `bodyHtml` 由服务端安全生成且不落库；划词评论仍为纯文本。浏览器端 `DriveMessageRichComposer` 已迁移至共享同一套 `remark` 编解码与粘贴仲裁逻辑的紧凑 TipTap 编辑器（与 MDXEditor 零耦合），支持粘贴、拖入和选择平台托管图片，图片激活与留言/回复新建或编辑处于同一权限复验事务。`app.drive.message.*` 可按自有 itemId 或当前 `/share/...` 链接访问；分享可读者能查看，已登录可读者能发布。作者可编辑和删除自己的留言或回复；文件所有者仅可额外删除他人的内容。删除目标时连同全部后代回复移除，MCP 不修改正文或协同状态。
 
 ## Agent 与 Knowledge Base
 
