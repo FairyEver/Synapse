@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import type {
+  DriveAnnotationTextQuoteSelector,
   DriveAnnotationThreadDto,
   DriveMarkdownProjectionDto,
 } from '@synapse/shared'
@@ -313,19 +314,74 @@ function mapWorkingRanges(
   ]))
 }
 
-function initialWorkingRanges(
+export function initialWorkingRanges(
   threads: readonly DriveAnnotationThreadDto[],
   renderedText: string,
 ): Map<string, TextRange | null> {
-  const renderedLength = Array.from(renderedText).length
+  const codePoints = Array.from(renderedText)
+  const renderedLength = codePoints.length
   return new Map(threads.map((thread) => {
     if (thread.anchorStatus === 'orphaned' || thread.target.kind !== 'textRange') return [thread.id, null]
     const range = thread.anchor?.resolvedRenderedRange
     if (!range || range.end <= range.start || range.start < 0 || range.end > renderedLength) return [thread.id, null]
     if (thread.anchor?.quoteStatus !== 'exact') return [thread.id, range]
-    const exact = Array.from(renderedText).slice(range.start, range.end).join('')
-    return [thread.id, exact === thread.target.quote.exact ? range : null]
+    const quote = thread.anchor && thread.anchor.selectors.kind !== 'image'
+      ? thread.anchor.selectors.quote
+      : thread.target.quote
+    const current = codePoints.slice(range.start, range.end).join('')
+    if (current === normalizeAnnotationText(quote.exact)) return [thread.id, range]
+    // The editor text model diverges from the server rendered text around code blocks
+    // and block boundaries, so cached rendered offsets can miss by a large delta.
+    // Relocate the anchored quote instead of dropping the thread.
+    return [thread.id, relocateWorkingRange(codePoints, quote, range)]
   }))
+}
+
+function relocateWorkingRange(
+  codePoints: readonly string[],
+  quote: DriveAnnotationTextQuoteSelector,
+  previousRange: TextRange,
+): TextRange | null {
+  const exact = normalizeAnnotationText(quote.exact)
+  if (!exact) return null
+  const prefix = normalizeAnnotationText(quote.prefix)
+  const suffix = normalizeAnnotationText(quote.suffix)
+  const prefixLength = Array.from(prefix).length
+  const suffixLength = Array.from(suffix).length
+  const exactPoints = Array.from(exact)
+  const matches: TextRange[] = []
+  for (let start = 0; start + exactPoints.length <= codePoints.length; start += 1) {
+    if (codePoints[start] !== exactPoints[0]) continue
+    let matched = true
+    for (let offset = 1; offset < exactPoints.length; offset += 1) {
+      if (codePoints[start + offset] !== exactPoints[offset]) {
+        matched = false
+        break
+      }
+    }
+    if (matched) matches.push({ start, end: start + exactPoints.length })
+  }
+  if (matches.length === 0) return null
+  if (matches.length === 1) return matches[0]!
+  const scored = matches
+    .map((match) => {
+      let context = 0
+      if (prefixLength > 0
+        && codePoints.slice(Math.max(0, match.start - prefixLength), match.start).join('') === prefix) context += 1
+      if (suffixLength > 0
+        && codePoints.slice(match.end, match.end + suffixLength).join('') === suffix) context += 1
+      return { match, context, distance: Math.abs(match.start - previousRange.start) }
+    })
+    .sort((left, right) => right.context - left.context || left.distance - right.distance)
+  const best = scored[0]
+  const second = scored[1]
+  if (!best || best.context === 0) return null
+  if (second && second.context === best.context && second.distance === best.distance) return null
+  return best.match
+}
+
+function normalizeAnnotationText(value: string): string {
+  return value.replace(/\r\n?/gu, '\n')
 }
 
 function measureGeometry(input: {

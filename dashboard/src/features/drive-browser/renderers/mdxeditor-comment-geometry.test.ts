@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 
+import type { DriveAnnotationThreadDto } from '@synapse/shared'
 import { describe, expect, it } from 'vitest'
 import {
   createDriveEditorTextModel,
+  initialWorkingRanges,
   mapWorkingRange,
 } from './drive-editor-comment-geometry'
 
@@ -49,4 +51,121 @@ describe('MDXEditor comment geometry', () => {
   it('uses code-point rather than UTF-16 offsets', () => {
     expect(mapWorkingRange('🙂目标', '前🙂目标', { start: 1, end: 3 })).toEqual({ start: 2, end: 4 })
   })
+
+  it('relocates an exact anchor whose cached rendered offset drifted in the editor text', () => {
+    const text = '前言译文目标正文后续'
+    const ranges = initialWorkingRanges(
+      [commentThread({ exact: '目标', cached: { start: 0, end: 2 } })],
+      text,
+    )
+
+    expect(ranges.get('thread-drift')).toEqual({ start: 4, end: 6 })
+  })
+
+  it('keeps the cached range when the quote still matches it', () => {
+    const text = '前言目标正文后续'
+    const ranges = initialWorkingRanges(
+      [commentThread({ exact: '目标', cached: { start: 2, end: 4 } })],
+      text,
+    )
+
+    expect(ranges.get('thread-drift')).toEqual({ start: 2, end: 4 })
+  })
+
+  it('uses prefix and suffix context to relocate a repeated quote', () => {
+    const text = '甲字段名甲说明乙字段名乙说明'
+    const ranges = initialWorkingRanges(
+      [commentThread({
+        exact: '字段名',
+        prefix: '乙',
+        suffix: '乙',
+        cached: { start: 2, end: 5 },
+      })],
+      text,
+    )
+
+    expect(ranges.get('thread-drift')).toEqual({ start: 8, end: 11 })
+  })
+
+  it('leaves a repeated quote without matching context unlocated', () => {
+    const text = '甲字段名甲说明乙字段名乙说明'
+    const ranges = initialWorkingRanges(
+      [commentThread({ exact: '字段名', cached: { start: 2, end: 5 } })],
+      text,
+    )
+
+    expect(ranges.get('thread-drift')).toBeNull()
+  })
+
+  it('keeps code-point offsets when a surrogate pair precedes the relocated quote', () => {
+    const text = '🙂前言目标后续'
+    const ranges = initialWorkingRanges(
+      [commentThread({ exact: '目标', cached: { start: 0, end: 2 } })],
+      text,
+    )
+
+    expect(ranges.get('thread-drift')).toEqual({ start: 3, end: 5 })
+  })
+
+  it('does not relocate an orphaned thread', () => {
+    const ranges = initialWorkingRanges(
+      [commentThread({ exact: '目标', cached: { start: 0, end: 2 }, anchorStatus: 'orphaned' })],
+      '前言目标后续',
+    )
+
+    expect(ranges.get('thread-drift')).toBeNull()
+  })
 })
+
+function commentThread(input: {
+  readonly exact: string
+  readonly prefix?: string
+  readonly suffix?: string
+  readonly cached: { readonly start: number; readonly end: number }
+  readonly anchorStatus?: 'attached' | 'orphaned'
+}): DriveAnnotationThreadDto {
+  return {
+    id: 'thread-drift',
+    itemId: 'file',
+    baseVersionId: 'version-1',
+    targetKind: 'textRange',
+    target: {
+      schemaVersion: 1,
+      kind: 'textRange',
+      surface: 'markdownRenderedText',
+      range: input.cached,
+      quote: {
+        exact: input.exact,
+        prefix: input.prefix ?? '',
+        suffix: input.suffix ?? '',
+      },
+    },
+    anchorStatus: input.anchorStatus ?? 'attached',
+    anchor: {
+      schemaVersion: 2,
+      baseVersionId: 'version-1',
+      selectors: {
+        schemaVersion: 2,
+        kind: 'textRange',
+        position: input.cached,
+        quote: {
+          exact: input.exact,
+          prefix: input.prefix ?? '',
+          suffix: input.suffix ?? '',
+        },
+      },
+      positionStatus: 'attached',
+      quoteStatus: 'exact',
+      resolvedSourceRange: input.cached,
+      resolvedRenderedRange: input.cached,
+      confidence: 1,
+      lastResolvedVersionId: 'version-1',
+    },
+    author: { id: 'user-1', email: null, handle: 'author' },
+    comments: [],
+    createdAt: '2026-09-01T00:00:00.000Z',
+    updatedAt: '2026-09-01T00:00:00.000Z',
+    status: 'open',
+    permissions: { canDelete: true, canChangeStatus: true },
+  } as DriveAnnotationThreadDto
+}
