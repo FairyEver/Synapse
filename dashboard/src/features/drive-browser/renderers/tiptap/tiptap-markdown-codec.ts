@@ -1,0 +1,1684 @@
+import type { Mark, Node as ProseMirrorNode, Schema } from '@tiptap/pm/model'
+import { Fragment, Slice } from '@tiptap/pm/model'
+import remarkFrontmatter from 'remark-frontmatter'
+import remarkGfm from 'remark-gfm'
+import remarkParse from 'remark-parse'
+import remarkStringify from 'remark-stringify'
+import { unified } from 'unified'
+import type {
+  DriveImageAttributes,
+  DriveImageReferenceType,
+  DriveSourceMeta,
+  DriveTableTextAlign,
+  RawMarkdownBlockKind,
+  RawMarkdownInlineKind,
+} from './tiptap-schema-extensions'
+
+export type TipTapDocumentContext = {
+  readonly originalMarkdown: string
+  readonly lineEnding: '\n' | '\r\n'
+  readonly hasTrailingNewline: boolean
+  readonly leadingWhitespace: string
+  readonly trailingWhitespace: string
+  readonly originalTopLevelIds: readonly string[]
+}
+
+export type ParsedTipTapDocument = {
+  readonly doc: ProseMirrorNode
+  readonly context: TipTapDocumentContext
+}
+
+type MdastPoint = {
+  readonly line?: number
+  readonly column?: number
+  readonly offset?: number
+}
+
+type MdastPosition = {
+  readonly start?: MdastPoint
+  readonly end?: MdastPoint
+}
+
+type MdastNode = {
+  readonly type: string
+  readonly value?: string
+  readonly url?: string
+  readonly alt?: string | null
+  readonly title?: string | null
+  readonly lang?: string | null
+  readonly meta?: string | null
+  readonly depth?: number
+  readonly ordered?: boolean | null
+  readonly start?: number | null
+  readonly spread?: boolean | null
+  readonly checked?: boolean | null
+  readonly align?: readonly (string | null)[] | null
+  readonly identifier?: string
+  readonly label?: string | null
+  readonly referenceType?: string
+  readonly children?: readonly MdastNode[]
+  readonly position?: MdastPosition
+}
+
+type ResolvedDefinition = {
+  readonly url: string
+  readonly title: string | null
+}
+
+type ParsedSafeImage = {
+  readonly src: string
+  readonly alt: string | null
+  readonly title: string | null
+  readonly width: number | null
+  readonly height: number | null
+}
+
+type StringifySafeConfig = {
+  readonly before?: string
+  readonly after?: string
+  readonly encode?: readonly string[]
+}
+
+type StringifyUnsafeRule = {
+  readonly character?: string
+  readonly inConstruct?: string | readonly string[]
+}
+
+type StringifyState = {
+  unsafe: StringifyUnsafeRule[]
+  safe: (value: string | null | undefined, config: StringifySafeConfig) => string
+}
+
+const SINGLE_HTML_COMMENT_RE = /^\s*<!--(?:(?!-->)[\s\S])*-->\s*$/u
+const LINE_BREAK_HTML_RE = /^<br\s*\/?>$/iu
+const SINGLE_IMG_TAG_SHAPE_RE = /^\s*<img(?:\s+(?:[^"'<>]|"[^"]*"|'[^']*')*)?\s*\/?>\s*$/iu
+const STANDALONE_IMG_BODY_RE = /^\s*<img\b((?:[^"'<>]|"[^"]*"|'[^']*')*)\/?>\s*$/iu
+const IMG_ATTR_STEP_RE = /^([a-zA-Z][a-zA-Z0-9:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/u
+const POSITIVE_INT_RE = /^[1-9]\d*$/u
+const UNSAFE_URI_SCHEME_RE = /^(?:javascript|vbscript|data:text\/)/iu
+const CLOSING_HTML_TAG_RE = /^<\/[a-zA-Z][a-zA-Z0-9-]*\s*>$/u
+const HTML_SPECIAL_TAG_RE = /^<(?:!(?:[a-zA-Z]|\[CDATA\[)|[?])/u
+const OPEN_HTML_TAG_RE = /^<([a-zA-Z][a-zA-Z0-9-]*)([\s\S]*?)\/?>\s*$/u
+const AUTOLINK_URL_RE = /^<[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s<>]*>$/u
+const AUTOLINK_EMAIL_RE = /^<[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*>$/u
+
+const ALLOWED_IMG_ATTRIBUTES = new Set(['src', 'alt', 'title', 'width', 'height'])
+
+/**
+ * Standard HTML5, SVG, and security-sensitive tags that must always map to
+ * inert `rawMarkdownInline` nodes rather than plain text when encountered in Markdown.
+ */
+const STANDARD_HTML_AND_SVG_TAGS = new Set([
+  // HTML5 document & sectioning
+  'html', 'head', 'title', 'base', 'link', 'meta', 'style', 'body',
+  'article', 'section', 'nav', 'aside', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'hgroup', 'header', 'footer', 'address', 'main', 'search',
+  // Grouping & text semantics
+  'p', 'hr', 'pre', 'blockquote', 'ol', 'ul', 'menu', 'li', 'dl', 'dt', 'dd',
+  'figure', 'figcaption', 'div', 'a', 'em', 'strong', 'small', 's', 'cite',
+  'q', 'dfn', 'abbr', 'ruby', 'rt', 'rp', 'data', 'time', 'code', 'var',
+  'samp', 'kbd', 'sub', 'sup', 'i', 'b', 'u', 'mark', 'bdi', 'bdo', 'span',
+  'br', 'wbr', 'ins', 'del',
+  // Embedded & interactive & scripting
+  'picture', 'source', 'img', 'iframe', 'embed', 'object', 'param', 'video',
+  'audio', 'track', 'map', 'area', 'canvas', 'noscript', 'script', 'slot',
+  'template', 'portal', 'dialog', 'details', 'summary',
+  // Forms & tables
+  'table', 'caption', 'colgroup', 'col', 'tbody', 'thead', 'tfoot', 'tr', 'td', 'th',
+  'form', 'label', 'input', 'button', 'select', 'datalist', 'optgroup', 'option',
+  'textarea', 'output', 'progress', 'meter', 'fieldset', 'legend',
+  // Legacy / security-sensitive HTML
+  'applet', 'acronym', 'basefont', 'big', 'blink', 'center', 'dir', 'font',
+  'frame', 'frameset', 'isindex', 'keygen', 'listing', 'marquee', 'menuitem',
+  'noframes', 'plaintext', 'strike', 'tt', 'xmp',
+  // Common SVG & MathML elements
+  'svg', 'g', 'defs', 'symbol', 'use', 'path', 'circle', 'ellipse', 'rect',
+  'line', 'polyline', 'polygon', 'clippath', 'mask', 'pattern',
+  'lineargradient', 'radialgradient', 'stop', 'filter', 'foreignobject',
+  'animate', 'animatetransform', 'desc', 'marker', 'tspan',
+  'math', 'mrow', 'mi', 'mo', 'mn', 'msup', 'msub', 'mfrac', 'msqrt',
+])
+
+const MARK_ORDER = new Map<string, number>([
+  ['link', 0],
+  ['bold', 1],
+  ['italic', 2],
+  ['strike', 3],
+])
+
+const remarkParser = unified()
+  .use(remarkParse)
+  .use(remarkGfm)
+  .use(remarkFrontmatter, ['yaml', 'toml'])
+
+function createRemarkStringifier() {
+  return unified()
+    .use(remarkGfm)
+    .use(remarkFrontmatter, ['yaml', 'toml'])
+    .use(remarkStringify, {
+      bullet: '-',
+      emphasis: '*',
+      strong: '*',
+      rule: '-',
+      fences: true,
+      listItemIndent: 'one',
+      handlers: {
+        text(node: { readonly value?: string }, _parent: unknown, state: unknown, info: StringifySafeConfig) {
+          const stringifyState = state as StringifyState
+          const originalUnsafe = stringifyState.unsafe
+          stringifyState.unsafe = originalUnsafe.filter(
+            (rule) => !(rule.character === '<' && rule.inConstruct !== 'destinationLiteral'),
+          )
+          try {
+            const safeValue = stringifyState.safe(node.value, info)
+            return escapeSignificantAngleBrackets(safeValue)
+          } finally {
+            stringifyState.unsafe = originalUnsafe
+          }
+        },
+      },
+    } as Record<string, unknown>)
+}
+
+const remarkStringifier = createRemarkStringifier()
+
+function parseRemarkTree(markdown: string): MdastNode {
+  return remarkParser.parse(markdown) as unknown as MdastNode
+}
+
+function normalizeReferenceIdentifier(value: string): string {
+  return value.trim().replace(/\s+/gu, ' ').toLowerCase()
+}
+
+function hasSafeUriScheme(trimmed: string): boolean {
+  const normalized = trimmed.replace(/[\u0000-\u0020]+/gu, '')
+  return !UNSAFE_URI_SCHEME_RE.test(normalized)
+}
+
+function sanitizeImageUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed || !hasSafeUriScheme(trimmed)) return null
+  return trimmed
+}
+
+function isSafeLinkHref(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  return hasSafeUriScheme(value.trim())
+}
+
+function decodeBasicHtmlEntities(value: string): string {
+  return value.replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|([a-zA-Z]+));/gu, (full, dec, hex, named) => {
+    if (dec) {
+      const code = Number.parseInt(dec, 10)
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : full
+    }
+    if (hex) {
+      const code = Number.parseInt(hex, 16)
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : full
+    }
+    switch (named) {
+      case 'amp': return '&'
+      case 'lt': return '<'
+      case 'gt': return '>'
+      case 'quot': return '"'
+      case 'apos': return '\''
+      default: return full
+    }
+  })
+}
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+}
+
+function parsePureSafeImgTag(rawHtml: string): ParsedSafeImage | null {
+  const tagMatch = STANDALONE_IMG_BODY_RE.exec(rawHtml)
+  if (!tagMatch) return null
+
+  const body = tagMatch[1] ?? ''
+  const attributes = new Map<string, string>()
+  let cursor = 0
+
+  while (cursor < body.length) {
+    const rest = body.slice(cursor)
+    const leadingSpaces = /^\s+/u.exec(rest)
+    if (leadingSpaces) {
+      cursor += leadingSpaces[0].length
+      continue
+    }
+    if (cursor > 0 && !/^\s/u.test(body.slice(cursor - 1, cursor))) {
+      return null
+    }
+    const attrMatch = IMG_ATTR_STEP_RE.exec(rest)
+    if (!attrMatch) return null
+
+    const attrName = attrMatch[1].toLowerCase()
+    if (!ALLOWED_IMG_ATTRIBUTES.has(attrName) || attributes.has(attrName)) {
+      return null
+    }
+    const rawAttrVal = attrMatch[2] ?? attrMatch[3] ?? ''
+    attributes.set(attrName, decodeBasicHtmlEntities(rawAttrVal))
+    cursor += attrMatch[0].length
+  }
+
+  const src = sanitizeImageUrl(attributes.get('src'))
+  if (!src) return null
+
+  const parsePositiveIntAttr = (name: 'width' | 'height'): number | null | 'invalid' => {
+    if (!attributes.has(name)) return null
+    const raw = (attributes.get(name) ?? '').trim()
+    if (!POSITIVE_INT_RE.test(raw)) return 'invalid'
+    const num = Number.parseInt(raw, 10)
+    return Number.isSafeInteger(num) && num > 0 ? num : 'invalid'
+  }
+
+  const width = parsePositiveIntAttr('width')
+  const height = parsePositiveIntAttr('height')
+  if (width === 'invalid' || height === 'invalid') return null
+
+  const rawTitle = attributes.get('title')
+  return {
+    src,
+    alt: attributes.has('alt') ? (attributes.get('alt') ?? null) : null,
+    title: rawTitle && rawTitle.length > 0 ? rawTitle : null,
+    width,
+    height,
+  }
+}
+
+function classifyHtmlFragment(value: string): 'comment' | 'break' | 'raw-html' | 'text' {
+  if (SINGLE_HTML_COMMENT_RE.test(value)) return 'comment'
+  const trimmed = value.trim()
+  if (LINE_BREAK_HTML_RE.test(trimmed)) return 'break'
+  if (CLOSING_HTML_TAG_RE.test(trimmed) || HTML_SPECIAL_TAG_RE.test(trimmed)) return 'raw-html'
+
+  const openMatch = OPEN_HTML_TAG_RE.exec(trimmed)
+  if (!openMatch) return 'text'
+
+  const tagName = openMatch[1].toLowerCase()
+  const rest = openMatch[2].trim()
+  const hasAttributes = rest.length > 0 && rest !== '/'
+  if (hasAttributes || STANDARD_HTML_AND_SVG_TAGS.has(tagName)) {
+    return 'raw-html'
+  }
+  return 'text'
+}
+
+function isEscapedAt(text: string, index: number): boolean {
+  let backslashes = 0
+  for (let pos = index - 1; pos >= 0 && text.charCodeAt(pos) === 92; pos--) {
+    backslashes++
+  }
+  return backslashes % 2 === 1
+}
+
+function findNextClosingAngleBracket(text: string, fromIndex: number): number {
+  let inSingle = false
+  let inDouble = false
+  for (let i = fromIndex + 1; i < text.length; i++) {
+    const ch = text[i]
+    if (ch === '\n' || ch === '\r') return -1
+    if (ch === '"' && !inSingle) inDouble = !inDouble
+    else if (ch === '\'' && !inDouble) inSingle = !inSingle
+    else if (ch === '<' && !inSingle && !inDouble) return -1
+    else if (ch === '>' && !inSingle && !inDouble) return i
+  }
+  return -1
+}
+
+function shouldEscapeAngleBracketAt(text: string, index: number): boolean {
+  if (isEscapedAt(text, index)) return false
+  const sliceFrom = text.slice(index)
+  if (/^<!--/u.test(sliceFrom) || HTML_SPECIAL_TAG_RE.test(sliceFrom)) return true
+
+  const end = findNextClosingAngleBracket(text, index)
+  if (end < 0) return false
+  const candidate = text.slice(index, end + 1)
+
+  if (AUTOLINK_URL_RE.test(candidate) || AUTOLINK_EMAIL_RE.test(candidate)) return true
+  const classification = classifyHtmlFragment(candidate)
+  return classification !== 'text'
+}
+
+function escapeSignificantAngleBrackets(text: string): string {
+  if (!text.includes('<')) return text
+  let out = ''
+  let last = 0
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) !== 60) continue
+    if (shouldEscapeAngleBracketAt(text, i)) {
+      out += text.slice(last, i) + '\\<'
+      last = i + 1
+    }
+  }
+  return last === 0 ? text : out + text.slice(last)
+}
+
+function collectDefinitions(root: MdastNode): ReadonlyMap<string, ResolvedDefinition> {
+  const definitions = new Map<string, ResolvedDefinition>()
+  const visit = (node: MdastNode): void => {
+    if (node.type === 'definition' && typeof node.identifier === 'string' && typeof node.url === 'string') {
+      const key = normalizeReferenceIdentifier(node.identifier)
+      if (key && !definitions.has(key)) {
+        definitions.set(key, {
+          url: node.url.trim(),
+          title: typeof node.title === 'string' && node.title.length > 0 ? node.title : null,
+        })
+      }
+    }
+    for (const child of node.children ?? []) {
+      visit(child)
+    }
+  }
+  visit(root)
+  return definitions
+}
+
+function extractNodeSourceSlice(node: MdastNode, normalizedMarkdown: string): string {
+  const start = node.position?.start?.offset
+  const end = node.position?.end?.offset
+  if (typeof start === 'number' && typeof end === 'number' && start >= 0 && end >= start && end <= normalizedMarkdown.length) {
+    return normalizedMarkdown.slice(start, end)
+  }
+  if (node.type === 'yaml' && typeof node.value === 'string') {
+    return `---\n${node.value}\n---`
+  }
+  if (node.type === 'toml' && typeof node.value === 'string') {
+    return `+++\n${node.value}\n+++`
+  }
+  if (typeof node.value === 'string') return node.value
+  try {
+    return String(remarkStringifier.stringify({ type: 'root', children: [node] } as never)).replace(/\n$/u, '')
+  } catch {
+    return JSON.stringify(node)
+  }
+}
+
+function normalizeTableAlign(value: unknown): DriveTableTextAlign {
+  if (value === 'left' || value === 'center' || value === 'right') return value
+  return null
+}
+
+function isDriveSourceMeta(value: unknown): value is DriveSourceMeta {
+  if (!value || typeof value !== 'object') return false
+  const candidate = value as Record<string, unknown>
+  return (
+    typeof candidate.id === 'string'
+    && candidate.id.length > 0
+    && typeof candidate.sourceSlice === 'string'
+    && typeof candidate.leadingSeparator === 'string'
+    && typeof candidate.initialFingerprint === 'string'
+  )
+}
+
+function canonicalizeNodeJson(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeNodeJson)
+  }
+  if (!value || typeof value !== 'object') {
+    return value
+  }
+  const source = value as Record<string, unknown>
+  const result: Record<string, unknown> = {}
+  const keys = Object.keys(source).sort()
+  for (const key of keys) {
+    if (key === '__sourceMeta') continue
+    const entry = source[key]
+    if (entry === undefined) continue
+    if (key === 'attrs' && entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      const attrsSource = entry as Record<string, unknown>
+      const cleanedAttrs: Record<string, unknown> = {}
+      for (const attrKey of Object.keys(attrsSource).sort()) {
+        if (attrKey === '__sourceMeta') continue
+        const attrVal = attrsSource[attrKey]
+        if (attrVal !== undefined) cleanedAttrs[attrKey] = canonicalizeNodeJson(attrVal)
+      }
+      if (Object.keys(cleanedAttrs).length > 0) {
+        result.attrs = cleanedAttrs
+      }
+      continue
+    }
+    result[key] = canonicalizeNodeJson(entry)
+  }
+  return result
+}
+
+function hashDeterministic64(input: string): string {
+  const FNV_OFFSET = 0xcbf29ce484222325n
+  const FNV_PRIME = 0x100000001b3n
+  const MASK_64 = 0xffffffffffffffffn
+
+  let forward = FNV_OFFSET
+  let backward = 0x9e3779b97f4a7c15n
+
+  for (let i = 0; i < input.length; i++) {
+    forward ^= BigInt(input.charCodeAt(i))
+    forward = (forward * FNV_PRIME) & MASK_64
+
+    const revChar = BigInt(input.charCodeAt(input.length - 1 - i))
+    backward = ((backward ^ revChar) * 0x100000001b3n + 0x517cc1b727220a95n) & MASK_64
+  }
+
+  return `${forward.toString(36)}-${backward.toString(36)}-${input.length}`
+}
+
+/**
+ * Computes a deterministic structural fingerprint for a ProseMirror block node,
+ * stripping `__sourceMeta` recursively so source attachment never alters equality.
+ */
+export function computeTipTapBlockFingerprint(node: ProseMirrorNode): string {
+  const canonical = JSON.stringify(canonicalizeNodeJson(node.toJSON()))
+  return hashDeterministic64(canonical)
+}
+
+function attachSourceMeta(node: ProseMirrorNode, meta: DriveSourceMeta): ProseMirrorNode {
+  if (!('__sourceMeta' in node.attrs)) return node
+  return node.type.create({ ...node.attrs, __sourceMeta: meta }, node.content, node.marks)
+}
+
+function createDriveImageNode(
+  schema: Schema,
+  attrs: DriveImageAttributes,
+  marks: readonly Mark[],
+): ProseMirrorNode {
+  const imgMarks = marks.filter((mark) => mark.type.name !== 'code')
+  return schema.nodes.driveImage.create(attrs, undefined, imgMarks)
+}
+
+function makeRawInlineNode(
+  schema: Schema,
+  raw: string,
+  kind: RawMarkdownInlineKind,
+  label: string | null,
+  marks: readonly Mark[],
+): ProseMirrorNode {
+  const inlineMarks = marks.filter((mark) => mark.type.name !== 'code')
+  return schema.nodes.rawMarkdownInline.create(
+    { raw, kind, label: label && label.length > 0 ? label : null },
+    undefined,
+    inlineMarks,
+  )
+}
+
+function makeRawBlockNode(
+  schema: Schema,
+  raw: string,
+  kind: RawMarkdownBlockKind,
+  label: string | null = null,
+): ProseMirrorNode {
+  return schema.nodes.rawMarkdownBlock.create({
+    raw,
+    kind,
+    label: label && label.length > 0 ? label : null,
+  })
+}
+
+function convertInlineHtmlNode(
+  node: MdastNode,
+  schema: Schema,
+  marks: readonly Mark[],
+): ProseMirrorNode[] {
+  const raw = node.value ?? ''
+  const classification = classifyHtmlFragment(raw)
+  if (classification === 'comment') {
+    return [schema.nodes.htmlCommentInline.create({ raw })]
+  }
+  if (classification === 'break') {
+    return [schema.nodes.hardBreak.create()]
+  }
+  if (classification === 'text') {
+    return raw.length > 0 ? [schema.text(raw, marks)] : []
+  }
+
+  if (SINGLE_IMG_TAG_SHAPE_RE.test(raw)) {
+    const safeImg = parsePureSafeImgTag(raw)
+    if (safeImg) {
+      return [
+        createDriveImageNode(
+          schema,
+          {
+            src: safeImg.src,
+            alt: safeImg.alt,
+            title: safeImg.title,
+            width: safeImg.width,
+            height: safeImg.height,
+            rawHtmlTag: raw,
+            referenceId: null,
+            referenceType: null,
+            referenceLabel: null,
+          },
+          marks,
+        ),
+      ]
+    }
+  }
+
+  return [makeRawInlineNode(schema, raw, 'html', null, marks)]
+}
+
+const DANGLING_IMAGE_REFERENCE_RE = /!\[([^\]\r\n]*)\]\[([^\]\r\n]*)\]/gu
+
+function splitDanglingImageReferencesInText(
+  value: string,
+  schema: Schema,
+  marks: readonly Mark[],
+): ProseMirrorNode[] {
+  if (!value.includes('![')) {
+    return value.length > 0 ? [schema.text(value, marks)] : []
+  }
+
+  const nodes: ProseMirrorNode[] = []
+  let cursor = 0
+  DANGLING_IMAGE_REFERENCE_RE.lastIndex = 0
+
+  for (const match of value.matchAll(DANGLING_IMAGE_REFERENCE_RE)) {
+    const start = match.index
+    if (start > 0 && isEscapedAt(value, start)) {
+      continue
+    }
+    if (start > cursor) {
+      nodes.push(schema.text(value.slice(cursor, start), marks))
+    }
+    const raw = match[0]
+    const label = (match[2] || match[1] || '').trim() || null
+    nodes.push(makeRawInlineNode(schema, raw, 'image-reference', label, marks))
+    cursor = start + raw.length
+  }
+
+  if (cursor === 0) {
+    return value.length > 0 ? [schema.text(value, marks)] : []
+  }
+  if (cursor < value.length) {
+    nodes.push(schema.text(value.slice(cursor), marks))
+  }
+  return nodes
+}
+
+function convertInlineNodes(
+  nodes: readonly MdastNode[] | undefined,
+  normalizedMarkdown: string,
+  definitions: ReadonlyMap<string, ResolvedDefinition>,
+  schema: Schema,
+  marks: readonly Mark[] = [],
+): ProseMirrorNode[] {
+  if (!nodes || nodes.length === 0) return []
+  const output: ProseMirrorNode[] = []
+
+  for (const node of nodes) {
+    switch (node.type) {
+      case 'text': {
+        const text = node.value ?? ''
+        if (text.length > 0) {
+          output.push(...splitDanglingImageReferencesInText(text, schema, marks))
+        }
+        break
+      }
+      case 'strong': {
+        const nextMarks = schema.marks.bold.create().addToSet(marks)
+        output.push(...convertInlineNodes(node.children, normalizedMarkdown, definitions, schema, nextMarks))
+        break
+      }
+      case 'emphasis': {
+        const nextMarks = schema.marks.italic.create().addToSet(marks)
+        output.push(...convertInlineNodes(node.children, normalizedMarkdown, definitions, schema, nextMarks))
+        break
+      }
+      case 'delete': {
+        const nextMarks = schema.marks.strike.create().addToSet(marks)
+        output.push(...convertInlineNodes(node.children, normalizedMarkdown, definitions, schema, nextMarks))
+        break
+      }
+      case 'inlineCode': {
+        const codeText = node.value ?? ''
+        if (codeText.length > 0) {
+          const codeMarks = schema.marks.code.create().addToSet(marks)
+          output.push(schema.text(codeText, codeMarks))
+        }
+        break
+      }
+      case 'break': {
+        output.push(schema.nodes.hardBreak.create())
+        break
+      }
+      case 'link': {
+        const href = node.url ?? ''
+        const childNodes = node.children ?? []
+        if (!isSafeLinkHref(href) || childNodes.length === 0) {
+          const raw = extractNodeSourceSlice(node, normalizedMarkdown)
+          output.push(makeRawInlineNode(schema, raw, 'markdown', null, marks))
+          break
+        }
+        const linkMark = schema.marks.link.create({
+          href,
+          title: typeof node.title === 'string' && node.title.length > 0 ? node.title : null,
+        })
+        const nextMarks = linkMark.addToSet(marks)
+        const converted = convertInlineNodes(childNodes, normalizedMarkdown, definitions, schema, nextMarks)
+        if (converted.length === 0) {
+          const raw = extractNodeSourceSlice(node, normalizedMarkdown)
+          output.push(makeRawInlineNode(schema, raw, 'markdown', null, marks))
+        } else {
+          output.push(...converted)
+        }
+        break
+      }
+      case 'image': {
+        const src = sanitizeImageUrl(node.url)
+        if (!src) {
+          const raw = extractNodeSourceSlice(node, normalizedMarkdown)
+          output.push(makeRawInlineNode(schema, raw, 'markdown', null, marks))
+          break
+        }
+        output.push(
+          createDriveImageNode(
+            schema,
+            {
+              src,
+              alt: typeof node.alt === 'string' ? node.alt : null,
+              title: typeof node.title === 'string' && node.title.length > 0 ? node.title : null,
+              width: null,
+              height: null,
+              rawHtmlTag: null,
+              referenceId: null,
+              referenceType: null,
+              referenceLabel: null,
+            },
+            marks,
+          ),
+        )
+        break
+      }
+      case 'imageReference': {
+        const identifier = typeof node.identifier === 'string' ? node.identifier : ''
+        const def = identifier ? definitions.get(normalizeReferenceIdentifier(identifier)) : undefined
+        const safeSrc = def ? sanitizeImageUrl(def.url) : null
+        if (def && safeSrc) {
+          const refType: DriveImageReferenceType =
+            node.referenceType === 'shortcut' || node.referenceType === 'collapsed' || node.referenceType === 'full'
+              ? node.referenceType
+              : null
+          output.push(
+            createDriveImageNode(
+              schema,
+              {
+                src: safeSrc,
+                alt: typeof node.alt === 'string' ? node.alt : null,
+                title: def.title,
+                width: null,
+                height: null,
+                rawHtmlTag: null,
+                referenceId: identifier,
+                referenceType: refType,
+                referenceLabel: typeof node.label === 'string' && node.label.length > 0 ? node.label : identifier,
+              },
+              marks,
+            ),
+          )
+        } else {
+          const raw = extractNodeSourceSlice(node, normalizedMarkdown)
+          const label = typeof node.label === 'string' ? node.label : identifier || null
+          output.push(makeRawInlineNode(schema, raw, 'image-reference', label, marks))
+        }
+        break
+      }
+      case 'linkReference': {
+        const raw = extractNodeSourceSlice(node, normalizedMarkdown)
+        const label = typeof node.label === 'string' ? node.label : node.identifier ?? null
+        output.push(makeRawInlineNode(schema, raw, 'link-reference', label, marks))
+        break
+      }
+      case 'footnoteReference': {
+        const raw = extractNodeSourceSlice(node, normalizedMarkdown)
+        const label = typeof node.label === 'string' ? node.label : node.identifier ?? null
+        output.push(makeRawInlineNode(schema, raw, 'footnote-reference', label, marks))
+        break
+      }
+      case 'html': {
+        output.push(...convertInlineHtmlNode(node, schema, marks))
+        break
+      }
+      default: {
+        const raw = extractNodeSourceSlice(node, normalizedMarkdown)
+        output.push(makeRawInlineNode(schema, raw, 'markdown', node.type, marks))
+        break
+      }
+    }
+  }
+
+  return output
+}
+
+function convertListRun(
+  items: readonly MdastNode[],
+  ordered: boolean,
+  start: number,
+  isTask: boolean,
+  normalizedMarkdown: string,
+  definitions: ReadonlyMap<string, ResolvedDefinition>,
+  schema: Schema,
+): ProseMirrorNode {
+  if (isTask) {
+    const taskItems = items.map((item) => {
+      const children = convertContainerChildren(item.children, normalizedMarkdown, definitions, schema)
+      return schema.nodes.taskItem.create({ checked: Boolean(item.checked) }, children)
+    })
+    return schema.nodes.taskList.create(null, taskItems)
+  }
+
+  const listItems = items.map((item) => {
+    const children = convertContainerChildren(item.children, normalizedMarkdown, definitions, schema)
+    return schema.nodes.listItem.create(null, children)
+  })
+  if (ordered) {
+    return schema.nodes.orderedList.create({ start }, listItems)
+  }
+  return schema.nodes.bulletList.create(null, listItems)
+}
+
+type ListRunSlice = {
+  readonly isTask: boolean
+  readonly startIndex: number
+  readonly items: readonly MdastNode[]
+}
+
+function partitionListItems(items: readonly MdastNode[]): readonly ListRunSlice[] {
+  const runs: ListRunSlice[] = []
+  let currentIsTask: boolean | null = null
+  let currentStartIndex = 0
+  let currentItems: MdastNode[] = []
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]
+    const isTask = typeof item.checked === 'boolean'
+    if (currentIsTask === null || currentIsTask !== isTask) {
+      if (currentItems.length > 0 && currentIsTask !== null) {
+        runs.push({ isTask: currentIsTask, startIndex: currentStartIndex, items: currentItems })
+      }
+      currentIsTask = isTask
+      currentStartIndex = i
+      currentItems = [item]
+    } else {
+      currentItems.push(item)
+    }
+  }
+  if (currentItems.length > 0 && currentIsTask !== null) {
+    runs.push({ isTask: currentIsTask, startIndex: currentStartIndex, items: currentItems })
+  }
+  return runs
+}
+
+function convertContainerChildren(
+  children: readonly MdastNode[] | undefined,
+  normalizedMarkdown: string,
+  definitions: ReadonlyMap<string, ResolvedDefinition>,
+  schema: Schema,
+): ProseMirrorNode[] {
+  const blocks: ProseMirrorNode[] = []
+  for (const child of children ?? []) {
+    blocks.push(...convertBlockNode(child, normalizedMarkdown, definitions, schema))
+  }
+  return blocks.length > 0 ? blocks : [schema.nodes.paragraph.create()]
+}
+
+function convertTableBlock(
+  node: MdastNode,
+  normalizedMarkdown: string,
+  definitions: ReadonlyMap<string, ResolvedDefinition>,
+  schema: Schema,
+): ProseMirrorNode {
+  const rawRows = node.children ?? []
+  if (rawRows.length === 0) {
+    return makeRawBlockNode(schema, extractNodeSourceSlice(node, normalizedMarkdown), 'markdown', 'table')
+  }
+  const align = node.align ?? []
+  let maxCols = align.length
+  for (const row of rawRows) {
+    maxCols = Math.max(maxCols, row.children?.length ?? 0)
+  }
+  if (maxCols === 0) {
+    return makeRawBlockNode(schema, extractNodeSourceSlice(node, normalizedMarkdown), 'markdown', 'table')
+  }
+
+  const pmRows = rawRows.map((row, rowIndex) => {
+    const cellType = rowIndex === 0 ? schema.nodes.tableHeader : schema.nodes.tableCell
+    const rowCells = row.children ?? []
+    const pmCells: ProseMirrorNode[] = []
+
+    for (let col = 0; col < maxCols; col++) {
+      const mdastCell = rowCells[col]
+      const textAlign = normalizeTableAlign(align[col] ?? null)
+      const inlineChildren = mdastCell
+        ? convertInlineNodes(mdastCell.children, normalizedMarkdown, definitions, schema)
+        : []
+      const cellParagraph = inlineChildren.length > 0
+        ? schema.nodes.paragraph.create(null, inlineChildren)
+        : schema.nodes.paragraph.create()
+      pmCells.push(cellType.create({ textAlign }, [cellParagraph]))
+    }
+
+    return schema.nodes.tableRow.create(null, pmCells)
+  })
+
+  return schema.nodes.table.create(null, pmRows)
+}
+
+function convertBlockHtmlNode(
+  node: MdastNode,
+  normalizedMarkdown: string,
+  schema: Schema,
+): ProseMirrorNode {
+  const raw = extractNodeSourceSlice(node, normalizedMarkdown)
+  const value = node.value ?? raw
+
+  if (SINGLE_HTML_COMMENT_RE.test(value)) {
+    return schema.nodes.htmlCommentBlock.create({ raw })
+  }
+
+  if (SINGLE_IMG_TAG_SHAPE_RE.test(value)) {
+    const inlineNodes = convertInlineHtmlNode({ type: 'html', value }, schema, [])
+    if (inlineNodes.length > 0) {
+      return schema.nodes.paragraph.create(null, inlineNodes)
+    }
+  }
+
+  return makeRawBlockNode(schema, raw, 'html', 'HTML')
+}
+
+function convertBlockNode(
+  node: MdastNode,
+  normalizedMarkdown: string,
+  definitions: ReadonlyMap<string, ResolvedDefinition>,
+  schema: Schema,
+): ProseMirrorNode[] {
+  try {
+    switch (node.type) {
+      case 'paragraph': {
+        const inlineChildren = convertInlineNodes(node.children, normalizedMarkdown, definitions, schema)
+        return [schema.nodes.paragraph.create(null, inlineChildren)]
+      }
+      case 'heading': {
+        const rawDepth = typeof node.depth === 'number' ? Math.trunc(node.depth) : 1
+        const level = Math.min(6, Math.max(1, rawDepth))
+        const inlineChildren = convertInlineNodes(node.children, normalizedMarkdown, definitions, schema)
+        return [schema.nodes.heading.create({ level }, inlineChildren)]
+      }
+      case 'thematicBreak': {
+        return [schema.nodes.horizontalRule.create()]
+      }
+      case 'blockquote': {
+        const children = convertContainerChildren(node.children, normalizedMarkdown, definitions, schema)
+        return [schema.nodes.blockquote.create(null, children)]
+      }
+      case 'code': {
+        const codeText = node.value ?? ''
+        const language = typeof node.lang === 'string' && node.lang.length > 0 ? node.lang : null
+        const meta = typeof node.meta === 'string' && node.meta.length > 0 ? node.meta : null
+        const children = codeText.length > 0 ? [schema.text(codeText)] : undefined
+        return [schema.nodes.codeBlock.create({ language, meta }, children)]
+      }
+      case 'list': {
+        const items = node.children ?? []
+        if (items.length === 0) {
+          return [makeRawBlockNode(schema, extractNodeSourceSlice(node, normalizedMarkdown), 'markdown', 'list')]
+        }
+        const ordered = Boolean(node.ordered)
+        const baseStart = typeof node.start === 'number' && Number.isInteger(node.start) && node.start >= 0
+          ? node.start
+          : 1
+        const runs = partitionListItems(items)
+        return runs.map((run) =>
+          convertListRun(
+            run.items,
+            ordered,
+            baseStart + run.startIndex,
+            run.isTask,
+            normalizedMarkdown,
+            definitions,
+            schema,
+          ),
+        )
+      }
+      case 'table': {
+        return [convertTableBlock(node, normalizedMarkdown, definitions, schema)]
+      }
+      case 'yaml':
+      case 'toml': {
+        const raw = extractNodeSourceSlice(node, normalizedMarkdown)
+        const label = node.type === 'toml' ? 'TOML Frontmatter' : 'Frontmatter'
+        return [makeRawBlockNode(schema, raw, 'frontmatter', label)]
+      }
+      case 'html': {
+        return [convertBlockHtmlNode(node, normalizedMarkdown, schema)]
+      }
+      case 'footnoteDefinition': {
+        const raw = extractNodeSourceSlice(node, normalizedMarkdown)
+        const label = typeof node.label === 'string' && node.label.length > 0
+          ? node.label
+          : (node.identifier ?? null)
+        return [makeRawBlockNode(schema, raw, 'footnote-definition', label)]
+      }
+      case 'definition': {
+        const raw = extractNodeSourceSlice(node, normalizedMarkdown)
+        const label = typeof node.label === 'string' && node.label.length > 0
+          ? node.label
+          : (node.identifier ?? null)
+        return [makeRawBlockNode(schema, raw, 'definition', label)]
+      }
+      default: {
+        const raw = extractNodeSourceSlice(node, normalizedMarkdown)
+        return [makeRawBlockNode(schema, raw, 'markdown', node.type)]
+      }
+    }
+  } catch {
+    const raw = extractNodeSourceSlice(node, normalizedMarkdown)
+    return [makeRawBlockNode(schema, raw, 'markdown', node.type)]
+  }
+}
+
+function buildTopLevelBlocksWithMeta(
+  root: MdastNode,
+  normalizedMarkdown: string,
+  definitions: ReadonlyMap<string, ResolvedDefinition>,
+  schema: Schema,
+): {
+  readonly nodes: ProseMirrorNode[]
+  readonly leadingWhitespace: string
+  readonly trailingWhitespace: string
+  readonly originalTopLevelIds: readonly string[]
+} {
+  const topBlocks = root.children ?? []
+  if (topBlocks.length === 0) {
+    return {
+      nodes: [schema.nodes.paragraph.create()],
+      leadingWhitespace: normalizedMarkdown,
+      trailingWhitespace: '',
+      originalTopLevelIds: [],
+    }
+  }
+
+  const nodes: ProseMirrorNode[] = []
+  const originalTopLevelIds: string[] = []
+  let prevEnd = 0
+  const firstStart = topBlocks[0]?.position?.start?.offset
+  const leadingWhitespace = typeof firstStart === 'number' ? normalizedMarkdown.slice(0, firstStart) : ''
+
+  for (let i = 0; i < topBlocks.length; i++) {
+    const block = topBlocks[i]
+    const blockStart = block.position?.start?.offset
+    const blockEnd = block.position?.end?.offset
+    const hasBlockOffsets = typeof blockStart === 'number' && typeof blockEnd === 'number'
+
+    if (block.type === 'list' && (block.children?.length ?? 0) > 0) {
+      const items = block.children ?? []
+      const runs = partitionListItems(items)
+      if (runs.length > 1) {
+        const ordered = Boolean(block.ordered)
+        const baseStart = typeof block.start === 'number' && Number.isInteger(block.start) && block.start >= 0
+          ? block.start
+          : 1
+        let runPrevEnd = prevEnd
+        let allRunsHaveOffsets = hasBlockOffsets
+        for (const run of runs) {
+          const firstItemStart = run.items[0]?.position?.start?.offset
+          const lastItemEnd = run.items[run.items.length - 1]?.position?.end?.offset
+          if (typeof firstItemStart !== 'number' || typeof lastItemEnd !== 'number') {
+            allRunsHaveOffsets = false
+            break
+          }
+        }
+
+        if (allRunsHaveOffsets && typeof blockStart === 'number' && typeof blockEnd === 'number') {
+          for (let r = 0; r < runs.length; r++) {
+            const run = runs[r]
+            const pmRun = convertListRun(
+              run.items,
+              ordered,
+              baseStart + run.startIndex,
+              run.isTask,
+              normalizedMarkdown,
+              definitions,
+              schema,
+            )
+            const runStart = r === 0 ? blockStart : (run.items[0]?.position?.start?.offset as number)
+            const runEnd = r === runs.length - 1 ? blockEnd : (run.items[run.items.length - 1]?.position?.end?.offset as number)
+            const id = `b${i}#${r}`
+            const meta: DriveSourceMeta = {
+              id,
+              sourceSlice: normalizedMarkdown.slice(runStart, runEnd),
+              leadingSeparator: normalizedMarkdown.slice(runPrevEnd, runStart),
+              initialFingerprint: computeTipTapBlockFingerprint(pmRun),
+            }
+            nodes.push(attachSourceMeta(pmRun, meta))
+            originalTopLevelIds.push(id)
+            runPrevEnd = runEnd
+          }
+          prevEnd = blockEnd
+          continue
+        }
+      }
+    }
+
+    const converted = convertBlockNode(block, normalizedMarkdown, definitions, schema)
+    if (converted.length === 1 && hasBlockOffsets && typeof blockStart === 'number' && typeof blockEnd === 'number') {
+      const pmNode = converted[0]
+      const id = `b${i}`
+      const meta: DriveSourceMeta = {
+        id,
+        sourceSlice: normalizedMarkdown.slice(blockStart, blockEnd),
+        leadingSeparator: normalizedMarkdown.slice(prevEnd, blockStart),
+        initialFingerprint: computeTipTapBlockFingerprint(pmNode),
+      }
+      nodes.push(attachSourceMeta(pmNode, meta))
+      originalTopLevelIds.push(id)
+      prevEnd = blockEnd
+    } else {
+      for (const pmNode of converted) {
+        nodes.push(pmNode)
+      }
+      if (typeof blockEnd === 'number') prevEnd = blockEnd
+    }
+  }
+
+  const lastEnd = topBlocks[topBlocks.length - 1]?.position?.end?.offset
+  const trailingWhitespace = typeof lastEnd === 'number' ? normalizedMarkdown.slice(lastEnd) : ''
+
+  return {
+    nodes,
+    leadingWhitespace,
+    trailingWhitespace,
+    originalTopLevelIds,
+  }
+}
+
+/**
+ * Parses any CommonMark / GFM / Frontmatter Markdown document into a TipTap ProseMirror
+ * document with top-level source slice metadata and zero failure throws.
+ */
+export function parseMarkdownToTipTapDoc(markdown: string, schema: Schema): ParsedTipTapDocument {
+  const lineEnding: '\n' | '\r\n' = markdown.includes('\r\n') ? '\r\n' : '\n'
+  const normalized = markdown.replace(/\r\n/gu, '\n')
+  const hasTrailingNewline = normalized.endsWith('\n')
+
+  const tree = parseRemarkTree(normalized)
+  const definitions = collectDefinitions(tree)
+  const built = buildTopLevelBlocksWithMeta(tree, normalized, definitions, schema)
+  const doc = schema.nodes.doc.create(null, built.nodes)
+
+  return {
+    doc,
+    context: {
+      originalMarkdown: markdown,
+      lineEnding,
+      hasTrailingNewline,
+      leadingWhitespace: built.leadingWhitespace,
+      trailingWhitespace: built.trailingWhitespace,
+      originalTopLevelIds: built.originalTopLevelIds,
+    },
+  }
+}
+
+function getMarkKey(mark: Mark): string {
+  const name = mark.type.name
+  if (name === 'link') {
+    const href = typeof mark.attrs.href === 'string' ? mark.attrs.href : ''
+    const title = typeof mark.attrs.title === 'string' ? mark.attrs.title : ''
+    return `link:${href}\u0000${title}`
+  }
+  return name
+}
+
+function getSortedOuterMarks(marks: readonly Mark[]): Mark[] {
+  return marks
+    .filter((mark) => MARK_ORDER.has(mark.type.name))
+    .sort((a, b) => (MARK_ORDER.get(a.type.name) ?? 99) - (MARK_ORDER.get(b.type.name) ?? 99))
+}
+
+function formatSafeImgTag(attrs: Record<string, unknown>): string {
+  const parts = [`src="${escapeHtmlAttr(String(attrs.src ?? ''))}"`]
+  if (typeof attrs.alt === 'string') {
+    parts.push(`alt="${escapeHtmlAttr(attrs.alt)}"`)
+  }
+  if (typeof attrs.title === 'string' && attrs.title.length > 0) {
+    parts.push(`title="${escapeHtmlAttr(attrs.title)}"`)
+  }
+  for (const dim of ['width', 'height'] as const) {
+    const raw = attrs[dim]
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+      parts.push(`${dim}="${String(raw)}"`)
+    } else if (typeof raw === 'string' && POSITIVE_INT_RE.test(raw.trim())) {
+      parts.push(`${dim}="${raw.trim()}"`)
+    }
+  }
+  return `<img ${parts.join(' ')}>`
+}
+
+function driveImageToMdast(node: ProseMirrorNode): MdastNode {
+  const attrs = node.attrs
+  const src = typeof attrs.src === 'string' ? attrs.src : ''
+  const alt = typeof attrs.alt === 'string' ? attrs.alt : null
+  const title = typeof attrs.title === 'string' && attrs.title.length > 0 ? attrs.title : null
+  const width = typeof attrs.width === 'number' && Number.isFinite(attrs.width) ? attrs.width : null
+  const height = typeof attrs.height === 'number' && Number.isFinite(attrs.height) ? attrs.height : null
+
+  if (typeof attrs.rawHtmlTag === 'string' && attrs.rawHtmlTag.length > 0) {
+    const parsedOriginal = parsePureSafeImgTag(attrs.rawHtmlTag)
+    if (
+      parsedOriginal
+      && parsedOriginal.src === src
+      && parsedOriginal.alt === alt
+      && parsedOriginal.title === title
+      && parsedOriginal.width === width
+      && parsedOriginal.height === height
+    ) {
+      return { type: 'html', value: attrs.rawHtmlTag }
+    }
+  }
+
+  if (width !== null || height !== null) {
+    return { type: 'html', value: formatSafeImgTag(attrs) }
+  }
+
+  if (typeof attrs.referenceId === 'string' && attrs.referenceId.length > 0) {
+    const label = typeof attrs.referenceLabel === 'string' && attrs.referenceLabel.length > 0
+      ? attrs.referenceLabel
+      : attrs.referenceId
+    const altText = alt ?? ''
+    const rawRefType = attrs.referenceType
+    const referenceType =
+      (rawRefType === 'shortcut' || rawRefType === 'collapsed') && altText === label
+        ? rawRefType
+        : 'full'
+    return {
+      type: 'imageReference',
+      identifier: attrs.referenceId,
+      label,
+      referenceType,
+      alt: altText,
+    }
+  }
+
+  return {
+    type: 'image',
+    url: src,
+    alt: alt ?? '',
+    title,
+  }
+}
+
+type MarkedInlineItem = {
+  readonly mdastNode: MdastNode
+  readonly outerMarks: readonly Mark[]
+}
+
+function wrapMdastWithMark(mark: Mark, children: readonly MdastNode[]): MdastNode {
+  switch (mark.type.name) {
+    case 'bold':
+      return { type: 'strong', children }
+    case 'italic':
+      return { type: 'emphasis', children }
+    case 'strike':
+      return { type: 'delete', children }
+    case 'link':
+      return {
+        type: 'link',
+        url: typeof mark.attrs.href === 'string' ? mark.attrs.href : '',
+        title: typeof mark.attrs.title === 'string' && mark.attrs.title.length > 0 ? mark.attrs.title : null,
+        children,
+      }
+    default:
+      return children[0] ?? { type: 'text', value: '' }
+  }
+}
+
+function groupMarkedInlineItems(items: readonly MarkedInlineItem[]): MdastNode[] {
+  const result: MdastNode[] = []
+  let index = 0
+
+  while (index < items.length) {
+    const current = items[index]
+    if (current.outerMarks.length === 0) {
+      result.push(current.mdastNode)
+      index++
+      continue
+    }
+
+    const headMark = current.outerMarks[0]
+    const headKey = getMarkKey(headMark)
+    const grouped: MarkedInlineItem[] = []
+
+    while (
+      index < items.length
+      && items[index].outerMarks.length > 0
+      && getMarkKey(items[index].outerMarks[0]) === headKey
+    ) {
+      grouped.push({
+        mdastNode: items[index].mdastNode,
+        outerMarks: items[index].outerMarks.slice(1),
+      })
+      index++
+    }
+
+    result.push(wrapMdastWithMark(headMark, groupMarkedInlineItems(grouped)))
+  }
+
+  return result
+}
+
+function convertProseMirrorInlineChildren(
+  parentNode: ProseMirrorNode,
+  insideTableCell = false,
+): MdastNode[] {
+  const items: MarkedInlineItem[] = []
+
+  parentNode.forEach((child) => {
+    const outerMarks = getSortedOuterMarks(child.marks)
+    if (child.isText) {
+      const value = child.text ?? ''
+      if (value.length === 0) return
+      const hasCodeMark = child.marks.some((mark) => mark.type.name === 'code')
+      items.push({
+        mdastNode: hasCodeMark ? { type: 'inlineCode', value } : { type: 'text', value },
+        outerMarks,
+      })
+      return
+    }
+
+    switch (child.type.name) {
+      case 'hardBreak':
+        items.push({
+          mdastNode: insideTableCell ? { type: 'html', value: '<br>' } : { type: 'break' },
+          outerMarks: [],
+        })
+        break
+      case 'driveImage':
+        items.push({
+          mdastNode: driveImageToMdast(child),
+          outerMarks,
+        })
+        break
+      case 'rawMarkdownInline':
+      case 'htmlCommentInline':
+        items.push({
+          mdastNode: { type: 'html', value: String(child.attrs.raw ?? '') },
+          outerMarks,
+        })
+        break
+      default: {
+        const text = child.textContent
+        if (text.length > 0) {
+          items.push({ mdastNode: { type: 'text', value: text }, outerMarks })
+        }
+        break
+      }
+    }
+  })
+
+  return groupMarkedInlineItems(items)
+}
+
+function convertProseMirrorListItem(itemNode: ProseMirrorNode, isTask: boolean): MdastNode {
+  const children: MdastNode[] = []
+  itemNode.forEach((child) => {
+    children.push(convertProseMirrorBlockToMdast(child))
+  })
+  const nonParagraphNestedListOnly =
+    itemNode.childCount === 2
+    && (itemNode.lastChild?.type.name === 'bulletList'
+      || itemNode.lastChild?.type.name === 'orderedList'
+      || itemNode.lastChild?.type.name === 'taskList')
+  const spread = itemNode.childCount > 1 && !nonParagraphNestedListOnly
+  return {
+    type: 'listItem',
+    checked: isTask ? Boolean(itemNode.attrs.checked) : null,
+    spread,
+    children,
+  }
+}
+
+function convertProseMirrorTableToMdast(tableNode: ProseMirrorNode): MdastNode {
+  const rows: MdastNode[] = []
+  let maxCols = 0
+  tableNode.forEach((row) => {
+    maxCols = Math.max(maxCols, row.childCount)
+  })
+
+  const align: (string | null)[] = Array.from({ length: maxCols }, () => null)
+
+  tableNode.forEach((row) => {
+    const cells: MdastNode[] = []
+    for (let col = 0; col < row.childCount; col++) {
+      const cell = row.child(col)
+      const cellAlign = normalizeTableAlign(cell.attrs.textAlign ?? cell.attrs.align)
+      if (cellAlign && align[col] === null) {
+        align[col] = cellAlign
+      }
+
+      const cellInlineNodes: MdastNode[] = []
+      cell.forEach((block, _offset, blockIndex) => {
+        if (blockIndex > 0) {
+          cellInlineNodes.push({ type: 'html', value: '<br>' })
+        }
+        if (block.type.name === 'paragraph' || block.type.name === 'heading') {
+          cellInlineNodes.push(...convertProseMirrorInlineChildren(block, true))
+        } else {
+          const text = block.textContent
+          if (text.length > 0) cellInlineNodes.push({ type: 'text', value: text })
+        }
+      })
+
+      cells.push({ type: 'tableCell', children: cellInlineNodes })
+    }
+    rows.push({ type: 'tableRow', children: cells })
+  })
+
+  return {
+    type: 'table',
+    align,
+    children: rows,
+  }
+}
+
+function convertProseMirrorBlockToMdast(node: ProseMirrorNode): MdastNode {
+  switch (node.type.name) {
+    case 'paragraph':
+      return {
+        type: 'paragraph',
+        children: convertProseMirrorInlineChildren(node),
+      }
+    case 'heading':
+      return {
+        type: 'heading',
+        depth: typeof node.attrs.level === 'number' ? Math.min(6, Math.max(1, node.attrs.level)) : 1,
+        children: convertProseMirrorInlineChildren(node),
+      }
+    case 'horizontalRule':
+      return { type: 'thematicBreak' }
+    case 'blockquote': {
+      const children: MdastNode[] = []
+      node.forEach((child) => {
+        children.push(convertProseMirrorBlockToMdast(child))
+      })
+      return { type: 'blockquote', children }
+    }
+    case 'codeBlock':
+      return {
+        type: 'code',
+        lang: typeof node.attrs.language === 'string' && node.attrs.language.length > 0
+          ? node.attrs.language
+          : null,
+        meta: typeof node.attrs.meta === 'string' && node.attrs.meta.length > 0
+          ? node.attrs.meta
+          : null,
+        value: node.textContent,
+      }
+    case 'bulletList':
+    case 'orderedList':
+    case 'taskList': {
+      const ordered = node.type.name === 'orderedList'
+      const isTask = node.type.name === 'taskList'
+      const items: MdastNode[] = []
+      node.forEach((item) => {
+        items.push(convertProseMirrorListItem(item, isTask))
+      })
+      const spread = items.some((item) => Boolean(item.spread))
+      const start = ordered && typeof node.attrs.start === 'number' && Number.isInteger(node.attrs.start) && node.attrs.start >= 0
+        ? node.attrs.start
+        : 1
+      return {
+        type: 'list',
+        ordered,
+        ...(ordered ? { start } : {}),
+        spread,
+        children: items,
+      }
+    }
+    case 'table':
+      return convertProseMirrorTableToMdast(node)
+    case 'rawMarkdownBlock':
+    case 'htmlCommentBlock':
+      return {
+        type: 'html',
+        value: String(node.attrs.raw ?? ''),
+      }
+    default:
+      return {
+        type: 'paragraph',
+        children: node.textContent.length > 0 ? [{ type: 'text', value: node.textContent }] : [],
+      }
+  }
+}
+
+function serializeSingleProseMirrorBlock(node: ProseMirrorNode): string {
+  if (node.type.name === 'rawMarkdownBlock' || node.type.name === 'htmlCommentBlock') {
+    return String(node.attrs.raw ?? '')
+  }
+  const mdastBlock = convertProseMirrorBlockToMdast(node)
+  const stringified = String(
+    remarkStringifier.stringify({ type: 'root', children: [mdastBlock] } as never),
+  )
+  return stringified.replace(/\n$/u, '')
+}
+
+type SerializedEntry = {
+  readonly text: string
+  readonly unchanged: boolean
+  readonly originalIndex: number | null
+  readonly leadingSeparator: string
+  readonly docChildIndex: number
+}
+
+/**
+ * Serializes a TipTap ProseMirror document back into Markdown, returning untouched
+ * top-level blocks byte-for-byte via their original `sourceSlice` and separators.
+ */
+export function serializeTipTapDocToMarkdown(
+  doc: ProseMirrorNode,
+  context: TipTapDocumentContext,
+  options?: { readonly docChanged?: boolean },
+): string {
+  if (options?.docChanged === false) {
+    return context.originalMarkdown
+  }
+
+  if (
+    doc.childCount === 1
+    && doc.child(0).type.name === 'paragraph'
+    && doc.child(0).childCount === 0
+    && !isDriveSourceMeta(doc.child(0).attrs.__sourceMeta)
+  ) {
+    return context.originalTopLevelIds.length === 0 ? context.originalMarkdown : ''
+  }
+
+  const originalIndexById = new Map<string, number>()
+  context.originalTopLevelIds.forEach((id, index) => {
+    originalIndexById.set(id, index)
+  })
+
+  const claimedIds = new Set<string>()
+  const entries: SerializedEntry[] = []
+
+  for (let i = 0; i < doc.childCount; i++) {
+    const child = doc.child(i)
+    const meta = isDriveSourceMeta(child.attrs.__sourceMeta) ? child.attrs.__sourceMeta : null
+    const isUnchangedCandidate =
+      meta !== null
+      && !claimedIds.has(meta.id)
+      && originalIndexById.has(meta.id)
+      && computeTipTapBlockFingerprint(child) === meta.initialFingerprint
+
+    if (isUnchangedCandidate && meta) {
+      claimedIds.add(meta.id)
+      entries.push({
+        text: meta.sourceSlice,
+        unchanged: true,
+        originalIndex: originalIndexById.get(meta.id) ?? null,
+        leadingSeparator: meta.leadingSeparator,
+        docChildIndex: i,
+      })
+      continue
+    }
+
+    const serialized = serializeSingleProseMirrorBlock(child)
+    if (serialized.length === 0 && child.type.name === 'paragraph' && child.childCount === 0) {
+      continue
+    }
+    entries.push({
+      text: serialized,
+      unchanged: false,
+      originalIndex: null,
+      leadingSeparator: '\n\n',
+      docChildIndex: i,
+    })
+  }
+
+  if (entries.length === 0) {
+    return ''
+  }
+
+  let result = ''
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]
+    if (i === 0) {
+      const preservedLead =
+        entry.unchanged && entry.docChildIndex === 0 && entry.originalIndex === 0
+          ? entry.leadingSeparator
+          : context.leadingWhitespace
+      result += preservedLead + entry.text
+      continue
+    }
+
+    const prev = entries[i - 1]
+    const preservedAdjacency =
+      prev.unchanged
+      && entry.unchanged
+      && prev.docChildIndex + 1 === entry.docChildIndex
+      && prev.originalIndex !== null
+      && entry.originalIndex === prev.originalIndex + 1
+    result += (preservedAdjacency ? entry.leadingSeparator : '\n\n') + entry.text
+  }
+
+  const last = entries[entries.length - 1]
+  const preservedTail =
+    last.unchanged
+    && last.docChildIndex === doc.childCount - 1
+    && last.originalIndex === context.originalTopLevelIds.length - 1
+  if (preservedTail) {
+    result += context.trailingWhitespace
+  } else if (context.hasTrailingNewline) {
+    result += '\n'
+  }
+
+  return context.lineEnding === '\r\n' ? result.replace(/\n/gu, '\r\n') : result
+}
+
+function isBareAutolinkLiteral(node: MdastNode, normalizedMarkdown: string): boolean {
+  if (node.type !== 'link') return false
+  const start = node.position?.start?.offset
+  const end = node.position?.end?.offset
+  if (typeof start !== 'number' || typeof end !== 'number') return false
+  const slice = normalizedMarkdown.slice(start, end)
+  return !slice.startsWith('[') && !slice.startsWith('<')
+}
+
+function containsExplicitMarkdownSyntax(
+  ast: MdastNode,
+  pmDoc: ProseMirrorNode,
+  normalizedMarkdown: string,
+): boolean {
+  const astBlocks = ast.children ?? []
+  if (astBlocks.length === 0) return false
+
+  // Any non-paragraph top-level block is explicit Markdown syntax
+  if (astBlocks.some((block) => block.type !== 'paragraph')) {
+    return true
+  }
+
+  // Check if all converted ProseMirror paragraphs consist solely of unmarked plain text
+  let hasExplicitInlineMarkup = false
+  pmDoc.forEach((block) => {
+    if (block.type.name !== 'paragraph') {
+      hasExplicitInlineMarkup = true
+      return
+    }
+    block.forEach((inline) => {
+      if (!inline.isText || inline.marks.length > 0) {
+        hasExplicitInlineMarkup = true
+      }
+    })
+  })
+
+  if (!hasExplicitInlineMarkup) return false
+
+  // If the only markup detected came from GFM bare URL/email autolink literals, treat as plain text
+  let hasNonBareMarkup = false
+  const visitInline = (node: MdastNode): void => {
+    if (hasNonBareMarkup) return
+    switch (node.type) {
+      case 'root':
+      case 'paragraph':
+        for (const child of node.children ?? []) visitInline(child)
+        break
+      case 'text':
+        if (DANGLING_IMAGE_REFERENCE_RE.test(node.value ?? '')) {
+          hasNonBareMarkup = true
+        }
+        DANGLING_IMAGE_REFERENCE_RE.lastIndex = 0
+        break
+      case 'html':
+        if (classifyHtmlFragment(node.value ?? '') !== 'text') {
+          hasNonBareMarkup = true
+        }
+        break
+      case 'link':
+        if (!isBareAutolinkLiteral(node, normalizedMarkdown)) {
+          hasNonBareMarkup = true
+        }
+        break
+      default:
+        hasNonBareMarkup = true
+        break
+    }
+  }
+  visitInline(ast)
+  return hasNonBareMarkup
+}
+
+/**
+ * Parses pasted `text/plain` content into a ProseMirror `Slice` when it contains
+ * explicit Markdown syntax; returns `null` for plain text so default paste applies.
+ */
+export function parsePastedMarkdownFragment(text: string, schema: Schema): Slice | null {
+  if (!text || text.trim().length === 0) return null
+  const normalized = text.replace(/\r\n/gu, '\n')
+
+  try {
+    const ast = parseRemarkTree(normalized)
+    const definitions = collectDefinitions(ast)
+    const blocks: ProseMirrorNode[] = []
+    for (const block of ast.children ?? []) {
+      blocks.push(...convertBlockNode(block, normalized, definitions, schema))
+    }
+    if (blocks.length === 0) return null
+
+    const doc = schema.nodes.doc.create(null, blocks)
+    if (!containsExplicitMarkdownSyntax(ast, doc, normalized)) {
+      return null
+    }
+
+    const singleInlineParagraph =
+      doc.childCount === 1
+      && doc.child(0).type.name === 'paragraph'
+      && !normalized.includes('\n')
+    if (singleInlineParagraph) {
+      return new Slice(Fragment.from(doc.child(0)), 1, 1)
+    }
+    return new Slice(doc.content, 0, 0)
+  } catch {
+    return null
+  }
+}

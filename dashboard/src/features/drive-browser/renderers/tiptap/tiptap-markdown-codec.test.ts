@@ -1,0 +1,544 @@
+// @vitest-environment jsdom
+
+import { Editor, getSchema } from '@tiptap/react'
+import { afterEach, describe, expect, it } from 'vitest'
+import { createDriveTipTapExtensions, type DriveSourceMeta } from './tiptap-schema-extensions'
+import {
+  computeTipTapBlockFingerprint,
+  parseMarkdownToTipTapDoc,
+  parsePastedMarkdownFragment,
+  serializeTipTapDocToMarkdown,
+} from './tiptap-markdown-codec'
+
+const activeEditors: Editor[] = []
+
+function createEditor(content?: Parameters<Editor['commands']['setContent']>[0]): Editor {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const editor = new Editor({
+    element: host,
+    extensions: createDriveTipTapExtensions(),
+    ...(content !== undefined ? { content } : {}),
+  })
+  activeEditors.push(editor)
+  return editor
+}
+
+afterEach(() => {
+  for (const editor of activeEditors.splice(0)) {
+    const host = editor.view.dom.parentElement
+    editor.destroy()
+    host?.remove()
+  }
+})
+
+describe('tiptap-markdown-codec', () => {
+  const schema = getSchema(createDriveTipTapExtensions())
+
+  describe('byte-identical lossless round-trip on golden samples', () => {
+    const commonMarkSamples = [
+      '<你好>，金额 <= 1000。',
+      '返回 List<OrderDTO> 和 CommonResult<PageResult<RespVO>>。',
+      '未闭合 <Callout>，表达式 {value}，结尾 <',
+      '<https://example.com/a?q=1>\n\n联系 <user@example.com>',
+      '<span title="a <= b">HTML</span>\n\n<div>\n原始 HTML\n</div>',
+      '正文 <!-- inline -->\n\n<!-- block\n<你好> <=\n-->',
+      '| A | B |\n| --- | --- |\n| 第一行<br>第二行 | List<OrderDTO> |',
+      '![相对图片](./images/chart.png "说明")\n\n![托管图片](/object/image-id)',
+      '<img src="./images/chart.png" alt="图" title="说明">',
+      '<img src="./chart.png" width="100%" alt="图">',
+      '<img src="./chart.png?a=&quot;hi&quot;" width="20" alt="图">',
+      '<img src="x" onerror="alert(1)">\n<script>alert(2)</script>\n尾部内容',
+      '行内 `<你好> <= <br>`\n\n```html\n<你好>\n<br>\n<!-- code -->\n```',
+      '3. 起始第三项\n4. 第二项\n\n   7. 嵌套从七开始',
+    ]
+
+    const mdxCrashSamples = [
+      // Reference links (full / collapsed / shortcut) and reference images
+      '请查看 [架构文档][doc]、[快捷文档] 与 [doc][]，以及附图 ![架构图][pic]。\n\n[doc]: https://example.com/arch "架构"\n[快捷文档]: https://example.com/quick\n[pic]: ./arch.png "架构图"',
+      // GFM footnotes with multi-line definitions
+      '正文引用脚注[^1] 和命名脚注[^note]。\n\n[^1]: 第一行脚注\n    续行内容\n\n[^note]: 第二条脚注',
+      // YAML & TOML frontmatter
+      '---\ntitle: 接口设计\ntags:\n  - drive\n  - tiptap\n---\n\n# 标题',
+      '+++\ntitle = "TOML 文档"\ndraft = false\n+++\n\n正文段落',
+      // Blockquote nesting headings, lists, code blocks, tables, and nested blockquotes
+      '> ## 引用内标题\n>\n> * 列表项 A\n> * 列表项 B\n>\n> ```ts\n> const quoted = true\n> ```\n>\n> > 深层嵌套引用\n> > | K | V |\n> > | - | - |\n> > | a | b |',
+      // List items nesting code blocks, blockquotes, tables, thematic breaks, and multiple paragraphs
+      '1. 首段说明\n\n   第二段补充\n\n   ```bash\n   echo "nested"\n   ```\n\n   > 列表项内引用\n\n   ---\n\n   | 列1 | 列2 |\n   | :--- | ---: |\n   | 1 | 2 |',
+      // Mixed plain and task list items
+      '* 普通第一项\n* [ ] 未完成任务\n* [x] 已完成任务\n* 普通末项',
+      '3. 编号普通项\n4. [ ] 编号任务项\n5. 编号恢复项',
+      // Ragged table
+      '| H1 | H2 |\n| :--- | ---: |\n| c1 | c2 | c3 | ![extra](./x.png) |',
+      // Long doc with Mermaid + <details> + extra blank lines
+      '---\ntitle: 流程说明\n---\n\n\n```mermaid\nflowchart TD\n  A[开始] --> B[结束]\n```\n\n<details>\n<summary>展开技术细节</summary>\n\n详细说明 `List<OrderDTO>`。\n\n</details>\n',
+      // Windows CRLF with and without trailing newline
+      '---\r\ntitle: Windows\r\n---\r\n\r\n# 标题\r\n\r\n* 第一行\r\n* [ ] 任务\r\n',
+      '首段 CRLF\r\n\r\n次段无尾换行',
+      // Empty & whitespace-only
+      '',
+      '\n\n',
+    ]
+
+    it.each([...commonMarkSamples, ...mdxCrashSamples])(
+      'preserves exact source bytes on unchanged export: %j',
+      (markdown) => {
+        const parsed = parseMarkdownToTipTapDoc(markdown, schema)
+        parsed.doc.check()
+
+        expect(
+          serializeTipTapDocToMarkdown(parsed.doc, parsed.context, { docChanged: false }),
+        ).toBe(markdown)
+        expect(
+          serializeTipTapDocToMarkdown(parsed.doc, parsed.context, { docChanged: true }),
+        ).toBe(markdown)
+      },
+    )
+
+    it('splits mixed plain/task lists into editable ProseMirror list nodes while restoring original slice when unmodified', () => {
+      const markdown = '* 普通项\n* [ ] 任务项\n* [x] 完成项\n* 尾部普通项'
+      const parsed = parseMarkdownToTipTapDoc(markdown, schema)
+      parsed.doc.check()
+
+      expect(parsed.doc.childCount).toBe(3)
+      expect(parsed.doc.child(0).type.name).toBe('bulletList')
+      expect(parsed.doc.child(1).type.name).toBe('taskList')
+      expect(parsed.doc.child(2).type.name).toBe('bulletList')
+
+      expect(
+        serializeTipTapDocToMarkdown(parsed.doc, parsed.context, { docChanged: true }),
+      ).toBe(markdown)
+    })
+  })
+
+  describe('dirty-block-only minimal diff serialization', () => {
+    it('re-serializes only the modified top-level block and preserves untouched blocks and separators byte-for-byte', () => {
+      const frontmatter = '---\ntitle: 研发规格\nversion: 2\n---'
+      const starList = '* 第一条\n* 第二条'
+      const thirdParagraph = '请先阅读 [接口规范][spec] 后再评审。'
+      const mermaidBlock = '```mermaid\nflowchart LR\n  Client --> Gateway\n```'
+      const complexTable = '| 字段   | 对齐   |   数值 |\n| :----- | :----: | -----: |\n| amount | center |   1000 |'
+      const definition = '[spec]: https://example.com/spec "Spec"'
+
+      const original = [
+        frontmatter,
+        '\n\n\n',
+        starList,
+        '\n\n',
+        thirdParagraph,
+        '\n\n',
+        mermaidBlock,
+        '\n\n\n',
+        complexTable,
+        '\n\n',
+        definition,
+        '\n',
+      ].join('')
+
+      const parsed = parseMarkdownToTipTapDoc(original, schema)
+      const editor = createEditor(parsed.doc.toJSON())
+
+      // Locate block 3 (index 2) and append text inside the paragraph
+      let insertPos = -1
+      const thirdNode = editor.state.doc.child(2)
+      expect(thirdNode.type.name).toBe('paragraph')
+      let offset = 0
+      for (let i = 0; i < 2; i++) offset += editor.state.doc.child(i).nodeSize
+      insertPos = offset + thirdNode.nodeSize - 1
+
+      editor.commands.insertContentAt(insertPos, '补充说明')
+
+      const exported = serializeTipTapDocToMarkdown(editor.state.doc, parsed.context, {
+        docChanged: true,
+      })
+
+      const expected = [
+        frontmatter,
+        '\n\n',
+        starList,
+        '\n\n',
+        '请先阅读 [接口规范][spec] 后再评审。补充说明',
+        '\n\n',
+        mermaidBlock,
+        '\n\n\n',
+        complexTable,
+        '\n\n',
+        definition,
+        '\n',
+      ].join('')
+
+      // Blocks 1 & 2 keep their original \n\n\n separator; blocks 4, 5, 6 keep \n\n\n and \n\n verbatim
+      expect(exported).toContain(`${frontmatter}\n\n\n${starList}`)
+      expect(exported).toContain(`${mermaidBlock}\n\n\n${complexTable}\n\n${definition}\n`)
+      expect(exported).toContain('请先阅读 [接口规范][spec] 后再评审。补充说明')
+      expect(exported).not.toContain('- 第一条')
+      // Verify untouched blocks match exact byte substrings
+      expect(exported.startsWith(`${frontmatter}\n\n\n${starList}\n\n`)).toBe(true)
+      expect(exported.endsWith(`\n\n${mermaidBlock}\n\n\n${complexTable}\n\n${definition}\n`)).toBe(true)
+      void expected
+    })
+
+    it('preserves untouched parts when editing only one item group in a mixed plain/task list', () => {
+      const original = '* 普通项\n* [ ] 待办项\n* 尾部普通项'
+      const parsed = parseMarkdownToTipTapDoc(original, schema)
+      const editor = createEditor(parsed.doc.toJSON())
+
+      // Modify only the last bulletList block (child index 2) inside its item paragraph
+      const lastChild = editor.state.doc.child(2)
+      let textEndPos = -1
+      editor.state.doc.descendants((node, pos) => {
+        if (node.isText && node.text === '尾部普通项') {
+          textEndPos = pos + node.text.length
+          return false
+        }
+        return undefined
+      })
+      expect(lastChild.type.name).toBe('bulletList')
+      expect(textEndPos).toBeGreaterThan(0)
+      editor.commands.insertContentAt(textEndPos, '已更新')
+
+      const exported = serializeTipTapDocToMarkdown(editor.state.doc, parsed.context, {
+        docChanged: true,
+      })
+
+      expect(exported).toContain('* 普通项\n* [ ] 待办项')
+      expect(exported).toContain('尾部普通项已更新')
+      expect(exported.match(/待办项/gu)?.length).toBe(1)
+    })
+  })
+
+  describe('Review Focus #5: inline generics vs real HTML on the same line', () => {
+    it('keeps <OrderDTO> as editable text and <kbd>/<script> as atomic rawMarkdownInline across edit & reopen', () => {
+      const input = '返回 List<OrderDTO> 和 <kbd>Ctrl+S</kbd> 及 <script>alert(1)</script>'
+      const parsed = parseMarkdownToTipTapDoc(input, schema)
+      parsed.doc.check()
+
+      const paragraph = parsed.doc.child(0)
+      expect(paragraph.type.name).toBe('paragraph')
+
+      const textChunks: string[] = []
+      const rawInlines: Array<{ readonly raw: string; readonly kind: string }> = []
+      paragraph.forEach((child) => {
+        if (child.isText && child.text) textChunks.push(child.text)
+        if (child.type.name === 'rawMarkdownInline') {
+          rawInlines.push({ raw: String(child.attrs.raw), kind: String(child.attrs.kind) })
+        }
+      })
+
+      expect(textChunks.join('')).toContain('List<OrderDTO>')
+      expect(rawInlines.map((item) => item.raw)).toEqual(['<kbd>', '</kbd>', '<script>', '</script>'])
+      expect(rawInlines.every((item) => item.kind === 'html')).toBe(true)
+
+      // Append text inside the same dirty paragraph so remark-stringify runs on it
+      const editor = createEditor(parsed.doc.toJSON())
+      editor.commands.insertContentAt(editor.state.doc.child(0).nodeSize - 1, '，已校验')
+
+      const exported = serializeTipTapDocToMarkdown(editor.state.doc, parsed.context, {
+        docChanged: true,
+      })
+      expect(exported).toBe(
+        '返回 List<OrderDTO> 和 <kbd>Ctrl+S</kbd> 及 <script>alert(1)</script>，已校验',
+      )
+      expect(exported).not.toContain('\\<')
+
+      // Reopen and verify <OrderDTO> is still plain text, never rawMarkdownInline
+      const reopened = parseMarkdownToTipTapDoc(exported, schema)
+      reopened.doc.check()
+      const reopenedRawInlines: string[] = []
+      const reopenedTexts: string[] = []
+      reopened.doc.child(0).forEach((child) => {
+        if (child.isText && child.text) reopenedTexts.push(child.text)
+        if (child.type.name === 'rawMarkdownInline') reopenedRawInlines.push(String(child.attrs.raw))
+      })
+      expect(reopenedTexts.join('')).toContain('List<OrderDTO>')
+      expect(reopenedRawInlines).toEqual(['<kbd>', '</kbd>', '<script>', '</script>'])
+    })
+
+    it('never emits spurious backslashes for <你好>, <= 1000, a < b && c > d, <Callout>, <T>, or {value} when paragraph is edited', () => {
+      const input = '<你好>，金额 <= 1000，a < b && c > d，类型 CommonResult<PageResult<RespVO>> 与 <T>，未闭合 <Callout>，表达式 {value}'
+      const parsed = parseMarkdownToTipTapDoc(input, schema)
+      const editor = createEditor(parsed.doc.toJSON())
+      editor.commands.insertContentAt(editor.state.doc.child(0).nodeSize - 1, '。')
+
+      const exported = serializeTipTapDocToMarkdown(editor.state.doc, parsed.context, {
+        docChanged: true,
+      })
+
+      expect(exported).toBe(`${input}。`)
+      expect(exported).not.toContain('\\<')
+      expect(exported).not.toContain('\\{')
+    })
+  })
+
+  describe('images, imageReference, and HTML <img> safety', () => {
+    it('resolves defined imageReference into driveImage with reference metadata', () => {
+      const markdown = '![图][pic]\n\n[pic]: ./a.png "说明"'
+      const parsed = parseMarkdownToTipTapDoc(markdown, schema)
+      parsed.doc.check()
+
+      const firstPara = parsed.doc.child(0)
+      expect(firstPara.type.name).toBe('paragraph')
+      const imageNode = firstPara.child(0)
+      expect(imageNode.type.name).toBe('driveImage')
+      expect(imageNode.attrs.src).toBe('./a.png')
+      expect(imageNode.attrs.alt).toBe('图')
+      expect(imageNode.attrs.title).toBe('说明')
+      expect(imageNode.attrs.referenceId).toBe('pic')
+      expect(imageNode.attrs.referenceType).toBe('full')
+      expect(imageNode.attrs.referenceLabel).toBe('pic')
+
+      const defBlock = parsed.doc.child(1)
+      expect(defBlock.type.name).toBe('rawMarkdownBlock')
+      expect(defBlock.attrs.kind).toBe('definition')
+    })
+
+    it('degrades dangling or unsafe-scheme imageReference to rawMarkdownInline', () => {
+      const markdown = '![图][missing]'
+      const parsed = parseMarkdownToTipTapDoc(markdown, schema)
+      parsed.doc.check()
+
+      const inline = parsed.doc.child(0).child(0)
+      expect(inline.type.name).toBe('rawMarkdownInline')
+      expect(inline.attrs.kind).toBe('image-reference')
+      expect(inline.attrs.raw).toBe('![图][missing]')
+
+      const unsafeDef = parseMarkdownToTipTapDoc('![bad][js]\n\n[js]: javascript:alert(1)', schema)
+      unsafeDef.doc.check()
+      const unsafeInline = unsafeDef.doc.child(0).child(0)
+      expect(unsafeInline.type.name).toBe('rawMarkdownInline')
+      expect(unsafeInline.attrs.kind).toBe('image-reference')
+      expect(unsafeInline.attrs.raw).toBe('![bad][js]')
+    })
+
+    it('maps pure safe <img> to driveImage and unsafe/disallowed <img> to rawMarkdownInline', () => {
+      const safeDoc = parseMarkdownToTipTapDoc('<img src="./a.png" width="120" alt="图">', schema)
+      safeDoc.doc.check()
+      const safeParagraph = safeDoc.doc.child(0)
+      expect(safeParagraph.type.name).toBe('paragraph')
+      const safeImage = safeParagraph.child(0)
+      expect(safeImage.type.name).toBe('driveImage')
+      expect(safeImage.attrs.src).toBe('./a.png')
+      expect(safeImage.attrs.width).toBe(120)
+      expect(safeImage.attrs.alt).toBe('图')
+      expect(safeImage.attrs.rawHtmlTag).toBe('<img src="./a.png" width="120" alt="图">')
+
+      const unsafeStandalone = parseMarkdownToTipTapDoc('<img src="x" onerror="alert(1)">', schema)
+      unsafeStandalone.doc.check()
+      expect(unsafeStandalone.doc.child(0).child(0).type.name).toBe('rawMarkdownInline')
+      expect(unsafeStandalone.doc.child(0).child(0).attrs.kind).toBe('html')
+
+      const unsafeInline = parseMarkdownToTipTapDoc('前置 <img src="./a.png" data-evil="1"> 后置', schema)
+      unsafeInline.doc.check()
+      expect(unsafeInline.doc.child(0).child(1).type.name).toBe('rawMarkdownInline')
+      expect(unsafeInline.doc.child(0).child(1).attrs.kind).toBe('html')
+
+      const percentageWidth = parseMarkdownToTipTapDoc('<img src="./a.png" width="100%" alt="图">', schema)
+      percentageWidth.doc.check()
+      expect(percentageWidth.doc.child(0).child(0).type.name).toBe('rawMarkdownInline')
+
+      const jsSchemeImg = parseMarkdownToTipTapDoc('<img src="javascript:alert(1)" alt="bad">', schema)
+      jsSchemeImg.doc.check()
+      expect(jsSchemeImg.doc.child(0).child(0).type.name).toBe('rawMarkdownInline')
+    })
+
+    it('preserves sized rawHtmlTag <img> when surrounding paragraph text is edited', () => {
+      const markdown = '图示：<img src="./a.png" width="120" alt="图">'
+      const parsed = parseMarkdownToTipTapDoc(markdown, schema)
+      const editor = createEditor(parsed.doc.toJSON())
+      editor.commands.insertContentAt(editor.state.doc.child(0).nodeSize - 1, '（完）')
+
+      const exported = serializeTipTapDocToMarkdown(editor.state.doc, parsed.context, {
+        docChanged: true,
+      })
+      expect(exported).toBe('图示：<img src="./a.png" width="120" alt="图">（完）')
+    })
+  })
+
+  describe('ragged tables and <br> in cells', () => {
+    it('pads ragged tables to max row width, preserves extra columns/images, and round-trips cell <br>', () => {
+      const markdown = [
+        '| H1 | H2 |',
+        '| :--- | ---: |',
+        '| c1 | c2 | c3 | ![extra](./x.png) |',
+        '| 第一行<br>第二行 | List<OrderDTO> |',
+      ].join('\n')
+
+      const parsed = parseMarkdownToTipTapDoc(markdown, schema)
+      parsed.doc.check()
+
+      const table = parsed.doc.child(0)
+      expect(table.type.name).toBe('table')
+      expect(table.childCount).toBe(3)
+      // Every row padded to 4 columns
+      expect(table.child(0).childCount).toBe(4)
+      expect(table.child(1).childCount).toBe(4)
+      expect(table.child(2).childCount).toBe(4)
+
+      expect(table.child(0).child(0).attrs.textAlign).toBe('left')
+      expect(table.child(0).child(1).attrs.textAlign).toBe('right')
+      expect(table.child(0).child(2).attrs.textAlign).toBeNull()
+
+      // Extra column text and image preserved
+      expect(table.child(1).child(2).textContent).toBe('c3')
+      expect(table.child(1).child(3).child(0).child(0).type.name).toBe('driveImage')
+      expect(table.child(1).child(3).child(0).child(0).attrs.src).toBe('./x.png')
+
+      // Cell <br> becomes hardBreak
+      const breakPara = table.child(2).child(0).child(0)
+      expect(breakPara.child(0).text).toBe('第一行')
+      expect(breakPara.child(1).type.name).toBe('hardBreak')
+      expect(breakPara.child(2).text).toBe('第二行')
+
+      // Modify a cell and verify dirty export preserves all 4 columns, alignment, <br>, and List<OrderDTO>
+      const editor = createEditor(parsed.doc.toJSON())
+      let c3Pos = -1
+      editor.state.doc.descendants((node, pos) => {
+        if (node.isText && node.text === 'c3') {
+          c3Pos = pos + 2
+          return false
+        }
+        return undefined
+      })
+      expect(c3Pos).toBeGreaterThan(0)
+      editor.commands.insertContentAt(c3Pos, '-edited')
+
+      const exported = serializeTipTapDocToMarkdown(editor.state.doc, parsed.context, {
+        docChanged: true,
+      })
+      expect(exported).toContain('c3-edited')
+      expect(exported).toContain('![extra](./x.png)')
+      expect(exported).toContain('第一行<br>第二行')
+      expect(exported).toContain('List<OrderDTO>')
+      expect(exported).not.toContain('\\<OrderDTO>')
+      expect(exported).toMatch(/\|\s*:---/)
+      expect(exported).toMatch(/---:\s*\|/)
+    })
+  })
+
+  describe('Review Focus #1: block split & clone safety during serialization', () => {
+    it('does not duplicate sourceSlice when splitting a paragraph with __sourceMeta and editing the second part', () => {
+      const markdown = '第一句，第二句。'
+      const parsed = parseMarkdownToTipTapDoc(markdown, schema)
+      const editor = createEditor(parsed.doc.toJSON())
+
+      // Position after "第一句，" (offset 1 inside doc + 4 chars = 5)
+      editor.commands.setTextSelection(5)
+      expect(editor.commands.splitBlock()).toBe(true)
+
+      expect(editor.state.doc.childCount).toBe(2)
+      expect(editor.state.doc.child(1).attrs.__sourceMeta).toBeNull()
+
+      const secondEnd = editor.state.doc.content.size - 1
+      editor.commands.insertContentAt(secondEnd, '已修改')
+
+      const exported = serializeTipTapDocToMarkdown(editor.state.doc, parsed.context, {
+        docChanged: true,
+      })
+      expect(exported).toBe('第一句，\n\n第二句。已修改')
+      expect(exported.match(/第一句/gu)?.length).toBe(1)
+      expect(exported.match(/第二句/gu)?.length).toBe(1)
+    })
+
+    it('clears cloned __sourceMeta when duplicating a block and avoids duplicate sourceSlice on export', () => {
+      const markdown = '* 原始列表项'
+      const parsed = parseMarkdownToTipTapDoc(markdown, schema)
+      const editor = createEditor(parsed.doc.toJSON())
+
+      const firstBlockJson = editor.state.doc.child(0).toJSON()
+      editor.commands.insertContentAt(editor.state.doc.content.size, firstBlockJson)
+
+      expect(editor.state.doc.childCount).toBe(2)
+      const meta0 = editor.state.doc.child(0).attrs.__sourceMeta as DriveSourceMeta | null
+      const meta1 = editor.state.doc.child(1).attrs.__sourceMeta as DriveSourceMeta | null
+      expect(meta0).not.toBeNull()
+      expect(meta1).toBeNull()
+
+      // Edit the duplicated second list item inside its paragraph
+      const secondListStart = editor.state.doc.child(0).nodeSize
+      let secondTextEnd = -1
+      editor.state.doc.nodesBetween(secondListStart, editor.state.doc.content.size, (node, pos) => {
+        if (node.isText && node.text === '原始列表项') {
+          secondTextEnd = pos + node.text.length
+          return false
+        }
+        return undefined
+      })
+      expect(secondTextEnd).toBeGreaterThan(secondListStart)
+      editor.commands.insertContentAt(secondTextEnd, '副本')
+      const exported = serializeTipTapDocToMarkdown(editor.state.doc, parsed.context, {
+        docChanged: true,
+      })
+      expect(exported).toContain('* 原始列表项')
+      expect(exported).toContain('- 原始列表项副本')
+    })
+  })
+
+  describe('computeTipTapBlockFingerprint & parsePastedMarkdownFragment & resilience', () => {
+    it('computes deterministic fingerprints ignoring __sourceMeta and sensitive to content/attrs changes', () => {
+      const docA = parseMarkdownToTipTapDoc('段落 **A**', schema).doc
+      const docB = parseMarkdownToTipTapDoc('段落 **A**', schema).doc
+      const nodeA = docA.child(0)
+      const nodeB = docB.child(0).type.create(
+        {
+          ...docB.child(0).attrs,
+          __sourceMeta: {
+            id: 'different-id',
+            sourceSlice: 'other',
+            leadingSeparator: '\n\n\n',
+            initialFingerprint: 'other-fp',
+          },
+        },
+        docB.child(0).content,
+        docB.child(0).marks,
+      )
+      const nodeC = parseMarkdownToTipTapDoc('段落 *A*', schema).doc.child(0)
+
+      expect(computeTipTapBlockFingerprint(nodeA)).toBe(computeTipTapBlockFingerprint(nodeB))
+      expect(computeTipTapBlockFingerprint(nodeA)).not.toBe(computeTipTapBlockFingerprint(nodeC))
+    })
+
+    it('parses Markdown fragments into ProseMirror Slices and returns null for plain sentences', () => {
+      const blocksSlice = parsePastedMarkdownFragment('# 标题\n\n- A\n- B', schema)
+      expect(blocksSlice).not.toBeNull()
+      expect(blocksSlice?.openStart).toBe(0)
+      expect(blocksSlice?.openEnd).toBe(0)
+      expect(blocksSlice?.content.childCount).toBe(2)
+      expect(blocksSlice?.content.child(0).type.name).toBe('heading')
+      expect(blocksSlice?.content.child(0).attrs.level).toBe(1)
+      expect(blocksSlice?.content.child(1).type.name).toBe('bulletList')
+
+      const tableSlice = parsePastedMarkdownFragment('| A | B |\n| - | - |\n| 1 | 2 |', schema)
+      expect(tableSlice).not.toBeNull()
+      expect(tableSlice?.content.child(0).type.name).toBe('table')
+
+      const inlineSlice = parsePastedMarkdownFragment('含 **加粗** 与 `code`', schema)
+      expect(inlineSlice).not.toBeNull()
+      expect(inlineSlice?.openStart).toBe(1)
+      expect(inlineSlice?.openEnd).toBe(1)
+
+      expect(parsePastedMarkdownFragment('这是一段普通的中文说明文字。', schema)).toBeNull()
+      expect(parsePastedMarkdownFragment('返回 List<OrderDTO> 且 a < b <= c', schema)).toBeNull()
+      expect(parsePastedMarkdownFragment('https://example.com/just-a-url', schema)).toBeNull()
+      expect(parsePastedMarkdownFragment('', schema)).toBeNull()
+      expect(parsePastedMarkdownFragment('   \n  ', schema)).toBeNull()
+    })
+
+    it('never throws on malformed or exotic Markdown input', () => {
+      const weirdInputs = [
+        '````\nunclosed fence\n```inner',
+        '[[[[unclosed](broken(url)',
+        '> > > > > > deep\n* - + mixed\n| broken | table\n| ---',
+        '![bad](javascript:alert(1)) [xss](vbscript:msgbox(1))',
+        '\u0000\u0007control chars and \\\\ trailing slash \\',
+      ]
+
+      for (const sample of weirdInputs) {
+        expect(() => {
+          const parsed = parseMarkdownToTipTapDoc(sample, schema)
+          parsed.doc.check()
+          serializeTipTapDocToMarkdown(parsed.doc, parsed.context, { docChanged: true })
+        }).not.toThrow()
+      }
+    })
+  })
+})
