@@ -1,0 +1,303 @@
+.drive-tiptap-content.drive-tiptap-content {
+  color: var(--foreground);
+  font-family: var(--font-inter);
+  font-size: 1rem;
+  font-kerning: normal;
+  font-optical-sizing: auto;
+  line-height: 1.5;
+  outline: none;
+}
+
+.drive-tiptap-content.drive-tiptap-content > :first-child {
+  margin-block-start: 0;
+}
+
+.drive-tiptap-content.drive-tiptap-content > :last-child {
+  margin-block-end: 0;
+}
+
+.drive-tiptap-content.drive-tiptap-content :is(h1, h2, h3, h4, h5, h6) {
+  color: var(--foreground);
+  font-family: var(--font-inter);
+  font-weight: 600;
+  line-height: 1.25;
+  margin-block: 1.5rem 1rem;
+  padding: 0;
+}
+
+.drive-tiptap-content.drive-tiptap-content h1 {
+  font-size: 2rem;
+}
+
+.drive-tiptap-content.drive-tiptap-content h2 {
+  font-size: 1.5rem;
+}
+
+.drive-tiptap-content.drive-tiptap-content h3 {
+  font-size: 1.25rem;
+}
+
+.drive-tiptap-content.drive-tiptap-content :is(h4, h5, h6) {
+  font-size: 1rem;
+}
+
+.drive-tiptap-content.drive-tiptap-content :is(h1, h2) {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 0.3em;
+}
+
+.drive-tiptap-content.drive-tiptap-content h6 {
+  color: var(--muted);
+}
+
+.drive-tiptap-content.drive-tiptap-content p {
+  font-size: 1rem;
+  line-height: 1.5;
+  margin: 0 0 1rem;
+  padding: 0;
+}
+
+.drive-tiptap-content.drive-tiptap-content p.is-editor-empty:first-child::before {
+  color: var(--muted);
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+}
+
+.drive-tiptap-content.drive-tiptap-content a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.drive-tiptap-content.drive-tiptap-content :is(ul, ol) {
+  list-style-position: outside;
+  margin: 0 0 1rem;
+  padding-inline-start: 1.5rem;
+}
+
+.drive-tiptap-content.drive-tiptap-content ul:not([data-type='taskList']) {
+  list-style-type: disc;
+}
+
+.drive-tiptap-content.drive-tiptap-content ol {
+  list-style-type: decimal;
+}
+
+.drive-tiptap-content.drive-tiptap-content ol > li[data-drive-list-marker]::marker {
+  content: attr(data-drive-list-marker) ' ';
+}
+
+.drive-tiptap-content.drive-tiptap-content :is(ul, ol) :is(ul, ol) {
+  margin-block: 0;
+}
+
+.drive-tiptap-content.drive-tiptap-content li + li {
+  margin-top: 0.25rem;
+}
+
+.drive-tiptap-content.drive-tiptap-content li p {
+  margin-bottom: 0;
+}
+
+.drive-tiptap-content.drive-tiptap-content ul[data-type='taskList'] {
+  list-style: none;
+  margin: 0 0 1rem;
+  padding-inline-start: 0;
+}
+
+.drive-tiptap-content.drive-tiptap-content ul[data-type='taskList'] ul[data-type='taskList'] {
+  margin-block: 0.25rem 0;
+  padding-inline-start: 1.5rem;
+}
+
+.drive-tiptap-content.drive-tiptap-content ul[data-type='taskList'] > li[data-type='taskItem'] {
+  align-items: flex-start;
+  display: flex;
+  gap: 0.5rem;
+  list-style: none;
+}
+
+.drive-tiptap-content.drive-tiptap-content ul[data-type='taskList'] > li[data-type='taskItem'] > label {
+  align-items: center;
+  display: inline-flex;
+  flex: 0 0 auto;
+  margin-top: 0.25rem;
+  position: relative;
+  user-select: none;
+}
+
+.drive-tiptap-content.drive-tiptap-content ul[data-type='taskList'] > li[data-type='taskItem'] > label input[type='checkbox'] {
+  accent-color: var(--accent);
+  cursor: pointer;
+  height: 1rem;
+  margin: 0;
+  width: 1rem;
+}
+
+.drive-tiptap-content.drive-tiptap-content ul[data-type='taskList'] > li[data-type='taskItem'] > div {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.drive-tiptap-content.drive-tiptap-content ul[data-type='taskList'] > li[data-type='taskItem'][data-checked='true'] > div > p {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.drive-tiptap-content.drive-tiptap-content blockquote {
+  border-inline-start: 1px solid var(--border);
+  box-sizing: border-box;
+  color: var(--muted);
+  margin: 0 0 1rem;
+  padding: 0 1rem;
+}
+
+.drive-tiptap-content.drive-tiptap-content blockquote::before {
+  content: none;
+}
+
+.drive-tiptap-content.drive-tiptap-content blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+.drive-tiptap-content.drive-tiptap-content hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 1.5rem 0;
+}
+
+.drive-tiptap-content.drive-tiptap-content code:not(pre code) {
+  background: var(--surface-secondary);
+  border-radius: var(--radius-sm);
+  color: var(--foreground);
+  display: inline;
+  font-family: var(--font-mono);
+  font-size: 0.875em;
+  font-variant-ligatures: none;
+  line-height: inherit;
+  padding: 0.125rem 0.25rem;
+}
+
+.drive-tiptap-content.drive-tiptap-content pre:not([data-drive-raw-markdown-preview='true']) {
+  background: var(--surface-secondary);
+  border: 0;
+  border-radius: var(--radius-md);
+  box-shadow: none;
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  font-variant-ligatures: none;
+  line-height: 1.5;
+  margin: 0 0 1rem;
+  overflow: auto;
+  padding: 1rem;
+}
+
+.drive-tiptap-content.drive-tiptap-content pre[hidden] {
+  display: none;
+}
+
+.drive-tiptap-content.drive-tiptap-content pre:not([data-drive-raw-markdown-preview='true']) code {
+  background: transparent;
+  border-radius: 0;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  font-variant-ligatures: none;
+  line-height: inherit;
+  padding: 0;
+}
+
+.drive-tiptap-content.drive-tiptap-content [data-drive-code-block='true'] pre {
+  border-radius: 0;
+  margin: 0;
+}
+
+.drive-tiptap-content.drive-tiptap-content .tableWrapper {
+  margin: 0 0 1rem;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.drive-tiptap-content.drive-tiptap-content table {
+  border-collapse: collapse;
+  border-spacing: 0;
+  font-size: 1rem;
+  line-height: 1.5;
+  margin: 0 0 1rem;
+  width: 100%;
+}
+
+.drive-tiptap-content.drive-tiptap-content .tableWrapper > table {
+  margin: 0;
+  max-width: none;
+  min-width: 100%;
+  width: max-content;
+}
+
+.drive-tiptap-content.drive-tiptap-content :is(th, td):not([data-tool-cell]) {
+  border: 1px solid var(--border);
+  padding: 0.5rem 0.75rem;
+  vertical-align: top;
+}
+
+.drive-tiptap-content.drive-tiptap-content th:not([data-tool-cell]) {
+  background: var(--surface-secondary);
+  font-weight: 600;
+  text-align: start;
+}
+
+.drive-tiptap-content.drive-tiptap-content :is(th, td):not([data-tool-cell]) p {
+  margin: 0;
+}
+
+.drive-tiptap-content.drive-tiptap-content .selectedCell {
+  background: var(--accent-soft);
+}
+
+.drive-tiptap-content.drive-tiptap-content .node-driveImage {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.drive-tiptap-content.drive-tiptap-content .node-driveImage:has(> [data-drive-image-wrapper='true'][data-standalone='true']) {
+  display: block;
+  margin-inline: auto;
+  width: fit-content;
+}
+
+.drive-tiptap-content.drive-tiptap-content img:not(.ProseMirror-separator) {
+  display: block;
+  height: auto;
+  margin-inline: auto;
+  max-height: min(70vh, 48rem);
+  max-width: 100%;
+  object-fit: contain;
+}
+
+.drive-tiptap-content.drive-tiptap-content .node-driveImage.ProseMirror-selectednode [data-drive-image-wrapper='true'],
+.drive-tiptap-content.drive-tiptap-content [data-drive-image-wrapper='true'][data-selected='true'] {
+  border-radius: var(--radius-md);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.drive-tiptap-content.drive-tiptap-content .node-rawMarkdownBlock.ProseMirror-selectednode [data-drive-raw-markdown-block='true'],
+.drive-tiptap-content.drive-tiptap-content [data-drive-raw-markdown-block='true'][data-selected='true'] {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.drive-tiptap-content.drive-tiptap-content .node-rawMarkdownInline.ProseMirror-selectednode [data-drive-raw-markdown-inline='true'],
+.drive-tiptap-content.drive-tiptap-content [data-drive-raw-markdown-inline='true'][data-selected='true'] {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.drive-tiptap-content.drive-tiptap-content [data-drive-html-comment-block='true'][hidden],
+.drive-tiptap-content.drive-tiptap-content [data-drive-html-comment-inline='true'][hidden] {
+  display: none;
+}
