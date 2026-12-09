@@ -4,7 +4,10 @@ import { act, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DriveAnnotationThreadDto } from '@synapse/shared'
-import { useDriveEditorCommentGeometry } from './drive-editor-comment-geometry'
+import {
+  useDriveEditorCommentGeometry,
+  type DriveEditorCodeBlockTextReader,
+} from './drive-editor-comment-geometry'
 ;(
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -144,15 +147,84 @@ describe('useDriveEditorCommentGeometry', () => {
 
     expect(resultElement().dataset.anchors).toBe('thread-1:70')
   })
+
+  it('ignores CodeMirror DOM virtualization mutations when a CodeBlockNode reader is attached', async () => {
+    const frames = new Map<number, FrameRequestCallback>()
+    let frameId = 0
+    const requestAnimationFrame = vi.fn((callback: FrameRequestCallback) => {
+      frameId += 1
+      frames.set(frameId, callback)
+      return frameId
+    })
+    vi.stubGlobal('requestAnimationFrame', requestAnimationFrame)
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id))
+    vi.stubGlobal('ResizeObserver', TestResizeObserver)
+    const getClientRects = vi.fn(() => [
+      rect({ top: 120, left: 20, width: 50, height: 18 }),
+    ])
+    Object.defineProperty(Range.prototype, 'getClientRects', {
+      configurable: true,
+      value: getClientRects,
+    })
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      function () {
+        if (this.hasAttribute('data-test-scroll'))
+          return rect({ top: 10, left: 0, width: 600, height: 400 })
+        if (this.hasAttribute('data-test-host'))
+          return rect({ top: 10, left: 0, width: 600, height: 300 })
+        return rect({})
+      }
+    )
+
+    const fullCode = 'line-1\nline-2\nline-3'
+    const start = fullCode.length
+    const thread = commentThread('thread-after-code', { start, end: start + 5 }, 'Notes')
+
+    let readerCalls = 0
+    const codeBlockReader: DriveEditorCodeBlockTextReader = () => {
+      readerCalls += 1
+      const block = document.querySelector<HTMLElement>('[data-test-codeblock="true"]')
+      return block ? new Map([[block, fullCode]]) : new Map()
+    }
+
+    renderHook([thread], { withCodeMirror: true, codeBlockReader })
+    await flushFrames(frames)
+
+    expect(readerCalls).toBe(1)
+    expect(resultElement().dataset.anchors).toBe('thread-after-code:110')
+    expect(getClientRects).toHaveBeenCalledTimes(1)
+
+    const cmContent = document.querySelector<HTMLElement>('.cm-content')!
+    await act(async () => {
+      const virtualizedLine = document.createElement('div')
+      virtualizedLine.className = 'cm-line'
+      virtualizedLine.textContent = 'line-2'
+      cmContent.append(virtualizedLine)
+      await Promise.resolve()
+    })
+
+    expect(frames.size).toBe(0)
+    expect(readerCalls).toBe(1)
+    expect(getClientRects).toHaveBeenCalledTimes(1)
+    expect(resultElement().dataset.anchors).toBe('thread-after-code:110')
+  })
 })
 
 function GeometryHarness({
   threads,
+  withCodeMirror = false,
+  codeBlockReader = null,
 }: {
   readonly threads: readonly DriveAnnotationThreadDto[]
+  readonly withCodeMirror?: boolean
+  readonly codeBlockReader?: DriveEditorCodeBlockTextReader | null
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const contentHostRef = useRef<HTMLDivElement | null>(null)
+  const codeBlockTextReaderRef = useRef<DriveEditorCodeBlockTextReader | null>(
+    codeBlockReader
+  )
+  codeBlockTextReaderRef.current = codeBlockReader
   const { geometry } = useDriveEditorCommentGeometry({
     enabled: true,
     layoutKey: 'wide:open',
@@ -162,6 +234,7 @@ function GeometryHarness({
     imagePreviewUrls: new Map(),
     scrollRef,
     contentHostRef,
+    ...(codeBlockReader ? { codeBlockTextReaderRef } : {}),
   })
   const anchors = Object.entries(geometry.anchorTopByThreadId)
     .map(([threadId, top]) => `${threadId}:${top}`)
@@ -169,18 +242,43 @@ function GeometryHarness({
   return (
     <div ref={scrollRef} data-test-scroll='true'>
       <div ref={contentHostRef} data-test-host='true'>
-        <div className='drive-mdxeditor-content'>Notes</div>
+        <div className='drive-mdxeditor-content'>
+          {withCodeMirror ? (
+            <div data-test-codeblock='true'>
+              <div className='cm-editor'>
+                <div className='cm-content'>
+                  <div className='cm-line'>line-1</div>
+                </div>
+              </div>
+            </div>
+          ) : null}
+          Notes
+        </div>
       </div>
       <output data-test-result='true' data-anchors={anchors} />
     </div>
   )
 }
 
-function renderHook(threads: readonly DriveAnnotationThreadDto[]) {
+function renderHook(
+  threads: readonly DriveAnnotationThreadDto[],
+  options?: {
+    readonly withCodeMirror?: boolean
+    readonly codeBlockReader?: DriveEditorCodeBlockTextReader | null
+  }
+) {
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
-  act(() => root?.render(<GeometryHarness threads={threads} />))
+  act(() =>
+    root?.render(
+      <GeometryHarness
+        threads={threads}
+        withCodeMirror={options?.withCodeMirror}
+        codeBlockReader={options?.codeBlockReader}
+      />
+    )
+  )
 }
 
 function resultElement(): HTMLOutputElement {

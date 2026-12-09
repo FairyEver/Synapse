@@ -88,4 +88,50 @@ describe("Drive annotation document computations", () => {
     await f.service.resolveAnnotationDocument(item)
     expect(f.storage.getObjectStream).toHaveBeenCalledTimes(2)
   })
+
+  it("treats standalone raw img tags as images for plain Markdown and repairs stale projections", async () => {
+    const f = fixture()
+    const source = [
+      "# 标题",
+      "",
+      '<img height="541" width="249" src="/object/img_test123" />',
+      "",
+      "目标段落",
+    ].join("\n")
+    const poisoned = await renderDriveMarkdownFragment(source, { allowStandaloneRawImages: false })
+    expect(poisoned.renderedText).toContain("<img ")
+    expect(poisoned.projection.images).toHaveLength(0)
+
+    f.storage.getObjectStream.mockImplementation(async () => ({ stream: Readable.from(source) }))
+    f.projections.getRevision.mockResolvedValue("poisoned-rev")
+    f.projections.load.mockResolvedValue(poisoned.projection as never)
+
+    const resolved = await f.service.resolveAnnotationDocument(item)
+
+    expect(resolved.renderedText).toBe("标题目标段落")
+    expect(resolved.projection.images).toHaveLength(1)
+    expect(resolved.projection.blocks[0]?.blockId).toBe(poisoned.projection.blocks[0]?.blockId)
+    expect(f.projections.persist).toHaveBeenCalledTimes(1)
+    expect(f.projections.persist).toHaveBeenCalledWith({
+      itemId: item.id,
+      versionId: "version-1",
+      projection: resolved.projection,
+    })
+  })
+
+  it("keeps allowStandaloneRawImages disabled for MDX files", async () => {
+    const f = fixture()
+    const source = '前文\n\n<img src="/object/img_mdx" />\n\n后文'
+    f.storage.getObjectStream.mockImplementation(async () => ({ stream: Readable.from(source) }))
+
+    const resolved = await f.service.resolveAnnotationDocument({
+      ...item,
+      id: "item-mdx",
+      name: "component.mdx",
+      mimeType: "text/markdown",
+    })
+
+    expect(resolved.renderedText).toContain('<img src="/object/img_mdx" />')
+    expect(resolved.projection.images).toHaveLength(0)
+  })
 })

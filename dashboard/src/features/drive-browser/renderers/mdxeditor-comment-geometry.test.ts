@@ -116,6 +116,42 @@ describe('MDXEditor comment geometry', () => {
     expect(ranges.get('thread-drift')).toEqual({ start: 2, end: 4 })
   })
 
+  it('uses authoritative CodeBlockNode text instead of virtualized CodeMirror DOM lines', () => {
+    const root = document.createElement('div')
+    root.innerHTML = [
+      '<p>之前</p>',
+      '<div data-lexical-decorator="true">',
+      '<div class="cm-editor"><div class="cm-content"><div class="cm-line">line 1</div></div></div>',
+      '</div>',
+      '<p>之后</p>',
+    ].join('')
+    const codeBlockHost = root.querySelector<HTMLElement>('[data-lexical-decorator="true"]')!
+    const fullCode = 'line 1\nline 2\nline 3\nline 4'
+
+    const model = createDriveEditorTextModel(root, new Map([[codeBlockHost, fullCode]]))
+
+    expect(model.text).toBe(`之前${fullCode}之后`)
+    const codeSegment = model.segments.find((segment) => segment.start === 2)
+    expect(codeSegment?.node).toBeNull()
+    expect(codeSegment?.end).toBe(2 + fullCode.length)
+  })
+
+  it('ignores empty placeholder breaks in headings, list items, and blockquotes while keeping real breaks', () => {
+    const root = document.createElement('div')
+    root.innerHTML = [
+      '<p>前文</p>',
+      '<h5><br></h5>',
+      '<ul><li><br></li></ul>',
+      '<blockquote><br></blockquote>',
+      '<table><tbody><tr><td><p>第一行<br>第二行</p></td></tr></tbody></table>',
+      '<p>后文</p>',
+    ].join('')
+
+    const model = createDriveEditorTextModel(root)
+
+    expect(model.text).toBe('前文第一行\n第二行后文')
+  })
+
   it('does not relocate an orphaned thread', () => {
     const ranges = initialWorkingRanges(
       [commentThread({ exact: '目标', cached: { start: 0, end: 2 }, anchorStatus: 'orphaned' })],
@@ -123,6 +159,47 @@ describe('MDXEditor comment geometry', () => {
     )
 
     expect(ranges.get('thread-drift')).toBeNull()
+  })
+
+  it('keeps an aligned modified thread and refuses to mis-highlight unrelated text after offset drift', () => {
+    const aligned = '每张卡片代表一个栋在筛选时间范围内的各批次剖检记录汇总。卡片结构：字段名'
+    const start = Array.from('每张卡片代表一个栋').length
+    const end = start + Array.from('在筛选时间范围内的各批次剖检记录汇总。').length
+    const modifiedThread = commentThread({
+      exact: '在筛选时间范围内的剖检记录汇总。',
+      prefix: '每张卡片代表一个栋',
+      suffix: '卡片结构：字段名',
+      cached: { start, end },
+      quoteStatus: 'modified',
+    })
+
+    expect(initialWorkingRanges([modifiedThread], aligned).get('thread-drift')).toEqual({ start, end })
+
+    const driftedWithoutBracket = '无关前文无关段落甲无关段落乙无关段落丙无关段落丁无关段落戊无关段落己'
+    const driftedRanges = initialWorkingRanges(
+      [commentThread({
+        exact: '在筛选时间范围内的剖检记录汇总。',
+        prefix: '每张卡片代表一个栋',
+        suffix: '卡片结构：字段名',
+        cached: { start: 4, end: 23 },
+        quoteStatus: 'modified',
+      })],
+      driftedWithoutBracket,
+    )
+    expect(driftedRanges.get('thread-drift')).toBeNull()
+
+    const driftedWithUniqueBracket = `新增前言${aligned}`
+    const recovered = initialWorkingRanges(
+      [commentThread({
+        exact: '在筛选时间范围内的剖检记录汇总。',
+        prefix: '每张卡片代表一个栋',
+        suffix: '卡片结构：字段名',
+        cached: { start: 0, end: 19 },
+        quoteStatus: 'modified',
+      })],
+      driftedWithUniqueBracket,
+    ).get('thread-drift')
+    expect(recovered).toEqual({ start: start + 4, end: end + 4 })
   })
 })
 
@@ -132,6 +209,7 @@ function commentThread(input: {
   readonly suffix?: string
   readonly cached: { readonly start: number; readonly end: number }
   readonly anchorStatus?: 'attached' | 'orphaned'
+  readonly quoteStatus?: 'exact' | 'modified'
 }): DriveAnnotationThreadDto {
   return {
     id: 'thread-drift',
@@ -164,7 +242,7 @@ function commentThread(input: {
         },
       },
       positionStatus: 'attached',
-      quoteStatus: 'exact',
+      quoteStatus: input.quoteStatus ?? 'exact',
       resolvedSourceRange: input.cached,
       resolvedRenderedRange: input.cached,
       confidence: 1,

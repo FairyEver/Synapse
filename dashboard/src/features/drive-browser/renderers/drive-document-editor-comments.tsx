@@ -40,6 +40,7 @@ import {
 import { usePendingDriveDiscussion } from '../use-drive-discussion-location'
 import {
   useDriveEditorCommentGeometry,
+  type DriveEditorCodeBlockTextReader,
   type DriveEditorCommentGeometryInput,
 } from './drive-editor-comment-geometry'
 const COMMENTS_PANEL_DEFAULT_SIZE = 22
@@ -93,6 +94,9 @@ export function useDriveDocumentEditorComments({
 }) {
   const editorContainerRef = useRef<HTMLDivElement | null>(null)
   const editorContentHostRef = useRef<HTMLDivElement | null>(null)
+  const codeBlockTextReaderRef = useRef<DriveEditorCodeBlockTextReader | null>(
+    null
+  )
   const commentAnchorLayerRef = useRef<HTMLDivElement | null>(null)
   const editorScrollFrameRef = useRef<number | null>(null)
   const commentsTouchedRef = useRef(false)
@@ -176,9 +180,16 @@ export function useDriveDocumentEditorComments({
     imagePreviewUrls,
     scrollRef: editorContainerRef,
     contentHostRef: editorContentHostRef,
+    codeBlockTextReaderRef,
   }
   const { geometry, notifyEditorUpdate, scheduleGeometry } =
     useDriveEditorCommentGeometry(geometryInput)
+  const setCodeBlockTextReader = useCallback(
+    (reader: DriveEditorCodeBlockTextReader | null) => {
+      codeBlockTextReaderRef.current = reader
+    },
+    []
+  )
   const canCommentAnnotations =
     effectiveAnnotationContext?.context === 'owner' ||
     Boolean(effectiveAnnotationContext?.canComment)
@@ -392,6 +403,7 @@ export function useDriveDocumentEditorComments({
       threads: railThreads,
     },
     scheduleGeometry,
+    setCodeBlockTextReader,
     setCommentPanelOpen,
     sourceMode,
   }

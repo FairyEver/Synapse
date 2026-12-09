@@ -73,4 +73,20 @@ describe('Markdown preview cache', () => {
     expect(f.dependencies.readSource).not.toHaveBeenCalled()
     expect(f.dependencies.persist).not.toHaveBeenCalled()
   })
+
+  it('rebuilds and persists a stored projection whose rendered length conflicts with standalone raw images', async () => {
+    const f = fixture()
+    const source = '# Title\n\n<img width="200" src="/object/img_1" />\n\nbody'
+    f.setSource(source)
+    const poisoned = await prepareDriveMarkdownDocument(source, { allowStandaloneRawImages: false })
+    f.setProjection(poisoned.projection)
+
+    const result = await loadDriveMarkdownPreview(f.cache, f.input, f.dependencies)
+
+    expect(result.document.renderedText).toBe('Titlebody')
+    expect(result.document.projection).not.toBe(poisoned.projection)
+    expect(result.document.projection.images).toHaveLength(1)
+    expect(result.document.projection.blocks[0]?.blockId).toBe(poisoned.projection.blocks[0]?.blockId)
+    expect(f.dependencies.persist).toHaveBeenCalledTimes(1)
+  })
 })

@@ -35,6 +35,8 @@ export type DriveEditorCommentGeometry = {
   readonly naturalHeight: number
 }
 
+export type DriveEditorCodeBlockTextReader = () => ReadonlyMap<HTMLElement, string>
+
 export type DriveEditorCommentGeometryInput = {
   readonly enabled: boolean
   readonly layoutKey: string
@@ -44,6 +46,7 @@ export type DriveEditorCommentGeometryInput = {
   readonly imagePreviewUrls: ReadonlyMap<string, string | null>
   readonly scrollRef: RefObject<HTMLDivElement | null>
   readonly contentHostRef: RefObject<HTMLDivElement | null>
+  readonly codeBlockTextReaderRef?: RefObject<DriveEditorCodeBlockTextReader | null>
 }
 
 const EMPTY_GEOMETRY: DriveEditorCommentGeometry = {
@@ -62,6 +65,7 @@ export function useDriveEditorCommentGeometry(input: DriveEditorCommentGeometryI
   const workingRangesRef = useRef(new Map<string, TextRange | null>())
   const modelRef = useRef<DriveEditorTextModel | null>(null)
   const resetKeyRef = useRef(input.resetKey)
+  const codeBlockReaderReadyRef = useRef(false)
   const resizeObserverRef = useRef<ResizeObserver | null>(null)
   const [geometry, setGeometry] = useState<DriveEditorCommentGeometry>(EMPTY_GEOMETRY)
 
@@ -75,16 +79,22 @@ export function useDriveEditorCommentGeometry(input: DriveEditorCommentGeometryI
       return
     }
 
-    const reset = resetKeyRef.current !== current.resetKey
+    const codeBlockReader = current.codeBlockTextReaderRef?.current ?? null
+    const codeBlockReaderAttached = codeBlockReader !== null && !codeBlockReaderReadyRef.current
+    const reset = resetKeyRef.current !== current.resetKey || codeBlockReaderAttached
     if (reset) {
       resetKeyRef.current = current.resetKey
+      codeBlockReaderReadyRef.current = codeBlockReader !== null
       previousTextRef.current = null
       workingRangesRef.current = new Map()
       modelDirtyRef.current = true
+    } else if (codeBlockReader === null) {
+      codeBlockReaderReadyRef.current = false
     }
 
     if (modelDirtyRef.current || !modelRef.current) {
-      const nextModel = createDriveEditorTextModel(contentRoot)
+      const codeBlockTextByElement = codeBlockReader?.() ?? null
+      const nextModel = createDriveEditorTextModel(contentRoot, codeBlockTextByElement)
       contentRoot.querySelectorAll('img').forEach((image) => resizeObserverRef.current?.observe(image))
       const previousText = previousTextRef.current
       if (previousText === null) {
@@ -132,6 +142,7 @@ export function useDriveEditorCommentGeometry(input: DriveEditorCommentGeometryI
     const contentHost = current.contentHostRef.current
     if (!current.enabled || !scroller || !contentHost) {
       previousTextRef.current = null
+      codeBlockReaderReadyRef.current = false
       workingRangesRef.current = new Map()
       modelRef.current = null
       modelDirtyRef.current = true
@@ -167,10 +178,22 @@ export function useDriveEditorCommentGeometry(input: DriveEditorCommentGeometryI
     }
     const mutationObserver = new MutationObserver((records) => {
       const rootChanged = updateObservedContentRoot()
-      const contentChanged = observedContentRoot !== null && records.some((record) => (
-        record.target === observedContentRoot || observedContentRoot?.contains(record.target)
-      ))
-      if (rootChanged || contentChanged) schedule(true)
+      if (rootChanged) {
+        schedule(true)
+        return
+      }
+      if (!observedContentRoot) return
+      const hasCodeBlockReader = Boolean(inputRef.current.codeBlockTextReaderRef?.current)
+      const contentChanged = records.some((record) => {
+        if (record.target !== observedContentRoot && !observedContentRoot?.contains(record.target)) {
+          return false
+        }
+        // CodeMirror virtualizes .cm-line DOM nodes on scroll; authoritative code text
+        // comes from Lexical CodeBlockNode updates, and ResizeObserver handles height changes.
+        if (hasCodeBlockReader && isInsideCodeMirror(record.target)) return false
+        return true
+      })
+      if (contentChanged) schedule(true)
     })
     mutationObserver.observe(contentHost, { characterData: true, childList: true, subtree: true })
 
@@ -207,6 +230,7 @@ export type DriveEditorTextModel = {
 
 export function createDriveEditorTextModel(
   root: HTMLElement,
+  codeBlockTextByElement?: ReadonlyMap<HTMLElement, string> | null,
 ): DriveEditorTextModel {
   const values: string[] = []
   const segments: DriveEditorTextSegment[] = []
@@ -233,6 +257,11 @@ export function createDriveEditorTextModel(
       return
     }
     if (!(node instanceof HTMLElement)) return
+    const codeBlockText = codeBlockTextByElement?.get(node)
+    if (codeBlockText !== undefined) {
+      appendSynthetic(normalizeAnnotationText(codeBlockText))
+      return
+    }
     if (
       node.hidden
       || node.getAttribute('aria-hidden') === 'true'
@@ -260,9 +289,28 @@ export function createDriveEditorTextModel(
   return { text: values.join(''), segments }
 }
 
+const PLACEHOLDER_BREAK_BLOCK_TAGS = new Set([
+  'P',
+  'H1',
+  'H2',
+  'H3',
+  'H4',
+  'H5',
+  'H6',
+  'LI',
+  'BLOCKQUOTE',
+  'TD',
+  'TH',
+])
+
+function isInsideCodeMirror(target: Node): boolean {
+  const element = target instanceof HTMLElement ? target : target.parentElement
+  return Boolean(element?.closest('.cm-editor'))
+}
+
 function isEditorPlaceholderBreak(node: HTMLElement): boolean {
   const parent = node.parentElement
-  if (!parent || parent.tagName !== 'P') return false
+  if (!parent || !PLACEHOLDER_BREAK_BLOCK_TAGS.has(parent.tagName)) return false
   if (!node.nextSibling && node.previousSibling instanceof HTMLElement
     && node.previousSibling.dataset.driveMarkdownHtmlSource === 'true') return true
   const siblings = Array.from(parent.childNodes).filter((sibling) => sibling !== node)
@@ -318,32 +366,82 @@ export function initialWorkingRanges(
   threads: readonly DriveAnnotationThreadDto[],
   renderedText: string,
 ): Map<string, TextRange | null> {
-  const codePoints = Array.from(renderedText)
-  const renderedLength = codePoints.length
-  return new Map(threads.map((thread) => {
-    if (thread.anchorStatus === 'orphaned' || thread.target.kind !== 'textRange') return [thread.id, null]
-    const range = thread.anchor?.resolvedRenderedRange
+  const normalizedRenderedText = normalizeAnnotationText(renderedText)
+  const utf16Offsets = codePointUtf16Offsets(normalizedRenderedText)
+  const renderedLength = utf16Offsets.length - 1
+  let codePointByUtf16: readonly number[] | null = null
+  const getCodePointByUtf16 = () => {
+    codePointByUtf16 ??= codePointOffsetsByUtf16(normalizedRenderedText)
+    return codePointByUtf16
+  }
+  const sliceRange = (start: number, end: number) =>
+    normalizedRenderedText.slice(utf16Offsets[start] ?? 0, utf16Offsets[end] ?? normalizedRenderedText.length)
+
+  const results = new Map<string, TextRange | null>()
+  const pendingModified: Array<{
+    readonly threadId: string
+    readonly range: TextRange | null
+    readonly quote: DriveAnnotationTextQuoteSelector
+  }> = []
+  let hasExactDrift = false
+
+  for (const thread of threads) {
+    if (thread.anchorStatus === 'orphaned' || thread.target.kind !== 'textRange') {
+      results.set(thread.id, null)
+      continue
+    }
+    const range = thread.anchor?.resolvedRenderedRange ?? null
     const quote = thread.anchor && thread.anchor.selectors.kind !== 'image'
       ? thread.anchor.selectors.quote
       : thread.target.quote
-    const cached = range && range.end > range.start && range.start >= 0 && range.end <= renderedLength
-    if (!cached) {
-      // A shorter editor text (for example a virtualized code block) can put the
-      // cached range out of bounds; still try the anchored quote.
-      return [thread.id, relocateWorkingRange(codePoints, quote, range ?? { start: 0, end: 0 })]
+    const bounded = Boolean(range && range.end > range.start && range.start >= 0 && range.end <= renderedLength)
+    if (thread.anchor && thread.anchor.quoteStatus !== 'exact') {
+      pendingModified.push({
+        threadId: thread.id,
+        range: bounded ? range : null,
+        quote,
+      })
+      continue
     }
-    if (thread.anchor?.quoteStatus !== 'exact') return [thread.id, range]
-    const current = codePoints.slice(range.start, range.end).join('')
-    if (current === normalizeAnnotationText(quote.exact)) return [thread.id, range]
-    // The editor text model diverges from the server rendered text around code blocks
-    // and block boundaries, so cached rendered offsets can miss by a large delta.
-    // Relocate the anchored quote instead of dropping the thread.
-    return [thread.id, relocateWorkingRange(codePoints, quote, range)]
-  }))
+    const exact = normalizeAnnotationText(quote.exact)
+    if (bounded && range && sliceRange(range.start, range.end) === exact) {
+      results.set(thread.id, range)
+      continue
+    }
+    hasExactDrift = true
+    results.set(
+      thread.id,
+      relocateWorkingRange(
+        normalizedRenderedText,
+        utf16Offsets,
+        getCodePointByUtf16(),
+        quote,
+        range ?? { start: 0, end: 0 },
+      ),
+    )
+  }
+
+  for (const item of pendingModified) {
+    results.set(
+      item.threadId,
+      resolveModifiedWorkingRange({
+        renderedText: normalizedRenderedText,
+        utf16Offsets,
+        getCodePointByUtf16,
+        range: item.range,
+        quote: item.quote,
+        hasExactDrift,
+      }),
+    )
+  }
+
+  return results
 }
 
 function relocateWorkingRange(
-  codePoints: readonly string[],
+  renderedText: string,
+  utf16Offsets: readonly number[],
+  codePointByUtf16: readonly number[],
   quote: DriveAnnotationTextQuoteSelector,
   previousRange: TextRange,
 ): TextRange | null {
@@ -351,30 +449,30 @@ function relocateWorkingRange(
   if (!exact) return null
   const prefix = normalizeAnnotationText(quote.prefix)
   const suffix = normalizeAnnotationText(quote.suffix)
-  const prefixLength = Array.from(prefix).length
-  const suffixLength = Array.from(suffix).length
-  const exactPoints = Array.from(exact)
   const matches: TextRange[] = []
-  for (let start = 0; start + exactPoints.length <= codePoints.length; start += 1) {
-    if (codePoints[start] !== exactPoints[0]) continue
-    let matched = true
-    for (let offset = 1; offset < exactPoints.length; offset += 1) {
-      if (codePoints[start + offset] !== exactPoints[offset]) {
-        matched = false
-        break
-      }
-    }
-    if (matched) matches.push({ start, end: start + exactPoints.length })
+  let cursor = 0
+  while (cursor <= renderedText.length) {
+    const index = renderedText.indexOf(exact, cursor)
+    if (index === -1) break
+    matches.push({
+      start: codePointByUtf16[index]!,
+      end: codePointByUtf16[index + exact.length]!,
+    })
+    cursor = index + Math.max(1, exact.length)
   }
   if (matches.length === 0) return null
   if (matches.length === 1) return matches[0]!
   const scored = matches
     .map((match) => {
       let context = 0
-      if (prefixLength > 0
-        && codePoints.slice(Math.max(0, match.start - prefixLength), match.start).join('') === prefix) context += 1
-      if (suffixLength > 0
-        && codePoints.slice(match.end, match.end + suffixLength).join('') === suffix) context += 1
+      const startUtf16 = utf16Offsets[match.start] ?? 0
+      const endUtf16 = utf16Offsets[match.end] ?? renderedText.length
+      if (prefix && startUtf16 >= prefix.length && renderedText.slice(startUtf16 - prefix.length, startUtf16) === prefix) {
+        context += 1
+      }
+      if (suffix && renderedText.slice(endUtf16, endUtf16 + suffix.length) === suffix) {
+        context += 1
+      }
       return { match, context, distance: Math.abs(match.start - previousRange.start) }
     })
     .sort((left, right) => right.context - left.context || left.distance - right.distance)
@@ -383,6 +481,140 @@ function relocateWorkingRange(
   if (!best || best.context === 0) return null
   if (second && second.context === best.context && second.distance === best.distance) return null
   return best.match
+}
+
+function resolveModifiedWorkingRange(input: {
+  readonly renderedText: string
+  readonly utf16Offsets: readonly number[]
+  readonly getCodePointByUtf16: () => readonly number[]
+  readonly range: TextRange | null
+  readonly quote: DriveAnnotationTextQuoteSelector
+  readonly hasExactDrift: boolean
+}): TextRange | null {
+  const exact = normalizeAnnotationText(input.quote.exact)
+  const prefix = normalizeAnnotationText(input.quote.prefix)
+  const suffix = normalizeAnnotationText(input.quote.suffix)
+  if (input.range) {
+    const startUtf16 = input.utf16Offsets[input.range.start] ?? 0
+    const endUtf16 = input.utf16Offsets[input.range.end] ?? input.renderedText.length
+    const current = input.renderedText.slice(startUtf16, endUtf16)
+    if (!prefix && !suffix && !input.hasExactDrift) return input.range
+    if (matchesModifiedContext(input.renderedText, startUtf16, endUtf16, current, exact, prefix, suffix)) {
+      return input.range
+    }
+  }
+  return relocateModifiedRangeByContext(
+    input.renderedText,
+    input.getCodePointByUtf16(),
+    exact,
+    prefix,
+    suffix,
+  )
+}
+
+function matchesModifiedContext(
+  renderedText: string,
+  startUtf16: number,
+  endUtf16: number,
+  current: string,
+  exact: string,
+  prefix: string,
+  suffix: string,
+): boolean {
+  const prefixProbe = tailProbe(prefix)
+  if (prefixProbe && startUtf16 >= prefixProbe.length
+    && renderedText.slice(startUtf16 - prefixProbe.length, startUtf16) === prefixProbe) {
+    return true
+  }
+  const suffixProbe = headProbe(suffix)
+  if (suffixProbe && renderedText.slice(endUtf16, endUtf16 + suffixProbe.length) === suffixProbe) {
+    return true
+  }
+  return bigramOverlap(current, exact) >= 0.35
+}
+
+function relocateModifiedRangeByContext(
+  renderedText: string,
+  codePointByUtf16: readonly number[],
+  exact: string,
+  prefix: string,
+  suffix: string,
+): TextRange | null {
+  const prefixProbe = tailProbe(prefix, 16)
+  const suffixProbe = headProbe(suffix, 16)
+  if (!prefixProbe || !suffixProbe) return null
+  const exactLength = Math.max(1, exact.length)
+  const maxSpan = Math.max(exactLength * 4, exactLength + 256)
+  const matches: TextRange[] = []
+  let cursor = 0
+  while (cursor <= renderedText.length) {
+    const prefixIndex = renderedText.indexOf(prefixProbe, cursor)
+    if (prefixIndex === -1) break
+    const spanStart = prefixIndex + prefixProbe.length
+    const searchLimit = Math.min(renderedText.length, spanStart + maxSpan + suffixProbe.length)
+    const suffixIndex = renderedText.indexOf(suffixProbe, spanStart)
+    if (suffixIndex > spanStart && suffixIndex <= searchLimit - suffixProbe.length) {
+      matches.push({
+        start: codePointByUtf16[spanStart]!,
+        end: codePointByUtf16[suffixIndex]!,
+      })
+    }
+    cursor = prefixIndex + Math.max(1, prefixProbe.length)
+  }
+  return matches.length === 1 ? matches[0]! : null
+}
+
+function tailProbe(value: string, maxChars = 8): string {
+  if (!value) return ''
+  const points = Array.from(value)
+  if (points.length < 4) return value
+  return points.slice(-Math.min(maxChars, points.length)).join('')
+}
+
+function headProbe(value: string, maxChars = 8): string {
+  if (!value) return ''
+  const points = Array.from(value)
+  if (points.length < 4) return value
+  return points.slice(0, Math.min(maxChars, points.length)).join('')
+}
+
+function bigramOverlap(left: string, right: string): number {
+  const leftPoints = Array.from(left)
+  const rightPoints = Array.from(right)
+  if (leftPoints.length < 2 || rightPoints.length < 2) {
+    return left && left === right ? 1 : 0
+  }
+  const counts = new Map<string, number>()
+  for (let index = 0; index < leftPoints.length - 1; index += 1) {
+    const gram = `${leftPoints[index]}${leftPoints[index + 1]}`
+    counts.set(gram, (counts.get(gram) ?? 0) + 1)
+  }
+  let shared = 0
+  for (let index = 0; index < rightPoints.length - 1; index += 1) {
+    const gram = `${rightPoints[index]}${rightPoints[index + 1]}`
+    const remaining = counts.get(gram) ?? 0
+    if (remaining > 0) {
+      shared += 1
+      counts.set(gram, remaining - 1)
+    }
+  }
+  return (2 * shared) / (leftPoints.length - 1 + rightPoints.length - 1)
+}
+
+function codePointOffsetsByUtf16(value: string): readonly number[] {
+  const offsets = new Array<number>(value.length + 1)
+  let codePointOffset = 0
+  for (let index = 0; index < value.length; index += 1) {
+    offsets[index] = codePointOffset
+    const code = value.charCodeAt(index)
+    if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
+      offsets[index + 1] = codePointOffset
+      index += 1
+    }
+    codePointOffset += 1
+  }
+  offsets[value.length] = codePointOffset
+  return offsets
 }
 
 function normalizeAnnotationText(value: string): string {

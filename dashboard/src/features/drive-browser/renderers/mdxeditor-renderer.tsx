@@ -448,11 +448,13 @@ export function DriveMDXeditorRenderer({
       mdxEditorCommentObserverPlugin({
         onEditorUpdate: handleEditorUpdate,
         onViewModeChange: handleEditorViewModeChange,
+        onCodeBlockTextReaderChange: comments.setCodeBlockTextReader,
       }),
       markdownShortcutPlugin(),
     ],
     [
       canEdit,
+      comments.setCodeBlockTextReader,
       handleDocumentImageUpload,
       handleEditorUpdate,
       handleEditorViewModeChange,

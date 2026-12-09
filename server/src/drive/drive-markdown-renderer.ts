@@ -3,6 +3,7 @@ import { PLATFORM_OBJECT_PATH_PREFIX, type DriveMarkdownOutlineItemDto, type Dri
 import {
   annotateMarkdownProjectionTree,
   buildDriveMarkdownProjection,
+  codePointLength,
   extractDriveMarkdownRenderedText,
   DRIVE_MARKDOWN_PARSER_VERSION,
   type MarkdownProjectionNode,
@@ -109,9 +110,13 @@ export async function prepareDriveMarkdownDocument(
   normalizeEscapedRawHtmlNodes(tree)
   normalizeEscapedAutolinkNodes(tree)
   const renderedText = extractDriveMarkdownRenderedText(tree)
+  const renderedLength = codePointLength(renderedText)
   const cachedProjection = options.projection?.parserVersion === DRIVE_MARKDOWN_PARSER_VERSION
     && options.projection.sourceSha256 === createHash("sha256").update(markdown).digest("hex")
-    && options.projection.imageAnchorsVersion === 1 ? options.projection : null
+    && options.projection.imageAnchorsVersion === 1
+    && projectionMatchesRenderedLength(options.projection, renderedLength)
+    ? options.projection
+    : null
   const projection = cachedProjection ?? buildDriveMarkdownProjection(markdown, tree, {
     previous: options.previousProjection ?? (options.projection ? { source: markdown, projection: options.projection } : null),
   })
@@ -517,6 +522,14 @@ function isRelativeMarkdownUrl(value: string): boolean {
   if (trimmed.startsWith("#")) return false
   if (trimmed.startsWith("//")) return false
   return !/^[a-z][a-z\d+.-]*:/iu.test(trimmed)
+}
+
+function projectionMatchesRenderedLength(
+  projection: DriveMarkdownProjectionDto,
+  renderedLength: number,
+): boolean {
+  const projectedLength = projection.segments.at(-1)?.renderedEnd ?? 0
+  return projectedLength === renderedLength
 }
 
 function stripInlineEventAttributes(value: string): string {

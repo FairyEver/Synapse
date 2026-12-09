@@ -103,6 +103,135 @@ describe.each(editorCases)(
         await screen.unmount()
       }
     })
+
+    it('keeps comments aligned after a tall CodeMirror code block, raw img tags, and an empty heading', async () => {
+      const codeLines = Array.from(
+        { length: 90 },
+        (_, index) => `    N${index + 1} --> N${index + 2}[Step ${index + 1}]`
+      )
+      const codeBody = ['graph TB', ...codeLines].join('\n')
+      const svgImage = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40"><rect width="120" height="40" fill="gray"/></svg>')}`
+      const markdown = [
+        '# Overview',
+        '',
+        '```mermaid',
+        codeBody,
+        '```',
+        '',
+        `<img height="40" width="120" src="${svgImage}" />`,
+        '',
+        'Repeated entry paragraph one: Target duplicate phrase.',
+        '',
+        '#####',
+        '',
+        'Repeated entry paragraph two: Target duplicate phrase.',
+      ].join('\n')
+
+      // Canonical server rendered text (allowStandaloneRawImages=true, empty heading emits 0 chars).
+      const canonicalPrefix = [
+        'Overview',
+        codeBody,
+        'Repeated entry paragraph one: Target duplicate phrase.',
+        'Repeated entry paragraph two: ',
+      ].join('')
+      const start = Array.from(canonicalPrefix).length
+      const end = start + Array.from('Target duplicate phrase').length
+      const duplicateThread: DriveAnnotationThreadDto = {
+        ...commentThread({ start, end }),
+        id: 'thread-target',
+        target: {
+          schemaVersion: 1,
+          kind: 'textRange',
+          surface: 'markdownRenderedText',
+          range: { start, end },
+          quote: {
+            exact: 'Target duplicate phrase',
+            prefix: 'stale prefix that no longer matches',
+            suffix: 'stale suffix that no longer matches',
+          },
+        },
+        anchor: {
+          schemaVersion: 2,
+          baseVersionId: 'version-1',
+          selectors: {
+            schemaVersion: 2,
+            kind: 'textRange',
+            position: { start, end },
+            quote: {
+              exact: 'Target duplicate phrase',
+              prefix: 'stale prefix that no longer matches',
+              suffix: 'stale suffix that no longer matches',
+            },
+            semantic: {
+              blockId: 'target-block',
+              start: 30,
+              end: 53,
+              headingPath: ['Overview'],
+            },
+          },
+          positionStatus: 'attached',
+          quoteStatus: 'exact',
+          resolvedSourceRange: { start, end },
+          resolvedRenderedRange: { start, end },
+          confidence: 1,
+          lastResolvedVersionId: 'version-1',
+        },
+      }
+      vi.spyOn(driveAnnotationApi, 'listOwner').mockResolvedValue([
+        duplicateThread,
+      ])
+
+      const screen = await render(
+        <div className='h-96 min-h-0 overflow-hidden'>
+          <QueryClientProvider
+            client={
+              new QueryClient({
+                defaultOptions: {
+                  queries: { retry: false },
+                  mutations: { retry: false },
+                },
+              })
+            }
+          >
+            <DriveRendererToolbarProvider>
+              {editorCase.render({
+                current: current(),
+                preview: preview(markdown),
+                edit: editable(),
+                editContext: editContext(),
+                annotationContext: { context: 'owner', itemId: 'file' },
+              })}
+            </DriveRendererToolbarProvider>
+          </QueryClientProvider>
+        </div>
+      )
+
+      try {
+        const content = await waitForElement(editorCase.contentSelector)
+        const scroller = await waitForElement(editorCase.scrollSelector)
+        const overlay = await waitForElement(editorCase.overlaySelector)
+        // Must locate the SECOND occurrence (exact 1:1 offset), NOT the first or unlocated.
+        const secondOccurrenceRange = rangeForOccurrence(
+          content,
+          'Target duplicate phrase',
+          1
+        )
+        await expectElementAlignedToRange(overlay, secondOccurrenceRange)
+
+        const commentButton = await waitForElement(
+          'button[aria-label="查看评论：Target duplicate phrase"]'
+        )
+        await userEvent.click(commentButton)
+        await expect.poll(() => scroller.scrollTop).toBeGreaterThan(0)
+        await nextAnimationFrame()
+        await expectElementAlignedToRange(
+          await waitForElement(editorCase.overlaySelector),
+          secondOccurrenceRange
+        )
+      } finally {
+        await screen.unmount()
+      }
+    })
   }
 )
 
@@ -255,17 +384,33 @@ async function waitForElement(selector: string): Promise<HTMLElement> {
 }
 
 function rangeForText(root: HTMLElement, value: string): Range {
+  return rangeForOccurrence(root, value, 0)
+}
+
+function rangeForOccurrence(
+  root: HTMLElement,
+  value: string,
+  occurrenceIndex: number
+): Range {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  let seen = 0
   while (walker.nextNode()) {
     const node = walker.currentNode as Text
-    const start = node.data.indexOf(value)
-    if (start < 0) continue
-    const range = document.createRange()
-    range.setStart(node, start)
-    range.setEnd(node, start + value.length)
-    return range
+    let searchFrom = 0
+    while (searchFrom <= node.data.length) {
+      const start = node.data.indexOf(value, searchFrom)
+      if (start < 0) break
+      if (seen === occurrenceIndex) {
+        const range = document.createRange()
+        range.setStart(node, start)
+        range.setEnd(node, start + value.length)
+        return range
+      }
+      seen += 1
+      searchFrom = start + Math.max(1, value.length)
+    }
   }
-  throw new Error(`Missing text: ${value}`)
+  throw new Error(`Missing text occurrence #${occurrenceIndex}: ${value}`)
 }
 
 function firstVisibleRect(range: Range): DOMRect {

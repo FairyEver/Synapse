@@ -45,7 +45,7 @@ export async function loadDriveMarkdownPreview(
       projection: matches ? stored : null,
       previousProjection: previous,
     }))
-    if (!live && input.versionId && !source.truncated && !matches) {
+    if (!live && input.versionId && !source.truncated && (!matches || document.projection !== stored)) {
       await measureDrivePreview('projection.persist', () => dependencies.persist(document.projection))
     }
     return { document, truncated: source.truncated }

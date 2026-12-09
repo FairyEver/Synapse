@@ -3150,16 +3150,18 @@ export class DriveService implements OnApplicationBootstrap {
     if (!isCommentableMarkdownItem(item) || item.type !== DRIVE_ITEM_TYPE.file || !item.storageKey) {
       throw new BadRequestException("该文件暂不支持评论。")
     }
+    const allowStandaloneRawImages = isPlainDriveMarkdownItem(item)
     const liveDocument = this.collaboration?.getLiveDocument(item.id) ?? null
     const versionId = liveDocument?.checkpointVersionId ?? await measureAnnotationStage("version.read", () => this.findCurrentDriveFileVersionId(item))
     if (!versionId) throw new NotFoundException("文件版本不存在。")
     const projectionRevision = liveDocument ? null : await measureAnnotationStage("document.projectionRevision", async () => this.projections?.getRevision(versionId)) ?? null
     const cacheKey = (revision: string | null) => JSON.stringify([item.id, versionId, item.storageKey, DRIVE_MARKDOWN_PARSER_VERSION,
+      allowStandaloneRawImages,
       liveDocument?.epoch ?? null,
       liveDocument ? createHash("sha256").update(liveDocument.sourceText)
         .update(liveDocument.projectionSource).update(JSON.stringify(liveDocument.projection)).digest("hex") : revision])
     const cached = await this.annotationDocuments.get(cacheKey(projectionRevision),
-      () => this.loadAnnotationMarkdown(item, versionId, liveDocument),
+      () => this.loadAnnotationMarkdown(item, versionId, liveDocument, allowStandaloneRawImages),
       (value) => cacheKey(liveDocument ? null : createHash("sha256").update(JSON.stringify(value.projection)).digest("hex")))
     recordAnnotationMetrics({
       documentCacheHit: Number(cached.status === "hit"), documentComputationShared: Number(cached.status === "shared"),
@@ -3176,6 +3178,7 @@ export class DriveService implements OnApplicationBootstrap {
     item: Parameters<DriveService["resolveAnnotationDocument"]>[0],
     versionId: string,
     liveDocument: ReturnType<DriveCollaborationService["getLiveDocument"]>,
+    allowStandaloneRawImages: boolean,
   ): Promise<Pick<DriveAnnotationDocumentValue, "sourceText" | "renderedText" | "projection">> {
     const sourcePreview = liveDocument ? null : await measureAnnotationStage("document.source", () => this.readTextPreview(item.storageKey!))
     if (sourcePreview?.truncated) throw new PayloadTooLargeException("文件内容过大。")
@@ -3186,6 +3189,7 @@ export class DriveService implements OnApplicationBootstrap {
     recordAnnotationMetrics({ sourceChars: sourceText.length, hasLiveDocument: Number(Boolean(liveDocument)), hasStoredProjection: Number(Boolean(storedProjection)) })
     const rendered = await measureAnnotationStage("document.render", async () => renderDriveMarkdownFragment(sourceText, liveDocument
       ? {
+          allowStandaloneRawImages,
           projection: liveDocument.projectionSource === sourceText && liveDocument.projection.imageAnchorsVersion === 1 && liveDocument.projection.parserVersion === DRIVE_MARKDOWN_PARSER_VERSION
             ? liveDocument.projection
             : null,
@@ -3194,6 +3198,7 @@ export class DriveService implements OnApplicationBootstrap {
             : { source: liveDocument.projectionSource, projection: liveDocument.projection },
         }
       : {
+          allowStandaloneRawImages,
           projection: storedProjectionHasImages ? storedProjection : null,
           previousProjection: storedProjection && projectionMatchesSource
             ? { source: sourceText, projection: storedProjection }
@@ -3202,7 +3207,7 @@ export class DriveService implements OnApplicationBootstrap {
             : await measureAnnotationStage("document.previousProjection", () => this.projections!.loadPrevious({ itemId: item.id, versionId })),
         }))
     recordAnnotationMetrics({ renderedChars: rendered.renderedText.length })
-    if (!liveDocument && !storedProjectionHasImages) {
+    if (!liveDocument && (!storedProjectionHasImages || rendered.projection !== storedProjection)) {
       await measureAnnotationStage("document.projection", async () => this.projections?.persist({ itemId: item.id, versionId, projection: rendered.projection }))
     }
     return { sourceText, renderedText: rendered.renderedText, projection: rendered.projection }
