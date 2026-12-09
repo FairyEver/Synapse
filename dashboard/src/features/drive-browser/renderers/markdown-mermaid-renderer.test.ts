@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createDriveMermaidConfig,
   renderDriveMermaidDiagrams,
+  renderDriveMermaidSvg,
   restoreDriveMermaidDiagrams,
 } from './markdown-mermaid-renderer'
 
@@ -189,6 +190,34 @@ describe('drive markdown Mermaid renderer', () => {
 
     expect(createDriveMermaidConfig(root)).toMatchObject({ theme: 'neutral' })
     expect(createDriveMermaidConfig(root).themeVariables).toBeUndefined()
+  })
+
+  it('renders a standalone Mermaid SVG with accessibility attributes, strict security, and cleared max-width', async () => {
+    const root = markdownRoot('')
+    const mermaid = mermaidApi({
+      render: vi.fn(async () => ({
+        svg: '<svg width="800" viewBox="0 0 800 200" style="max-width: 100%"><text>A</text></svg>',
+      })),
+    })
+
+    const svg = await renderDriveMermaidSvg({
+      source: 'graph TD; A-->B',
+      root,
+      loadMermaid: async () => mermaid,
+    })
+
+    expect(svg).toBeInstanceOf(SVGSVGElement)
+    expect(svg.getAttribute('role')).toBe('img')
+    expect(svg.getAttribute('aria-label')).toBe('Mermaid 流程图')
+    expect(svg.style.maxWidth).toBe('')
+    expect(mermaid.initialize).toHaveBeenCalledWith(expect.objectContaining({
+      securityLevel: 'strict',
+      htmlLabels: false,
+      flowchart: expect.objectContaining({
+        htmlLabels: false,
+      }),
+    }))
+    expect(mermaid.render).toHaveBeenCalledWith(expect.any(String), 'graph TD; A-->B')
   })
 })
 

@@ -1,9 +1,16 @@
 import type { Mermaid, MermaidConfig } from 'mermaid'
 
-type DriveMermaidApi = Pick<Mermaid, 'initialize' | 'render'>
-type DriveMermaidLoader = () => Promise<DriveMermaidApi>
+export type DriveMermaidApi = Pick<Mermaid, 'initialize' | 'render'>
+export type DriveMermaidLoader = () => Promise<DriveMermaidApi>
 
 type RenderDriveMermaidDiagramsInput = {
+  readonly root: HTMLElement
+  readonly signal?: AbortSignal
+  readonly loadMermaid?: DriveMermaidLoader
+}
+
+type RenderDriveMermaidSvgInput = {
+  readonly source: string
   readonly root: HTMLElement
   readonly signal?: AbortSignal
   readonly loadMermaid?: DriveMermaidLoader
@@ -68,11 +75,7 @@ export async function renderDriveMermaidDiagrams({
     const pre = code.parentElement
     if (!pre || pre.tagName !== 'PRE') continue
     try {
-      const svg = await enqueueMermaidRender(async () => {
-        mermaid.initialize(config)
-        const result = await mermaid.render(`drive-mermaid-${nextMermaidDiagramId++}`, source)
-        return result.svg
-      })
+      const svg = await renderMermaidMarkup(mermaid, config, source, signal)
       if (signal?.aborted || !pre.isConnected) return
       replaceMermaidSourceWithDiagram(pre, svg)
     } catch {
@@ -80,6 +83,21 @@ export async function renderDriveMermaidDiagrams({
       showMermaidRenderError(pre)
     }
   }
+}
+
+export async function renderDriveMermaidSvg({
+  source,
+  root,
+  signal,
+  loadMermaid = loadMermaidModule,
+}: RenderDriveMermaidSvgInput): Promise<SVGSVGElement> {
+  throwIfAborted(signal)
+  const mermaid = await loadMermaid()
+  throwIfAborted(signal)
+  const config = createDriveMermaidConfig(root)
+  const svgMarkup = await renderMermaidMarkup(mermaid, config, source, signal)
+  throwIfAborted(signal)
+  return parseDriveMermaidSvg(root.ownerDocument, svgMarkup)
 }
 
 export function restoreDriveMermaidDiagrams(root: HTMLElement): void {
@@ -190,8 +208,7 @@ function toHex(value: number): string {
   return value.toString(16).padStart(2, '0')
 }
 
-function replaceMermaidSourceWithDiagram(pre: HTMLElement, svgMarkup: string): void {
-  const document = pre.ownerDocument
+function parseDriveMermaidSvg(document: Document, svgMarkup: string): SVGSVGElement {
   const template = document.createElement('template')
   template.innerHTML = svgMarkup.trim()
   const svg = template.content.querySelector('svg')
@@ -201,6 +218,12 @@ function replaceMermaidSourceWithDiagram(pre: HTMLElement, svgMarkup: string): v
   svg.setAttribute('aria-label', svg.querySelector('title')?.textContent?.trim() || 'Mermaid 流程图')
   svg.style.removeProperty('max-width')
   svg.classList.add('mx-auto', 'h-auto', 'w-auto', 'max-w-none')
+  return svg
+}
+
+function replaceMermaidSourceWithDiagram(pre: HTMLElement, svgMarkup: string): void {
+  const document = pre.ownerDocument
+  const svg = parseDriveMermaidSvg(document, svgMarkup)
 
   const diagram = document.createElement('figure')
   diagram.dataset.driveMermaidDiagram = 'true'
@@ -231,6 +254,29 @@ function restoreMermaidSource(source: HTMLElement): void {
   source.removeAttribute('data-drive-mermaid-source')
   source.removeAttribute('aria-hidden')
   source.classList.remove('hidden')
+}
+
+function renderMermaidMarkup(
+  mermaid: DriveMermaidApi,
+  config: MermaidConfig,
+  source: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  return enqueueMermaidRender(async () => {
+    throwIfAborted(signal)
+    mermaid.initialize(config)
+    const result = await mermaid.render(`drive-mermaid-${nextMermaidDiagramId++}`, source)
+    return result.svg
+  })
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return
+  if (typeof signal.throwIfAborted === 'function') {
+    signal.throwIfAborted()
+    return
+  }
+  throw new DOMException('Aborted', 'AbortError')
 }
 
 function enqueueMermaidRender<T>(task: () => Promise<T>): Promise<T> {

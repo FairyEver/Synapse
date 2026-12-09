@@ -6,6 +6,7 @@ import type {
 } from '@synapse/shared'
 
 const GEOMETRY_EPSILON = 0.5
+const DEFAULT_CONTENT_ROOT_SELECTOR = '.drive-mdxeditor-content'
 export const DRIVE_EDITOR_COMMENT_IGNORED_SELECTOR = [
   '[data-toolbar-item="true"]',
   '[data-drive-markdown-comment-excluded="true"]',
@@ -68,6 +69,7 @@ export type DriveEditorCommentGeometryInput = {
   readonly contentHostRef: RefObject<HTMLDivElement | null>
   readonly codeBlockTextReaderRef?: RefObject<DriveEditorCodeBlockTextReader | null>
   readonly isClean?: boolean
+  readonly contentRootSelector?: string
 }
 
 const EMPTY_GEOMETRY: DriveEditorCommentGeometry = {
@@ -95,7 +97,8 @@ export function useDriveEditorCommentGeometry(input: DriveEditorCommentGeometryI
     const current = inputRef.current
     const scroller = current.scrollRef.current
     const contentHost = current.contentHostRef.current
-    const contentRoot = contentHost?.querySelector<HTMLElement>('.drive-mdxeditor-content') ?? null
+    const contentRootSelector = current.contentRootSelector ?? DEFAULT_CONTENT_ROOT_SELECTOR
+    const contentRoot = contentHost?.querySelector<HTMLElement>(contentRootSelector) ?? null
     if (!current.enabled || !scroller || !contentHost || !contentRoot) {
       setGeometry((existing) => sameGeometry(existing, EMPTY_GEOMETRY) ? existing : EMPTY_GEOMETRY)
       return
@@ -184,7 +187,8 @@ export function useDriveEditorCommentGeometry(input: DriveEditorCommentGeometryI
 
     let observedContentRoot: HTMLElement | null = null
     const updateObservedContentRoot = () => {
-      const nextContentRoot = contentHost.querySelector<HTMLElement>('.drive-mdxeditor-content')
+      const contentRootSelector = inputRef.current.contentRootSelector ?? DEFAULT_CONTENT_ROOT_SELECTOR
+      const nextContentRoot = contentHost.querySelector<HTMLElement>(contentRootSelector)
       if (nextContentRoot === observedContentRoot) {
         if (nextContentRoot) observeContentImages(nextContentRoot, resizeObserver, observedImages)
         return false
@@ -252,7 +256,7 @@ export function useDriveEditorCommentGeometry(input: DriveEditorCommentGeometryI
         frameRef.current = null
       }
     }
-  }, [input.enabled, input.layoutKey, input.resetKey, schedule])
+  }, [input.enabled, input.layoutKey, input.resetKey, input.contentRootSelector, schedule])
 
   return { geometry, notifyEditorUpdate, scheduleGeometry }
 }

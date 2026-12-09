@@ -1,16 +1,35 @@
 // @vitest-environment jsdom
 
+import { act, createElement, useRef } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
 import type {
   DriveAnnotationThreadDto,
   DriveMarkdownProjectionDto,
 } from '@synapse/shared'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createDriveEditorTextModel,
   findDriveEditorCommentImage,
   initialWorkingRanges,
   mapWorkingRange,
+  useDriveEditorCommentGeometry,
 } from './drive-editor-comment-geometry'
+
+;(
+  globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+let hookRoot: Root | null = null
+let hookHost: HTMLDivElement | null = null
+
+afterEach(() => {
+  if (hookRoot) act(() => hookRoot?.unmount())
+  hookHost?.remove()
+  hookRoot = null
+  hookHost = null
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
 
 describe('MDXEditor comment geometry', () => {
   it('builds Unicode code-point offsets across formatted and nested editor text', () => {
@@ -353,6 +372,145 @@ describe('MDXEditor comment geometry', () => {
     const matched = findDriveEditorCommentImage(root, uniqueAltThread, projection, new Map())
     expect(matched?.alt).toBe('独立原始图片说明')
     expect(findDriveEditorCommentImage(root, duplicateEmptyAltThread, projection, new Map())).toBeNull()
+  })
+
+  it('scans only the custom contentRootSelector without depending on .drive-mdxeditor-content', async () => {
+    const frames = new Map<number, FrameRequestCallback>()
+    let nextFrameId = 1
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      const id = nextFrameId++
+      frames.set(id, callback)
+      return id
+    })
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id))
+    const measuredContainers: Array<Element | null> = []
+    const originalGetClientRectsDescriptor = Object.getOwnPropertyDescriptor(
+      Range.prototype,
+      'getClientRects',
+    )
+    Object.defineProperty(Range.prototype, 'getClientRects', {
+      configurable: true,
+      value: function (this: Range) {
+        const container = this.startContainer instanceof Element
+          ? this.startContainer
+          : this.startContainer.parentElement
+        measuredContainers.push(container?.closest('[data-test-container]') ?? null)
+        return [{
+          x: 20,
+          y: 140,
+          top: 140,
+          left: 20,
+          width: 48,
+          height: 18,
+          right: 68,
+          bottom: 158,
+          toJSON: () => ({}),
+        }] as unknown as DOMRectList
+      },
+    })
+    try {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute('data-test-scroll')) {
+        return {
+          x: 0, y: 10, top: 10, left: 0, width: 600, height: 400, right: 600, bottom: 410, toJSON: () => ({}),
+        }
+      }
+      if (this.hasAttribute('data-test-host')) {
+        return {
+          x: 0, y: 10, top: 10, left: 0, width: 600, height: 300, right: 600, bottom: 310, toJSON: () => ({}),
+        }
+      }
+      return {
+        x: 0, y: 0, top: 0, left: 0, width: 0, height: 0, right: 0, bottom: 0, toJSON: () => ({}),
+      }
+    })
+
+    const thread = commentThread({ exact: '目标', cached: { start: 2, end: 4 } })
+
+    function CustomRootHarness({ includeDecoy }: { readonly includeDecoy: boolean }) {
+      const scrollRef = useRef<HTMLDivElement | null>(null)
+      const contentHostRef = useRef<HTMLDivElement | null>(null)
+      const { geometry } = useDriveEditorCommentGeometry({
+        enabled: true,
+        layoutKey: 'wide:open',
+        resetKey: includeDecoy ? 'with-decoy' : 'tiptap-only',
+        threads: [thread],
+        projection: null,
+        imagePreviewUrls: new Map(),
+        scrollRef,
+        contentHostRef,
+        contentRootSelector: '.drive-tiptap-content',
+      })
+      return createElement(
+        'div',
+        { ref: scrollRef, 'data-test-scroll': 'true' },
+        createElement(
+          'div',
+          { ref: contentHostRef, 'data-test-host': 'true' },
+          includeDecoy
+            ? createElement(
+              'div',
+              { className: 'drive-mdxeditor-content', 'data-test-container': 'mdx' },
+              createElement('p', null, '干扰目标'),
+            )
+            : null,
+          createElement(
+            'div',
+            { className: 'drive-tiptap-content', 'data-test-container': 'tiptap' },
+            createElement('p', null, '前缀目标'),
+          ),
+        ),
+        createElement('output', {
+          'data-test-anchors': JSON.stringify(geometry.anchorTopByThreadId),
+        }),
+      )
+    }
+
+    hookHost = document.createElement('div')
+    document.body.append(hookHost)
+    hookRoot = createRoot(hookHost)
+
+    act(() => {
+      hookRoot?.render(createElement(CustomRootHarness, { includeDecoy: false }))
+    })
+    while (frames.size > 0) {
+      const pending = [...frames]
+      frames.clear()
+      await act(async () => {
+        pending.forEach(([, callback]) => callback(0))
+      })
+    }
+
+    const anchorsWithoutMdx = JSON.parse(
+      hookHost.querySelector('output')?.getAttribute('data-test-anchors') ?? '{}',
+    ) as Record<string, number | null>
+    expect(anchorsWithoutMdx['thread-drift']).toBe(130)
+    expect(measuredContainers.map((el) => el?.getAttribute('data-test-container'))).toEqual(['tiptap'])
+
+    measuredContainers.length = 0
+    act(() => {
+      hookRoot?.render(createElement(CustomRootHarness, { includeDecoy: true }))
+    })
+    while (frames.size > 0) {
+      const pending = [...frames]
+      frames.clear()
+      await act(async () => {
+        pending.forEach(([, callback]) => callback(0))
+      })
+    }
+
+    const anchorsWithDecoy = JSON.parse(
+      hookHost.querySelector('output')?.getAttribute('data-test-anchors') ?? '{}',
+    ) as Record<string, number | null>
+    expect(anchorsWithDecoy['thread-drift']).toBe(130)
+    expect(measuredContainers.map((el) => el?.getAttribute('data-test-container'))).toEqual(['tiptap'])
+    } finally {
+      if (originalGetClientRectsDescriptor) {
+        Object.defineProperty(Range.prototype, 'getClientRects', originalGetClientRectsDescriptor)
+      } else {
+        Reflect.deleteProperty(Range.prototype, 'getClientRects')
+      }
+    }
   })
 })
 

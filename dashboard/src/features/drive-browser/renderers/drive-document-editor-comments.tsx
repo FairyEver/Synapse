@@ -83,6 +83,7 @@ export function useDriveDocumentEditorComments({
   isClean,
   stateResetKey,
   preserveStateOnReset,
+  contentRootSelector,
 }: {
   readonly current: DriveBrowserItemDto
   readonly currentVersionId?: string | null
@@ -93,6 +94,7 @@ export function useDriveDocumentEditorComments({
   readonly isClean?: boolean
   readonly stateResetKey: string
   readonly preserveStateOnReset: boolean
+  readonly contentRootSelector?: string
 }) {
   const editorContainerRef = useRef<HTMLDivElement | null>(null)
   const editorContentHostRef = useRef<HTMLDivElement | null>(null)
@@ -184,6 +186,7 @@ export function useDriveDocumentEditorComments({
     contentHostRef: editorContentHostRef,
     codeBlockTextReaderRef,
     isClean,
+    contentRootSelector,
   }
   const { geometry, notifyEditorUpdate, scheduleGeometry } =
     useDriveEditorCommentGeometry(geometryInput)
