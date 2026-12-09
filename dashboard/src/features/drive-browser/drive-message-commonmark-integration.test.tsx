@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 
 import { DRIVE_MESSAGE_BODY_MAX_LENGTH, type DriveHostedDocumentImageDto } from '@synapse/shared'
-import { act, useState } from 'react'
+import { StrictMode, act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { driveBrowserApi } from '@/lib/api'
+import { DriveMessageComposer } from './drive-message-composer'
 import { DriveMessageRichComposer } from './drive-message-rich-composer'
 import { DRIVE_PENDING_IMAGE_UPLOAD_PREFIX } from './renderers/tiptap/tiptap-paste-handler'
 
@@ -673,5 +674,450 @@ describe('Drive message CommonMark editing with TipTap', () => {
     })
     expect(uploadSpy).toHaveBeenCalledTimes(1)
     expect(host.querySelector('.drive-tiptap-content img[src="/object/img_mime_fallback"]')).not.toBeNull()
+  })
+
+  it('Batch B #1: expanded DriveMessageComposer lets TipTap smart paste insert Excel/Feishu table without uploading fallback screenshot', async () => {
+    const uploadSpy = vi
+      .spyOn(driveBrowserApi, 'uploadHostedDocumentImage')
+      .mockResolvedValue(createHostedImage('/object/should_not_upload'))
+
+    function Composer() {
+      const [value, setValue] = useState('')
+      return (
+        <DriveMessageComposer
+          value={value}
+          onChange={setValue}
+          onSubmit={() => undefined}
+          busy={false}
+          label='留言正文'
+          submitLabel='发布留言'
+          expanded
+          imageUploadContext={{ kind: 'owner', itemId: 'doc-1', purpose: 'message' }}
+        />
+      )
+    }
+
+    await act(async () => {
+      root.render(<Composer />)
+      await vi.dynamicImportSettled()
+      await Promise.resolve()
+    })
+
+    const editable = host.querySelector<HTMLElement>('.drive-tiptap-content[contenteditable="true"]')!
+    expect(editable).not.toBeNull()
+
+    const mixedTablePaste = createClipboardEvent({
+      html: '<table><thead><tr><th>列A</th><th>列B</th></tr></thead><tbody><tr><td>值1</td><td>值2</td></tr></tbody></table>',
+      text: '列A\t列B\n值1\t值2',
+      files: [createImageFile('excel-fallback.png')],
+    })
+    await act(async () => {
+      editable.dispatchEvent(mixedTablePaste)
+      await Promise.resolve()
+    })
+
+    expect(uploadSpy).not.toHaveBeenCalled()
+    expect(editable.querySelector('table')).not.toBeNull()
+    expect(editable.textContent).toContain('值1')
+    expect(editable.textContent).toContain('值2')
+  })
+
+  it('Batch B #2: completes non-placeholder TipTap image upload cleanly when switched to source mode', async () => {
+    let resolveUpload!: (dto: DriveHostedDocumentImageDto) => void
+    vi.spyOn(driveBrowserApi, 'uploadHostedDocumentImage').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveUpload = resolve
+        }),
+    )
+
+    const onSubmit = vi.fn()
+    function Composer() {
+      const [value, setValue] = useState('初始草稿')
+      return (
+        <DriveMessageRichComposer
+          value={value}
+          onChange={setValue}
+          onSubmit={() => onSubmit(value)}
+          busy={false}
+          label='留言正文'
+          submitLabel='发布留言'
+          imageUploadContext={{ kind: 'owner', itemId: 'doc-1', purpose: 'message' }}
+        />
+      )
+    }
+
+    await act(async () => {
+      root.render(<Composer />)
+      await Promise.resolve()
+    })
+
+    const editable = host.querySelector<HTMLElement>('.drive-tiptap-content[contenteditable="true"]')!
+    await act(async () => {
+      editable.dispatchEvent(
+        createClipboardEvent({ files: [createImageFile('switch-mode.png')] }),
+      )
+      await Promise.resolve()
+    })
+
+    await click(buttonWithLabel('源码模式'))
+    const sourceArea = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="留言正文"]')!
+    expect(sourceArea.value).toBe('初始草稿')
+
+    await act(async () => {
+      resolveUpload(createHostedImage('/object/img_source_completed'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(sourceArea.value).toContain('初始草稿')
+    expect(sourceArea.value).toContain('![switch-mode](/object/img_source_completed)')
+
+    await click(buttonWithLabel('富文本'))
+    expect(
+      host.querySelector('.drive-tiptap-content img[src="/object/img_source_completed"]'),
+    ).not.toBeNull()
+
+    await click(buttonWithLabel('发布留言'))
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.stringContaining('![switch-mode](/object/img_source_completed)'),
+    )
+  })
+
+  it('Batch B #3: reconciles urn:drive-image-upload: when collapsed mid-flight, avoids double-escaped alt, and surfaces error without imageUploadContext', async () => {
+    let resolveCollapseUpload!: (dto: DriveHostedDocumentImageDto) => void
+    let rejectCollapseUpload!: (err: Error) => void
+    const uploadSpy = vi
+      .spyOn(driveBrowserApi, 'uploadHostedDocumentImage')
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveCollapseUpload = resolve
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectCollapseUpload = reject
+          }),
+      )
+      .mockResolvedValueOnce(createHostedImage('/object/img_bracket_rich'))
+      .mockResolvedValueOnce(createHostedImage('/object/img_bracket_source'))
+
+    const onSubmit = vi.fn()
+    function Composer() {
+      const [value, setValue] = useState('')
+      const [expanded, setExpanded] = useState(true)
+      return (
+        <div>
+          <button type='button' onClick={() => setExpanded((prev) => !prev)}>
+            折叠切换
+          </button>
+          <DriveMessageRichComposer
+            value={value}
+            onChange={setValue}
+            onSubmit={() => onSubmit(value)}
+            busy={false}
+            label='留言正文'
+            submitLabel='发布留言'
+            expanded={expanded}
+            onExpand={() => setExpanded(true)}
+            imageUploadContext={{ kind: 'owner', itemId: 'doc-1', purpose: 'message' }}
+          />
+        </div>
+      )
+    }
+
+    await act(async () => {
+      root.render(<Composer />)
+      await Promise.resolve()
+    })
+
+    // 1. Paste data:image then collapse before resolution -> resolves cleanly and re-enables Submit
+    const editable1 = host.querySelector<HTMLElement>('.drive-tiptap-content[contenteditable="true"]')!
+    await act(async () => {
+      editable1.dispatchEvent(
+        createClipboardEvent({
+          html: '<p>正文</p><p><img src="data:image/png;base64,iVBORw0KGgo=" alt="折叠图"></p>',
+        }),
+      )
+      await Promise.resolve()
+    })
+    expect(buttonWithLabel('发布留言').disabled).toBe(true)
+
+    await click(buttonWithLabel('折叠切换'))
+    const collapsedArea = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="留言正文"]')!
+    expect(collapsedArea.value).toContain(DRIVE_PENDING_IMAGE_UPLOAD_PREFIX)
+    expect(buttonWithLabel('发布留言').disabled).toBe(true)
+
+    await act(async () => {
+      resolveCollapseUpload(createHostedImage('/object/img_collapsed_resolved'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(collapsedArea.value).not.toContain(DRIVE_PENDING_IMAGE_UPLOAD_PREFIX)
+    expect(collapsedArea.value).toContain('/object/img_collapsed_resolved')
+    expect(buttonWithLabel('发布留言').disabled).toBe(false)
+
+    // 2. Re-expand, paste another data:image, collapse, and reject -> removes urn: token
+    await click(buttonWithLabel('折叠切换'))
+    const editable2 = host.querySelector<HTMLElement>('.drive-tiptap-content[contenteditable="true"]')!
+    await act(async () => {
+      editable2.dispatchEvent(
+        createClipboardEvent({
+          html: '<p><img src="data:image/png;base64,iVBORw0KGgo=" alt="失败折叠图"></p>',
+        }),
+      )
+      await Promise.resolve()
+    })
+    await click(buttonWithLabel('折叠切换'))
+    await act(async () => {
+      rejectCollapseUpload(new Error('上传失败'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(collapsedArea.value).not.toContain(DRIVE_PENDING_IMAGE_UPLOAD_PREFIX)
+    expect(buttonWithLabel('发布留言').disabled).toBe(false)
+
+    // 3. Re-expand, upload photo[1].png in rich mode and source mode -> single escape only
+    await click(buttonWithLabel('折叠切换'))
+    const dropRich = new Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(dropRich, 'dataTransfer', {
+      value: { files: [createImageFile('photo[1].png')] },
+    })
+    await act(async () => {
+      host.querySelector('[data-drive-tiptap-message-editor]')!.parentElement!.dispatchEvent(dropRich)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    const richImg = host.querySelector<HTMLImageElement>(
+      '.drive-tiptap-content img[src="/object/img_bracket_rich"]',
+    )!
+    expect(richImg.getAttribute('alt')).toBe('photo[1]')
+
+    await click(buttonWithLabel('源码模式'))
+    const sourceArea = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="留言正文"]')!
+    expect(sourceArea.value).toContain('![photo\\[1\\]](/object/img_bracket_rich)')
+    expect(sourceArea.value).not.toContain('\\\\[1\\\\]')
+
+    const dropSource = new Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(dropSource, 'dataTransfer', {
+      value: { files: [createImageFile('photo[2].png')] },
+    })
+    await act(async () => {
+      sourceArea.dispatchEvent(dropSource)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(sourceArea.value).toContain('![photo\\[2\\]](/object/img_bracket_source)')
+    expect(uploadSpy).toHaveBeenCalledTimes(4)
+
+    // 4. Missing imageUploadContext on prevented paste surfaces explicit error
+    await act(async () => {
+      root.render(
+        <DriveMessageRichComposer
+          value=''
+          onChange={() => undefined}
+          onSubmit={() => undefined}
+          busy={false}
+          label='无上传上下文'
+          submitLabel='发布'
+          expanded={false}
+        />,
+      )
+      await Promise.resolve()
+    })
+    const noCtxPaste = createClipboardEvent({ files: [createImageFile('blocked.png')] })
+    await act(async () => {
+      host.querySelector('textarea[aria-label="无上传上下文"]')!.dispatchEvent(noCtxPaste)
+      await Promise.resolve()
+    })
+    expect(noCtxPaste.defaultPrevented).toBe(true)
+    expect(host.textContent).toContain('当前暂不支持上传图片。')
+  })
+
+  it('Batch B #3 (StrictMode & FIFO queue): preserves pendingImages across StrictMode remount and queues concurrent uploads', async () => {
+    let resolveFirst!: (dto: DriveHostedDocumentImageDto) => void
+    let resolveSecond!: (dto: DriveHostedDocumentImageDto) => void
+    let resolveThird!: (dto: DriveHostedDocumentImageDto) => void
+    const uploadSpy = vi
+      .spyOn(driveBrowserApi, 'uploadHostedDocumentImage')
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveThird = resolve
+          }),
+      )
+
+    const onConsumed = vi.fn()
+    const onSubmit = vi.fn()
+    const pendingFile = createImageFile('strict-pending.png')
+
+    function StrictComposer() {
+      const [value, setValue] = useState('')
+      const [pending, setPending] = useState<readonly File[]>([pendingFile])
+      return (
+        <StrictMode>
+          <DriveMessageRichComposer
+            value={value}
+            onChange={setValue}
+            onSubmit={() => onSubmit(value)}
+            busy={false}
+            label='留言正文'
+            submitLabel='发布留言'
+            imageUploadContext={{ kind: 'owner', itemId: 'doc-1', purpose: 'message' }}
+            pendingImages={pending}
+            onPendingImagesConsumed={() => {
+              onConsumed()
+              setPending([])
+            }}
+          />
+        </StrictMode>
+      )
+    }
+
+    await act(async () => {
+      root.render(<StrictComposer />)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(onConsumed).toHaveBeenCalledTimes(1)
+    expect(uploadSpy).toHaveBeenCalledTimes(1)
+    expect(buttonWithLabel('发布留言').disabled).toBe(true)
+
+    // Queue a second drop and a third file-picker selection concurrently while first is still uploading
+    const dropSecond = new Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(dropSecond, 'dataTransfer', {
+      value: { files: [createImageFile('queued-2.png')] },
+    })
+    await act(async () => {
+      host.querySelector('[data-drive-tiptap-message-editor]')!.parentElement!.dispatchEvent(dropSecond)
+      await Promise.resolve()
+    })
+
+    const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!
+    Object.defineProperty(fileInput, 'files', {
+      value: [createImageFile('queued-3.png')],
+      configurable: true,
+    })
+    await act(async () => {
+      fileInput.dispatchEvent(new Event('change', { bubbles: true }))
+      await Promise.resolve()
+    })
+
+    // Strict FIFO: second upload must not start until first completes
+    expect(uploadSpy).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      resolveFirst(createHostedImage('/object/img_strict_1'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(uploadSpy).toHaveBeenCalledTimes(2)
+    expect(host.querySelector('.drive-tiptap-content img[src="/object/img_strict_1"]')).not.toBeNull()
+
+    await act(async () => {
+      resolveSecond(createHostedImage('/object/img_queued_2'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(uploadSpy).toHaveBeenCalledTimes(3)
+    expect(host.querySelector('.drive-tiptap-content img[src="/object/img_queued_2"]')).not.toBeNull()
+
+    await act(async () => {
+      resolveThird(createHostedImage('/object/img_queued_3'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(host.querySelector('.drive-tiptap-content img[src="/object/img_queued_3"]')).not.toBeNull()
+    expect(buttonWithLabel('发布留言').disabled).toBe(false)
+
+    await click(buttonWithLabel('发布留言'))
+    const submitted = onSubmit.mock.calls[0]?.[0] as string
+    expect(submitted.indexOf('/object/img_strict_1')).toBeLessThan(submitted.indexOf('/object/img_queued_2'))
+    expect(submitted.indexOf('/object/img_queued_2')).toBeLessThan(submitted.indexOf('/object/img_queued_3'))
+  })
+
+  it('Batch B #5: validates link URL schemes strictly against TipTap Link allowlist, preserves modal on rejection, and auto-focuses href input', async () => {
+    const onSubmit = vi.fn()
+    function Composer() {
+      const [value, setValue] = useState('初始文本')
+      return (
+        <DriveMessageRichComposer
+          value={value}
+          onChange={setValue}
+          onSubmit={() => onSubmit(value)}
+          busy={false}
+          label='留言正文'
+          submitLabel='发布留言'
+        />
+      )
+    }
+
+    await act(async () => {
+      root.render(<Composer />)
+      await Promise.resolve()
+    })
+
+    await click(buttonWithLabel('链接'))
+    const dialog = document.querySelector('[role="dialog"]')!
+    const hrefInput = dialog.querySelector<HTMLInputElement>('input[name="href"]')!
+    const textInput = dialog.querySelector<HTMLInputElement>('input[name="text"]')!
+    expect(document.activeElement).toBe(hrefInput)
+
+    for (const unsafeHref of [
+      'javascript:alert(1)',
+      'vbscript:msgbox(1)',
+      'data:image/png;base64,AAAA',
+      'blob:https://example.com/123',
+      'file:///etc/passwd',
+      'custom:foo',
+    ]) {
+      await inputTextField(hrefInput, unsafeHref)
+      await inputTextField(textInput, '测试')
+      await click(buttonWithLabel('确定'))
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+      expect(dialog.textContent).toContain('不支持该链接协议。')
+    }
+
+    for (const safeHref of [
+      'mailto:team@example.com',
+      'tel:+8613800138000',
+      'ftp://files.example.com/a',
+      'ftps://files.example.com/b',
+      '/docs/guide',
+      './local',
+      '../parent',
+      '#anchor-1',
+    ]) {
+      const activeDialog = document.querySelector('[role="dialog"]')!
+      const currentHrefInput = activeDialog.querySelector<HTMLInputElement>('input[name="href"]')!
+      const currentTextInput = activeDialog.querySelector<HTMLInputElement>('input[name="text"]')!
+      await inputTextField(currentHrefInput, safeHref)
+      await inputTextField(currentTextInput, `标签:${safeHref}`)
+      await click(buttonWithLabel('确定'))
+      expect(document.querySelector('[role="dialog"]')).toBeNull()
+      await click(buttonWithLabel('链接'))
+    }
+
+    await click(buttonWithLabel('取消'))
+    await click(buttonWithLabel('发布留言'))
+    const submitted = onSubmit.mock.calls[0]?.[0] as string
+    expect(submitted).toContain('mailto:team@example.com')
+    expect(submitted).toContain('#anchor-1')
   })
 })

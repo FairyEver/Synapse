@@ -14,6 +14,9 @@ import {
   type Key,
   type Selection,
 } from '@heroui/react'
+import { isInTable, selectedRect } from '@tiptap/pm/tables'
+import { redoDepth, undoDepth } from '@tiptap/pm/history'
+import type { ResolvedPos } from '@tiptap/pm/model'
 import { useEditorState, type Editor } from '@tiptap/react'
 import {
   Bold,
@@ -44,7 +47,7 @@ import {
   Undo2,
   type LucideIcon,
 } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
+import { memo, useEffect, useMemo, useState, type FormEvent } from 'react'
 
 type BlockTypeKey = 'paragraph' | 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6'
 type InlineMarkKey = 'bold' | 'italic' | 'strike' | 'code'
@@ -64,11 +67,107 @@ const BLOCK_TYPE_OPTIONS: readonly {
   { id: 'h6', label: '标题 6', icon: Heading6 },
 ]
 
-const UNSAFE_LINK_SCHEME_RE = /^(?:javascript|vbscript|data:text\/)/iu
+const ALLOWED_LINK_SCHEMES = new Set([
+  'http',
+  'https',
+  'mailto',
+  'tel',
+  'ftp',
+  'ftps',
+])
+const URI_SCHEME_PREFIX_RE = /^([a-z][a-z0-9+.-]*):/iu
 
 function isSafeLinkUrl(value: string): boolean {
-  const normalized = value.trim().replace(/[\u0000-\u0020]+/gu, '')
-  return normalized.length > 0 && !UNSAFE_LINK_SCHEME_RE.test(normalized)
+  const normalized = value.trim().replace(/[\u0000-\u0020\u007f]+/gu, '')
+  if (!normalized) return false
+  const schemeMatch = URI_SCHEME_PREFIX_RE.exec(normalized)
+  if (schemeMatch) {
+    return ALLOWED_LINK_SCHEMES.has(schemeMatch[1].toLowerCase())
+  }
+  if (/^(?:\/|\.\/|\.\.\/|#)/u.test(normalized)) {
+    return true
+  }
+  return !/^[^/?#]*:/u.test(normalized)
+}
+
+type ToolbarEditorState = {
+  readonly blockType: BlockTypeKey
+  readonly isBold: boolean
+  readonly isItalic: boolean
+  readonly isStrike: boolean
+  readonly isCode: boolean
+  readonly listType: ListTypeKey | null
+  readonly isBlockquote: boolean
+  readonly isCodeBlock: boolean
+  readonly isLink: boolean
+  readonly isInTable: boolean
+  readonly canUndo: boolean
+  readonly canRedo: boolean
+  readonly canAddRowBefore: boolean
+  readonly canAddRowAfter: boolean
+  readonly canDeleteRow: boolean
+  readonly canAddColumnBefore: boolean
+  readonly canAddColumnAfter: boolean
+  readonly canDeleteColumn: boolean
+  readonly canDeleteTable: boolean
+}
+
+const IDLE_TOOLBAR_STATE: ToolbarEditorState = Object.freeze({
+  blockType: 'paragraph',
+  isBold: false,
+  isItalic: false,
+  isStrike: false,
+  isCode: false,
+  listType: null,
+  isBlockquote: false,
+  isCodeBlock: false,
+  isLink: false,
+  isInTable: false,
+  canUndo: false,
+  canRedo: false,
+  canAddRowBefore: false,
+  canAddRowAfter: false,
+  canDeleteRow: false,
+  canAddColumnBefore: false,
+  canAddColumnAfter: false,
+  canDeleteColumn: false,
+  canDeleteTable: false,
+})
+
+function areToolbarStatesEqual(
+  prev: ToolbarEditorState,
+  next: ToolbarEditorState | null,
+): boolean {
+  if (!next) return false
+  return (
+    prev === next ||
+    (prev.blockType === next.blockType &&
+      prev.isBold === next.isBold &&
+      prev.isItalic === next.isItalic &&
+      prev.isStrike === next.isStrike &&
+      prev.isCode === next.isCode &&
+      prev.listType === next.listType &&
+      prev.isBlockquote === next.isBlockquote &&
+      prev.isCodeBlock === next.isCodeBlock &&
+      prev.isLink === next.isLink &&
+      prev.isInTable === next.isInTable &&
+      prev.canUndo === next.canUndo &&
+      prev.canRedo === next.canRedo &&
+      prev.canAddRowBefore === next.canAddRowBefore &&
+      prev.canAddRowAfter === next.canAddRowAfter &&
+      prev.canDeleteRow === next.canDeleteRow &&
+      prev.canAddColumnBefore === next.canAddColumnBefore &&
+      prev.canAddColumnAfter === next.canAddColumnAfter &&
+      prev.canDeleteColumn === next.canDeleteColumn &&
+      prev.canDeleteTable === next.canDeleteTable)
+  )
+}
+
+function hasTableAncestor($pos: ResolvedPos): boolean {
+  for (let depth = $pos.depth; depth > 0; depth -= 1) {
+    if ($pos.node(depth).type.spec.tableRole === 'table') return true
+  }
+  return false
 }
 
 function getBlockTypeLabel(key: BlockTypeKey): string {
@@ -89,7 +188,7 @@ export type DriveTipTapToolbarProps = {
  * HeroUI v3 editor formatting toolbar for `DriveTipTapRenderer`.
  * Includes inline/block formatting, link editor modal, contextual table controls, and rich-text/source toggle.
  */
-export function DriveTipTapToolbar({
+export const DriveTipTapToolbar = memo(function DriveTipTapToolbar({
   editor,
   canEdit,
   sourceMode,
@@ -105,28 +204,19 @@ export function DriveTipTapToolbar({
   const [hasActiveLink, setHasActiveLink] = useState(false)
   const [linkError, setLinkError] = useState<string | null>(null)
 
+  const formatDisabled = !canEdit || sourceMode || !editor
+
+  useEffect(() => {
+    if (formatDisabled) {
+      setLinkModalOpen(false)
+    }
+  }, [formatDisabled])
+
   const editorState = useEditorState({
     editor,
     selector: ({ editor: activeEditor }) => {
-      if (!activeEditor || activeEditor.isDestroyed) {
-        return {
-          blockType: 'paragraph' as BlockTypeKey,
-          inlineKeys: new Set<Key>(),
-          listKeys: new Set<Key>(),
-          isBlockquote: false,
-          isCodeBlock: false,
-          isLink: false,
-          isInTable: false,
-          canUndo: false,
-          canRedo: false,
-          canAddRowBefore: false,
-          canAddRowAfter: false,
-          canDeleteRow: false,
-          canAddColumnBefore: false,
-          canAddColumnAfter: false,
-          canDeleteColumn: false,
-          canDeleteTable: false,
-        }
+      if (!activeEditor || activeEditor.isDestroyed || sourceMode || !canEdit) {
+        return IDLE_TOOLBAR_STATE
       }
 
       let blockType: BlockTypeKey = 'paragraph'
@@ -137,63 +227,77 @@ export function DriveTipTapToolbar({
         }
       }
 
-      const inlineKeys = new Set<Key>()
-      if (activeEditor.isActive('bold')) inlineKeys.add('bold')
-      if (activeEditor.isActive('italic')) inlineKeys.add('italic')
-      if (activeEditor.isActive('strike')) inlineKeys.add('strike')
-      if (activeEditor.isActive('code')) inlineKeys.add('code')
+      const listType: ListTypeKey | null = activeEditor.isActive('bulletList')
+        ? 'bulletList'
+        : activeEditor.isActive('orderedList')
+          ? 'orderedList'
+          : activeEditor.isActive('taskList')
+            ? 'taskList'
+            : null
 
-      const listKeys = new Set<Key>()
-      if (activeEditor.isActive('bulletList')) listKeys.add('bulletList')
-      else if (activeEditor.isActive('orderedList')) listKeys.add('orderedList')
-      else if (activeEditor.isActive('taskList')) listKeys.add('taskList')
-
-      const isInTable =
-        activeEditor.isActive('table') ||
-        activeEditor.isActive('tableCell') ||
-        activeEditor.isActive('tableHeader')
+      const pmState = activeEditor.state
+      const inTableCells = isInTable(pmState)
+      const canDeleteTable = hasTableAncestor(pmState.selection.$anchor)
+      let canDeleteRow = false
+      let canDeleteColumn = false
+      if (inTableCells) {
+        try {
+          const rect = selectedRect(pmState)
+          canDeleteRow = !(rect.top === 0 && rect.bottom === rect.map.height)
+          canDeleteColumn = !(rect.left === 0 && rect.right === rect.map.width)
+        } catch {
+          canDeleteRow = false
+          canDeleteColumn = false
+        }
+      }
 
       return {
         blockType,
-        inlineKeys,
-        listKeys,
+        isBold: activeEditor.isActive('bold'),
+        isItalic: activeEditor.isActive('italic'),
+        isStrike: activeEditor.isActive('strike'),
+        isCode: activeEditor.isActive('code'),
+        listType,
         isBlockquote: activeEditor.isActive('blockquote'),
         isCodeBlock: activeEditor.isActive('codeBlock'),
         isLink: activeEditor.isActive('link'),
-        isInTable,
-        canUndo: activeEditor.can().undo(),
-        canRedo: activeEditor.can().redo(),
-        canAddRowBefore: isInTable && activeEditor.can().addRowBefore(),
-        canAddRowAfter: isInTable && activeEditor.can().addRowAfter(),
-        canDeleteRow: isInTable && activeEditor.can().deleteRow(),
-        canAddColumnBefore: isInTable && activeEditor.can().addColumnBefore(),
-        canAddColumnAfter: isInTable && activeEditor.can().addColumnAfter(),
-        canDeleteColumn: isInTable && activeEditor.can().deleteColumn(),
-        canDeleteTable: isInTable && activeEditor.can().deleteTable(),
+        isInTable:
+          inTableCells || canDeleteTable || activeEditor.isActive('table'),
+        canUndo: undoDepth(pmState) > 0,
+        canRedo: redoDepth(pmState) > 0,
+        canAddRowBefore: inTableCells,
+        canAddRowAfter: inTableCells,
+        canDeleteRow,
+        canAddColumnBefore: inTableCells,
+        canAddColumnAfter: inTableCells,
+        canDeleteColumn,
+        canDeleteTable,
       }
     },
+    equalityFn: areToolbarStatesEqual,
   })
 
-  const state = editorState ?? {
-    blockType: 'paragraph' as BlockTypeKey,
-    inlineKeys: new Set<Key>(),
-    listKeys: new Set<Key>(),
-    isBlockquote: false,
-    isCodeBlock: false,
-    isLink: false,
-    isInTable: false,
-    canUndo: false,
-    canRedo: false,
-    canAddRowBefore: false,
-    canAddRowAfter: false,
-    canDeleteRow: false,
-    canAddColumnBefore: false,
-    canAddColumnAfter: false,
-    canDeleteColumn: false,
-    canDeleteTable: false,
-  }
+  const state = editorState ?? IDLE_TOOLBAR_STATE
 
-  const formatDisabled = !canEdit || sourceMode || !editor
+  const inlineKeys = useMemo(() => {
+    const keys = new Set<Key>()
+    if (state.isBold) keys.add('bold')
+    if (state.isItalic) keys.add('italic')
+    if (state.isStrike) keys.add('strike')
+    if (state.isCode) keys.add('code')
+    return keys
+  }, [state.isBold, state.isItalic, state.isStrike, state.isCode])
+
+  const listKeys = useMemo(() => {
+    const keys = new Set<Key>()
+    if (state.listType) keys.add(state.listType)
+    return keys
+  }, [state.listType])
+
+  const blockSelectedKeys = useMemo(
+    () => [state.blockType] as const,
+    [state.blockType],
+  )
 
   const handleBlockTypeSelection = (keys: Selection) => {
     if (formatDisabled || keys === 'all') return
@@ -213,7 +317,7 @@ export function DriveTipTapToolbar({
     if (formatDisabled) return
     const inlineOrder: readonly InlineMarkKey[] = ['bold', 'italic', 'strike', 'code']
     for (const key of inlineOrder) {
-      if (nextKeys.has(key) === state.inlineKeys.has(key)) continue
+      if (nextKeys.has(key) === inlineKeys.has(key)) continue
       switch (key) {
         case 'bold':
           editor.chain().focus().toggleBold().run()
@@ -233,7 +337,7 @@ export function DriveTipTapToolbar({
 
   const handleListSelectionChange = (nextKeys: Set<Key>) => {
     if (formatDisabled) return
-    const currentKey = Array.from(state.listKeys)[0] as ListTypeKey | undefined
+    const currentKey = state.listType ?? undefined
     const targetKey = Array.from(nextKeys).find(
       (key) => key !== currentKey,
     ) as ListTypeKey | undefined
@@ -275,6 +379,7 @@ export function DriveTipTapToolbar({
 
   const handleLinkSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    event.stopPropagation()
     if (!editor || formatDisabled) return
     const trimmedHref = linkHref.trim()
     if (!trimmedHref) {
@@ -293,19 +398,21 @@ export function DriveTipTapToolbar({
 
     const { from, to } = editor.state.selection
     const trimmedText = linkText.trim()
-    if (from < to && trimmedText === initialLinkText.trim()) {
-      editor.chain().focus().setLink({ href: trimmedHref }).run()
-    } else {
-      const displayText = trimmedText || trimmedHref
-      editor
-        .chain()
-        .focus()
-        .insertContent({
-          type: 'text',
-          text: displayText,
-          marks: [{ type: 'link', attrs: { href: trimmedHref } }],
-        })
-        .run()
+    const applied =
+      from < to && trimmedText === initialLinkText.trim()
+        ? editor.chain().focus().setLink({ href: trimmedHref }).run()
+        : editor
+            .chain()
+            .focus()
+            .insertContent({
+              type: 'text',
+              text: trimmedText || trimmedHref,
+              marks: [{ type: 'link', attrs: { href: trimmedHref } }],
+            })
+            .run()
+    if (!applied) {
+      setLinkError('不支持该链接协议。')
+      return
     }
     setLinkModalOpen(false)
   }
@@ -367,7 +474,7 @@ export function DriveTipTapToolbar({
               <Dropdown.Menu
                 aria-label="段落与标题层级"
                 selectionMode="single"
-                selectedKeys={[state.blockType]}
+                selectedKeys={blockSelectedKeys}
                 onSelectionChange={handleBlockTypeSelection}
               >
                 <Dropdown.Section>
@@ -399,7 +506,7 @@ export function DriveTipTapToolbar({
             aria-label="行内格式"
             size="sm"
             selectionMode="multiple"
-            selectedKeys={state.inlineKeys}
+            selectedKeys={inlineKeys}
             isDisabled={formatDisabled}
             onSelectionChange={handleInlineSelectionChange}
           >
@@ -426,7 +533,7 @@ export function DriveTipTapToolbar({
             aria-label="列表"
             size="sm"
             selectionMode="single"
-            selectedKeys={state.listKeys}
+            selectedKeys={listKeys}
             isDisabled={formatDisabled}
             onSelectionChange={handleListSelectionChange}
           >
@@ -639,6 +746,7 @@ export function DriveTipTapToolbar({
                 >
                   <Label>链接地址</Label>
                   <Input
+                    autoFocus
                     variant="secondary"
                     fullWidth
                     value={linkHref}
@@ -692,4 +800,4 @@ export function DriveTipTapToolbar({
       </Modal.Backdrop>
     </div>
   )
-}
+})

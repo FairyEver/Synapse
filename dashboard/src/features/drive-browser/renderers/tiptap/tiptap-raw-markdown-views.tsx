@@ -1,5 +1,15 @@
-import { useState } from 'react'
-import { Button, Chip, Input, Modal, Popover, TextArea } from '@heroui/react'
+import { useEffect, useState } from 'react'
+import {
+  Button,
+  Chip,
+  FieldError,
+  Input,
+  Label,
+  Modal,
+  Popover,
+  TextArea,
+  TextField,
+} from '@heroui/react'
 import { NodeViewWrapper, type NodeViewProps } from '@tiptap/react'
 import { cn } from '@/lib/utils'
 import { useDriveTipTapEditorContext } from './tiptap-editor-context'
@@ -63,14 +73,29 @@ export function DriveRawMarkdownBlockView({
   const [editOpen, setEditOpen] = useState(false)
   const [draft, setDraft] = useState(raw)
 
+  useEffect(() => {
+    if (isReadOnly) {
+      setEditOpen(false)
+    }
+  }, [isReadOnly])
+
+  const isDraftEmpty = draft.trim().length === 0
+
   const handleOpenEdit = () => {
     setDraft(raw)
     setEditOpen(true)
   }
 
   const handleSave = () => {
+    if (draft.trim().length === 0) return
     updateAttributes({ raw: draft })
     setEditOpen(false)
+  }
+
+  const handleDelete = () => {
+    setEditOpen(false)
+    deleteNode()
+    editor.commands.focus()
   }
 
   return (
@@ -110,7 +135,7 @@ export function DriveRawMarkdownBlockView({
             <Button
               type="button"
               variant="danger-soft"
-              onPress={deleteNode}
+              onPress={handleDelete}
             >
               删除
             </Button>
@@ -137,15 +162,21 @@ export function DriveRawMarkdownBlockView({
                 </Modal.Heading>
               </Modal.Header>
               <Modal.Body className="space-y-3">
-                <TextArea
-                  variant="secondary"
-                  aria-label={`${kindLabel}源码`}
-                  rows={8}
-                  fullWidth
-                  className="font-mono text-xs"
-                  value={draft}
-                  onChange={(event) => setDraft(event.currentTarget.value)}
-                />
+                <TextField className="w-full" name="raw" isInvalid={isDraftEmpty}>
+                  <Label>{kindLabel}源码</Label>
+                  <TextArea
+                    autoFocus
+                    variant="secondary"
+                    rows={8}
+                    fullWidth
+                    className="font-mono text-xs"
+                    value={draft}
+                    onChange={(event) => setDraft(event.currentTarget.value)}
+                  />
+                  {isDraftEmpty ? (
+                    <FieldError>源码不能为空，如需移除请点击删除。</FieldError>
+                  ) : null}
+                </TextField>
               </Modal.Body>
               <Modal.Footer className="flex-wrap">
                 <Button
@@ -155,7 +186,12 @@ export function DriveRawMarkdownBlockView({
                 >
                   取消
                 </Button>
-                <Button type="button" variant="primary" onPress={handleSave}>
+                <Button
+                  type="button"
+                  variant="primary"
+                  isDisabled={isDraftEmpty}
+                  onPress={handleSave}
+                >
                   保存
                 </Button>
               </Modal.Footer>
@@ -187,15 +223,26 @@ export function DriveRawMarkdownInlineView({
 
   const [popoverOpen, setPopoverOpen] = useState(false)
   const [draft, setDraft] = useState(raw)
+  const [multilineMode, setMultilineMode] = useState(false)
+
+  useEffect(() => {
+    if (isReadOnly) {
+      setPopoverOpen(false)
+    }
+  }, [isReadOnly])
+
+  const isDraftEmpty = draft.trim().length === 0
 
   const handleOpenChange = (open: boolean) => {
     if (open) {
       setDraft(raw)
+      setMultilineMode(raw.includes('\n'))
     }
     setPopoverOpen(open)
   }
 
   const handleSave = () => {
+    if (draft.trim().length === 0) return
     updateAttributes({ raw: draft })
     setPopoverOpen(false)
   }
@@ -203,6 +250,7 @@ export function DriveRawMarkdownInlineView({
   const handleDelete = () => {
     setPopoverOpen(false)
     deleteNode()
+    editor.commands.focus()
   }
 
   if (isReadOnly) {
@@ -260,32 +308,38 @@ export function DriveRawMarkdownInlineView({
             <Popover.Heading className="text-sm font-medium">
               编辑{kindLabel}
             </Popover.Heading>
-            {draft.includes('\n') ? (
-              <TextArea
-                variant="secondary"
-                aria-label={`${kindLabel}源码`}
-                rows={3}
-                fullWidth
-                className="font-mono text-xs"
-                value={draft}
-                onChange={(event) => setDraft(event.currentTarget.value)}
-              />
-            ) : (
-              <Input
-                variant="secondary"
-                aria-label={`${kindLabel}源码`}
-                fullWidth
-                className="font-mono text-xs"
-                value={draft}
-                onChange={(event) => setDraft(event.currentTarget.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                    event.preventDefault()
-                    handleSave()
-                  }
-                }}
-              />
-            )}
+            <TextField className="w-full" name="raw" isInvalid={isDraftEmpty}>
+              <Label>{kindLabel}源码</Label>
+              {multilineMode ? (
+                <TextArea
+                  autoFocus
+                  variant="secondary"
+                  rows={3}
+                  fullWidth
+                  className="font-mono text-xs"
+                  value={draft}
+                  onChange={(event) => setDraft(event.currentTarget.value)}
+                />
+              ) : (
+                <Input
+                  autoFocus
+                  variant="secondary"
+                  fullWidth
+                  className="font-mono text-xs"
+                  value={draft}
+                  onChange={(event) => setDraft(event.currentTarget.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                      event.preventDefault()
+                      handleSave()
+                    }
+                  }}
+                />
+              )}
+              {isDraftEmpty ? (
+                <FieldError>源码不能为空，如需移除请点击删除。</FieldError>
+              ) : null}
+            </TextField>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <Button
                 type="button"
@@ -302,7 +356,12 @@ export function DriveRawMarkdownInlineView({
                 >
                   取消
                 </Button>
-                <Button type="button" variant="primary" onPress={handleSave}>
+                <Button
+                  type="button"
+                  variant="primary"
+                  isDisabled={isDraftEmpty}
+                  onPress={handleSave}
+                >
                   保存
                 </Button>
               </div>

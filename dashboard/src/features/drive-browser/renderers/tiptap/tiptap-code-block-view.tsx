@@ -1,5 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from 'react'
 import { Button, ListBox, Select, type Key } from '@heroui/react'
+import { NodeSelection } from '@tiptap/pm/state'
 import {
   NodeViewContent,
   NodeViewWrapper,
@@ -45,6 +53,7 @@ const COMMON_CODE_LANGUAGE_OPTIONS: readonly CodeLanguageOption[] = [
  */
 export function DriveCodeBlockView({
   editor,
+  getPos,
   node,
   selected,
   updateAttributes,
@@ -60,13 +69,33 @@ export function DriveCodeBlockView({
   const language = typeof node.attrs.language === 'string' ? node.attrs.language : ''
   const trimmedLanguage = language.trim()
   const isMermaid = trimmedLanguage.toLowerCase() === 'mermaid'
-  const selectedLanguageKey = trimmedLanguage.length > 0 ? trimmedLanguage : PLAIN_LANGUAGE_KEY
+
+  const matchedLanguageOption = useMemo(
+    () =>
+      trimmedLanguage.length > 0
+        ? COMMON_CODE_LANGUAGE_OPTIONS.find(
+            (option) =>
+              option.id !== PLAIN_LANGUAGE_KEY &&
+              option.id.toLowerCase() === trimmedLanguage.toLowerCase(),
+          ) ?? null
+        : null,
+    [trimmedLanguage],
+  )
+  const selectedLanguageKey =
+    trimmedLanguage.length > 0
+      ? (matchedLanguageOption?.id ?? trimmedLanguage)
+      : PLAIN_LANGUAGE_KEY
 
   const [mermaidViewMode, setMermaidViewMode] = useState<'preview' | 'source'>('preview')
   const [mermaidError, setMermaidError] = useState(false)
 
   const containerRef = useRef<HTMLDivElement | null>(null)
   const svgHostRef = useRef<HTMLDivElement | null>(null)
+  const lastRenderedSvgRef = useRef<{
+    readonly source: string
+    readonly renderMermaidSvg: typeof renderMermaidSvg
+    readonly svg: SVGSVGElement
+  } | null>(null)
   const sourceRef = useRef(node.textContent)
   sourceRef.current = node.textContent
   const previousIsMermaidRef = useRef(isMermaid)
@@ -95,7 +124,7 @@ export function DriveCodeBlockView({
     }
   }, [isMermaidPreviewActive, registerMermaidPreviewElement, notifyEditorUpdate])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const host = svgHostRef.current
     if (!isMermaidPreviewActive) {
       host?.replaceChildren()
@@ -106,6 +135,17 @@ export function DriveCodeBlockView({
     const source = node.textContent
     if (source.trim().length === 0) {
       host.replaceChildren()
+      return
+    }
+
+    const cached = lastRenderedSvgRef.current
+    if (
+      cached &&
+      cached.source === source &&
+      cached.renderMermaidSvg === renderMermaidSvg
+    ) {
+      host.replaceChildren(cached.svg.cloneNode(true))
+      setMermaidError(false)
       return
     }
 
@@ -120,6 +160,11 @@ export function DriveCodeBlockView({
     })
       .then((svg) => {
         if (!active || controller.signal.aborted) return
+        lastRenderedSvgRef.current = {
+          source,
+          renderMermaidSvg,
+          svg: svg.cloneNode(true) as SVGSVGElement,
+        }
         host.replaceChildren(svg)
         setMermaidError(false)
         notifyEditorUpdate()
@@ -138,10 +183,7 @@ export function DriveCodeBlockView({
   }, [isMermaidPreviewActive, node.textContent, renderMermaidSvg, notifyEditorUpdate])
 
   const languageOptions = useMemo(() => {
-    if (
-      trimmedLanguage.length === 0 ||
-      COMMON_CODE_LANGUAGE_OPTIONS.some((option) => option.id === trimmedLanguage)
-    ) {
+    if (trimmedLanguage.length === 0 || matchedLanguageOption) {
       return COMMON_CODE_LANGUAGE_OPTIONS
     }
     return [
@@ -149,11 +191,12 @@ export function DriveCodeBlockView({
       { id: trimmedLanguage, label: trimmedLanguage },
       ...COMMON_CODE_LANGUAGE_OPTIONS.slice(1),
     ]
-  }, [trimmedLanguage])
+  }, [matchedLanguageOption, trimmedLanguage])
 
   const handleLanguageChange = (nextValue: Key | Key[] | null) => {
     if (isReadOnly || nextValue == null || Array.isArray(nextValue)) return
     const nextKey = String(nextValue)
+    if (nextKey === selectedLanguageKey) return
     const nextLanguage = nextKey === PLAIN_LANGUAGE_KEY ? null : nextKey
     setMermaidError(false)
     if ((nextLanguage ?? '').trim().toLowerCase() === 'mermaid') {
@@ -170,6 +213,29 @@ export function DriveCodeBlockView({
     }
     setMermaidError(false)
     setMermaidViewMode('preview')
+  }
+
+  const selectCodeBlockNode = () => {
+    if (editor.isDestroyed) return
+    const pos = getPos()
+    if (typeof pos !== 'number' || pos < 0 || pos >= editor.state.doc.content.size) {
+      return
+    }
+    if (editor.state.doc.nodeAt(pos)?.type.name !== 'codeBlock') {
+      return
+    }
+    const { selection } = editor.state
+    if (!(selection instanceof NodeSelection && selection.from === pos)) {
+      editor.commands.setNodeSelection(pos)
+    }
+    if (editor.isEditable) {
+      editor.view.focus()
+    }
+  }
+
+  const handleMermaidDiagramEvent = (event: ReactMouseEvent<HTMLElement>) => {
+    event.stopPropagation()
+    selectCodeBlockNode()
   }
 
   return (
@@ -240,6 +306,8 @@ export function DriveCodeBlockView({
           data-drive-mermaid-diagram="true"
           data-drive-markdown-comment-excluded="true"
           contentEditable={false}
+          onMouseDown={handleMermaidDiagramEvent}
+          onClick={handleMermaidDiagramEvent}
           className="m-0 max-w-full overflow-x-auto bg-surface-secondary/40 p-4"
         >
           {node.textContent.trim().length === 0 ? (

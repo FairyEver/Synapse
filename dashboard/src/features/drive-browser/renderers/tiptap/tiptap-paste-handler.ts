@@ -1,6 +1,7 @@
 import {
+  DRIVE_DOCUMENT_IMAGE_MAX_BYTES,
+  DRIVE_DOCUMENT_IMAGE_MAX_SIZE_LABEL,
   DRIVE_PUBLIC_ASSET_IMAGE_MIME_BY_EXTENSION,
-  inferDrivePublicAssetMimeType,
 } from '@synapse/shared'
 import {
   DOMParser as ProseMirrorDOMParser,
@@ -63,6 +64,12 @@ export type DriveTipTapPasteHandlerDeps = {
   readonly onPlaceholderImageSettled?: (
     settlement: DriveTipTapPastePlaceholderSettlement,
   ) => void
+  readonly isSourceMode?: () => boolean
+  readonly onSourceModeImageUploaded?: (input: {
+    readonly alt: string
+    readonly url: string
+  }) => void
+  readonly getMarkdownDraft?: () => string
 }
 
 type PendingDataImage = {
@@ -82,29 +89,107 @@ function escapeRegExp(value: string): string {
 }
 
 /**
+ * Appends a Markdown image block cleanly to an existing draft, escaping brackets
+ * and backslashes in alt text once without disturbing leading indentation.
+ */
+export function appendMarkdownImage(
+  markdown: string,
+  alt: string,
+  url: string,
+): string {
+  const escapedAlt = alt.replace(/[\\[\]]/gu, '\\$&')
+  const imageMarkdown = `![${escapedAlt}](${url})`
+  const trimmedEnd = markdown.replace(/\n+$/u, '')
+  return trimmedEnd.trim().length > 0
+    ? `${trimmedEnd}\n\n${imageMarkdown}`
+    : imageMarkdown
+}
+
+/**
  * Removes any Markdown or HTML image referencing a rejected temporary upload token
- * from a Markdown draft string without disturbing surrounding edits.
+ * from a Markdown draft string, localized to the token and its immediately adjacent
+ * blank line so unrelated paragraphs and fenced code blocks keep exact spacing.
  */
 export function removePlaceholderTokenFromMarkdown(
   markdown: string,
   placeholderSrc: string,
 ): string {
   const escaped = escapeRegExp(placeholderSrc)
-  const markdownImageRe = new RegExp(
-    `!\\[[^\\]\\r\\n]*\\]\\(${escaped}(?:\\s+"[^"\\r\\n]*")?\\)`,
-    'gu',
-  )
-  const htmlImageRe = new RegExp(
-    `<img\\b[^>]*\\bsrc\\s*=\\s*(?:"${escaped}"|'${escaped}')[^>]*\\/?>`,
+  const tokenRe = new RegExp(
+    `!\\[(?:\\\\.|[^\\]\\\\\\r\\n])*\\]\\((?:<${escaped}>|${escaped})(?:\\s+(?:"[^"\\r\\n]*"|'[^'\\r\\n]*'))?\\)|<img\\b[^>]*\\bsrc\\s*=\\s*(?:"${escaped}"|'${escaped}')[^>]*\\/?>`,
     'giu',
   )
-  const stripped = markdown
-    .replace(markdownImageRe, '')
-    .replace(htmlImageRe, '')
-    .replace(/\n{3,}/gu, '\n\n')
-    .replace(/^\n+/u, '')
-    .replace(/\n+$/u, (match) => (markdown.endsWith('\n') ? '\n' : match.length > 0 ? '' : ''))
-  return stripped
+
+  let result = markdown
+  for (;;) {
+    tokenRe.lastIndex = 0
+    const match = tokenRe.exec(result)
+    if (!match) break
+    const start = match.index
+    const end = start + match[0].length
+
+    const prevNewlineIdx = result.lastIndexOf('\n', start - 1)
+    const lineStart = prevNewlineIdx === -1 ? 0 : prevNewlineIdx + 1
+    const nextNewlineIdx = result.indexOf('\n', end)
+    const lineEnd =
+      nextNewlineIdx === -1
+        ? result.length
+        : nextNewlineIdx > end && result[nextNewlineIdx - 1] === '\r'
+          ? nextNewlineIdx - 1
+          : nextNewlineIdx
+
+    const beforeOnLine = result.slice(lineStart, start)
+    const afterOnLine = result.slice(end, lineEnd)
+    if (beforeOnLine.trim().length > 0 || afterOnLine.trim().length > 0) {
+      result = result.slice(0, start) + result.slice(end)
+      continue
+    }
+
+    const lineBreakAfter =
+      nextNewlineIdx === -1 ? '' : result.slice(lineEnd, nextNewlineIdx + 1)
+    const afterLineStart = lineEnd + lineBreakAfter.length
+    const beforeLineStart = result.slice(0, lineStart)
+
+    if (afterLineStart === result.length) {
+      if (lineStart === 0) {
+        result = ''
+        continue
+      }
+      const blankBeforeMatch = /(\r?\n)([ \t]*\r?\n)$/u.exec(beforeLineStart)
+      if (lineBreakAfter.length > 0) {
+        if (blankBeforeMatch && blankBeforeMatch.index > 0) {
+          result = result.slice(
+            0,
+            blankBeforeMatch.index + blankBeforeMatch[1].length,
+          )
+          continue
+        }
+        result = beforeLineStart
+        continue
+      }
+      if (blankBeforeMatch && blankBeforeMatch.index > 0) {
+        result = result.slice(0, blankBeforeMatch.index)
+        continue
+      }
+      const prevBreakMatch = /\r?\n$/u.exec(beforeLineStart)
+      result = prevBreakMatch
+        ? beforeLineStart.slice(0, prevBreakMatch.index)
+        : beforeLineStart
+      continue
+    }
+
+    const trailingBlankMatch = /^[ \t]*\r?\n/u.exec(result.slice(afterLineStart))
+    const hasBlankBefore =
+      lineStart === 0 || /(\r?\n)[ \t]*\r?\n$/u.test(beforeLineStart)
+    const removeTo =
+      trailingBlankMatch && hasBlankBefore
+        ? afterLineStart + trailingBlankMatch[0].length
+        : afterLineStart
+
+    result = result.slice(0, lineStart) + result.slice(removeTo)
+  }
+
+  return result
 }
 
 function getSignificantChildren(
@@ -140,6 +225,12 @@ function isSingleImageElementTree(element: Element): boolean {
   return false
 }
 
+function isSingleImageDocument(doc: Document): boolean {
+  const children = getSignificantChildren(doc.body)
+  if (!children || children.length !== 1) return false
+  return isSingleImageElementTree(children[0])
+}
+
 /**
  * Checks via DOMParser whether pasted `text/html` is merely a single-image wrapper
  * (e.g. `<img>`, `<a><img></a>`, or metadata/whitespace around a single image) rather
@@ -148,9 +239,7 @@ function isSingleImageElementTree(element: Element): boolean {
 export function isPureSingleImageWrapperHtml(html: string): boolean {
   if (!html || html.trim().length === 0) return false
   const parsed = new window.DOMParser().parseFromString(html, 'text/html')
-  const children = getSignificantChildren(parsed.body)
-  if (!children || children.length !== 1) return false
-  return isSingleImageElementTree(children[0])
+  return isSingleImageDocument(parsed)
 }
 
 function hasMeaningfulBodyContent(body: HTMLElement): boolean {
@@ -158,9 +247,19 @@ function hasMeaningfulBodyContent(body: HTMLElement): boolean {
   return children === null || children.length > 0
 }
 
+function isFallbackImageFilename(name: string): boolean {
+  const lastDot = name.lastIndexOf('.')
+  if (lastDot < 0 || lastDot === name.length - 1) return false
+  const extension = name.slice(lastDot + 1).toLowerCase()
+  return Object.prototype.hasOwnProperty.call(
+    DRIVE_PUBLIC_ASSET_IMAGE_MIME_BY_EXTENSION,
+    extension,
+  )
+}
+
 /**
  * Extracts image files from a clipboard `DataTransfer`, preferring `image/*` items and
- * falling back to `files` with extension-based MIME inference when `file.type` is empty.
+ * falling back to `files` with image-extension MIME lookup only when `file.type` is empty.
  */
 export function extractClipboardImageFiles(
   clipboardData: DataTransfer,
@@ -171,24 +270,31 @@ export function extractClipboardImageFiles(
   if (imageItems.length > 0) {
     return imageItems.map((item) => item.getAsFile())
   }
-  return Array.from(clipboardData.files ?? []).filter(
-    (file) =>
-      file.type.startsWith('image/') ||
-      Boolean(inferDrivePublicAssetMimeType(file.name)),
-  )
+  return Array.from(clipboardData.files ?? []).filter((file) => {
+    if (file.type.startsWith('image/')) return true
+    if (file.type.trim().length > 0) return false
+    return isFallbackImageFilename(file.name)
+  })
 }
 
-function dataImageUriToFile(
+export function dataImageUriToFile(
   dataUri: string,
   index: number,
 ): { readonly file: File } | { readonly error: string } {
-  const match = DATA_URI_RE.exec(dataUri.trim())
+  const trimmed = dataUri.trim()
+  const commaIndex = trimmed.indexOf(',')
+  if (commaIndex === -1) {
+    return { error: '格式不支持。' }
+  }
+  const rawHeader = trimmed.slice(0, commaIndex)
+  const payload = trimmed.slice(commaIndex + 1)
+  const normalizedHeader = rawHeader.replace(/[\u0000-\u0020\u007f]+/gu, '')
+  const match = DATA_URI_RE.exec(`${normalizedHeader},${payload}`)
   if (!match) {
     return { error: '格式不支持。' }
   }
   const mimeType = match[1].trim().toLowerCase()
   const isBase64 = Boolean(match[3])
-  const payload = match[4] ?? ''
   const extension = EXTENSION_BY_MIME.get(mimeType)
   if (!extension) {
     return { error: '格式不支持。' }
@@ -201,6 +307,20 @@ function dataImageUriToFile(
       if (!cleaned) {
         return { error: '图片内容为空，请重新复制或选择图片。' }
       }
+      const padding = cleaned.endsWith('==')
+        ? 2
+        : cleaned.endsWith('=')
+          ? 1
+          : 0
+      const estimatedBytes = Math.floor((cleaned.length * 3) / 4) - padding
+      if (estimatedBytes <= 0) {
+        return { error: '图片内容为空，请重新复制或选择图片。' }
+      }
+      if (estimatedBytes > DRIVE_DOCUMENT_IMAGE_MAX_BYTES) {
+        return {
+          error: `图片超过 ${DRIVE_DOCUMENT_IMAGE_MAX_SIZE_LABEL} 限制。`,
+        }
+      }
       const binary = atob(cleaned)
       const buffer = new ArrayBuffer(binary.length)
       bytes = new Uint8Array(buffer)
@@ -208,8 +328,25 @@ function dataImageUriToFile(
         bytes[i] = binary.charCodeAt(i)
       }
     } else {
+      if (
+        payload.length > DRIVE_DOCUMENT_IMAGE_MAX_BYTES * 3 ||
+        (!payload.includes('%') &&
+          payload.length > DRIVE_DOCUMENT_IMAGE_MAX_BYTES)
+      ) {
+        return {
+          error: `图片超过 ${DRIVE_DOCUMENT_IMAGE_MAX_SIZE_LABEL} 限制。`,
+        }
+      }
       const decoded = decodeURIComponent(payload)
       const encoded = new TextEncoder().encode(decoded)
+      if (encoded.byteLength === 0) {
+        return { error: '图片内容为空，请重新复制或选择图片。' }
+      }
+      if (encoded.byteLength > DRIVE_DOCUMENT_IMAGE_MAX_BYTES) {
+        return {
+          error: `图片超过 ${DRIVE_DOCUMENT_IMAGE_MAX_SIZE_LABEL} 限制。`,
+        }
+      }
       const buffer = new ArrayBuffer(encoded.byteLength)
       bytes = new Uint8Array(buffer)
       bytes.set(encoded)
@@ -382,20 +519,42 @@ function uploadAndInsertImageFiles(
   void (async () => {
     let nextPos = insertPos
     for (const file of validFiles) {
-      if (isStaleSession() || view.isDestroyed || !deps.canEdit()) return
+      if (
+        isStaleSession() ||
+        !deps.canEdit() ||
+        (view.isDestroyed && !deps.onSourceModeImageUploaded)
+      ) {
+        return
+      }
       try {
         const url = await deps.uploadImage(file)
-        if (isStaleSession() || view.isDestroyed || !deps.canEdit()) return
+        if (isStaleSession() || !deps.canEdit()) return
+        const alt = driveDocumentImageAltText(file.name)
+        if (
+          deps.isSourceMode?.() ||
+          (view.isDestroyed && deps.onSourceModeImageUploaded)
+        ) {
+          deps.onSourceModeImageUploaded?.({ alt, url })
+          continue
+        }
+        if (view.isDestroyed) return
         insertDriveImageNode(
           view,
           view.state.schema,
           url,
-          driveDocumentImageAltText(file.name),
+          alt,
           nextPos,
         )
         nextPos = undefined
       } catch (error) {
-        if (isStaleSession() || view.isDestroyed) return
+        if (isStaleSession()) return
+        if (
+          view.isDestroyed &&
+          !deps.isSourceMode?.() &&
+          !deps.onSourceModeImageUploaded
+        ) {
+          return
+        }
         deps.onError(error instanceof Error ? error.message : '图片上传失败。')
         return
       }
@@ -413,10 +572,9 @@ function normalizeSchemeSrc(rawSrc: string): string {
 
 function pasteStructuredHtmlWithImages(
   view: EditorView,
-  html: string,
+  parsedHtml: Document,
   deps: DriveTipTapPasteHandlerDeps,
 ): boolean {
-  const parsedHtml = new window.DOMParser().parseFromString(html, 'text/html')
   parsedHtml.body
     .querySelectorAll(DANGEROUS_PASTE_ELEMENTS_SELECTOR)
     .forEach((node) => node.remove())
@@ -438,8 +596,7 @@ function pasteStructuredHtmlWithImages(
       continue
     }
     if (!/^data:/iu.test(normalizedScheme)) continue
-    const dataSource = /^data:/iu.test(rawSrc) ? rawSrc : normalizedScheme
-    const converted = dataImageUriToFile(dataSource, imageIndex++)
+    const converted = dataImageUriToFile(rawSrc, imageIndex++)
     if ('error' in converted) {
       firstError ??= converted.error
       img.remove()
@@ -473,8 +630,10 @@ function pasteStructuredHtmlWithImages(
     void deps
       .uploadImage(pending.file)
       .then((uploadedUrl) => {
-        if (isStaleSession() || view.isDestroyed || !deps.canEdit()) return
-        updatePlaceholderImageSrc(view, pending.placeholderSrc, uploadedUrl)
+        if (isStaleSession() || !deps.canEdit()) return
+        if (!view.isDestroyed) {
+          updatePlaceholderImageSrc(view, pending.placeholderSrc, uploadedUrl)
+        }
         deps.onPlaceholderImageSettled?.({
           kind: 'resolved',
           placeholderSrc: pending.placeholderSrc,
@@ -482,13 +641,25 @@ function pasteStructuredHtmlWithImages(
         })
       })
       .catch((error: unknown) => {
-        if (isStaleSession() || view.isDestroyed) return
-        removePlaceholderImage(view, pending.placeholderSrc)
+        if (isStaleSession()) return
+        const inRichDoc =
+          !view.isDestroyed &&
+          findDriveImagePosBySrc(view.state.doc, pending.placeholderSrc) !== null
+        const inDraft = deps.getMarkdownDraft
+          ? deps.getMarkdownDraft().includes(pending.placeholderSrc)
+          : inRichDoc
+        const placeholderExisted =
+          deps.isSourceMode?.() || view.isDestroyed ? inDraft : inRichDoc
+        if (inRichDoc) {
+          removePlaceholderImage(view, pending.placeholderSrc)
+        }
         deps.onPlaceholderImageSettled?.({
           kind: 'rejected',
           placeholderSrc: pending.placeholderSrc,
         })
-        deps.onError(error instanceof Error ? error.message : '图片上传失败。')
+        if (placeholderExisted) {
+          deps.onError(error instanceof Error ? error.message : '图片上传失败。')
+        }
       })
   }
 
@@ -539,7 +710,7 @@ export function createDriveTipTapPasteHandler(
     if (hasHtml) {
       const parsedDoc = new window.DOMParser().parseFromString(html, 'text/html')
       const bodyHasContent = hasMeaningfulBodyContent(parsedDoc.body)
-      const isSingleImageHtml = isPureSingleImageWrapperHtml(html)
+      const isSingleImageHtml = isSingleImageDocument(parsedDoc)
 
       if ((isSingleImageHtml || !bodyHasContent) && imageFiles.length > 0) {
         return uploadAndInsertImageFiles(view, imageFiles, deps)
@@ -553,7 +724,7 @@ export function createDriveTipTapPasteHandler(
         )
 
         if (containsDataOrBlobImages) {
-          return pasteStructuredHtmlWithImages(view, html, deps)
+          return pasteStructuredHtmlWithImages(view, parsedDoc, deps)
         }
 
         // Preserve internal ProseMirror slice metadata when already parsed by ProseMirror
@@ -565,7 +736,7 @@ export function createDriveTipTapPasteHandler(
           return false
         }
 
-        return pasteStructuredHtmlWithImages(view, html, deps)
+        return pasteStructuredHtmlWithImages(view, parsedDoc, deps)
       }
     }
 

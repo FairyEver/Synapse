@@ -210,6 +210,64 @@ describe('Drive editor image comment geometry', () => {
       new Map(),
     )).toBeNull()
   })
+
+  it('skips hidden or zero-rect <img> elements and falls back to visible [data-drive-markdown-image-fallback="true"]', () => {
+    const root = document.createElement('div')
+    const wrapper = document.createElement('span')
+    wrapper.setAttribute('data-drive-image-wrapper', 'true')
+    const hiddenImg = document.createElement('img')
+    hiddenImg.src = '/files/broken.png'
+    hiddenImg.alt = '坏图'
+    hiddenImg.hidden = true
+    hiddenImg.setAttribute('aria-hidden', 'true')
+    const fallback = document.createElement('span')
+    fallback.setAttribute('data-drive-markdown-image-fallback', 'true')
+    fallback.setAttribute('data-drive-markdown-comment-excluded', 'true')
+    fallback.setAttribute('data-drive-markdown-image-alt', '坏图')
+    fallback.setAttribute('data-drive-image-src', '/files/broken.png')
+    wrapper.append(hiddenImg, fallback)
+    root.append(wrapper)
+
+    expect(findDriveEditorCommentImage(
+      root,
+      imageThread('image-broken', 'file:broken.png'),
+      imageProjection([image('image-broken', 0, '/files/broken.png', '坏图')]),
+      new Map(),
+    )).toBe(fallback)
+
+    // Unresolved relative image (null in imagePreviewUrls) renders fallback without <img>
+    const unresolvedRoot = document.createElement('div')
+    const unresolvedWrapper = document.createElement('span')
+    unresolvedWrapper.setAttribute('data-drive-image-wrapper', 'true')
+    const unresolvedFallback = document.createElement('span')
+    unresolvedFallback.setAttribute('data-drive-markdown-image-fallback', 'true')
+    unresolvedFallback.setAttribute('data-drive-markdown-comment-excluded', 'true')
+    unresolvedFallback.setAttribute('data-drive-markdown-image-alt', '缺失图')
+    unresolvedFallback.setAttribute('data-drive-image-src', './missing.png')
+    unresolvedWrapper.append(unresolvedFallback)
+    unresolvedRoot.append(unresolvedWrapper)
+
+    expect(findDriveEditorCommentImage(
+      unresolvedRoot,
+      imageThread('image-missing', 'relative:missing.png'),
+      imageProjection([image('image-missing', 0, './missing.png', '缺失图', 'relative:missing.png')]),
+      new Map([['./missing.png', null]]),
+    )).toBe(unresolvedFallback)
+
+    // Hidden <img> with no fallback must return null rather than anchoring at (0,0)
+    const noFallbackRoot = document.createElement('div')
+    const lonelyHidden = document.createElement('img')
+    lonelyHidden.src = '/files/broken.png'
+    lonelyHidden.alt = '孤立坏图'
+    lonelyHidden.hidden = true
+    noFallbackRoot.append(lonelyHidden)
+    expect(findDriveEditorCommentImage(
+      noFallbackRoot,
+      imageThread('image-broken', 'file:broken.png'),
+      imageProjection([image('image-broken', 0, '/files/broken.png', '孤立坏图')]),
+      new Map(),
+    )).toBeNull()
+  })
 })
 
 function imageRoot(images: readonly { readonly src: string; readonly alt: string }[]): HTMLElement {

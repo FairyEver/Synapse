@@ -1,6 +1,14 @@
-import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
-import { EditorState, Plugin, PluginKey } from '@tiptap/pm/state'
-import { Mapping } from '@tiptap/pm/transform'
+import type { Node as ProseMirrorNode, Slice } from '@tiptap/pm/model'
+import { EditorState, Plugin, PluginKey, type Transaction } from '@tiptap/pm/state'
+import {
+  AddMarkStep,
+  AddNodeMarkStep,
+  Mapping,
+  RemoveMarkStep,
+  RemoveNodeMarkStep,
+  ReplaceStep,
+  type Step,
+} from '@tiptap/pm/transform'
 import { StarterKit } from '@tiptap/starter-kit'
 import {
   Extension,
@@ -43,12 +51,20 @@ export function replaceEditorDocWithResetHistory(
     schema: viewState.schema,
     plugins: viewState.plugins,
   })
+  const selectionChanged = !viewState.selection.eq(nextState.selection)
+  const syntheticTr = nextState.tr
   editor.view.updateState(nextState)
   editor.emit('transaction', {
     editor,
-    transaction: nextState.tr,
+    transaction: syntheticTr,
     appendedTransactions: [],
   })
+  if (!editor.isDestroyed && selectionChanged) {
+    editor.emit('selectionUpdate', {
+      editor,
+      transaction: syntheticTr,
+    })
+  }
 }
 
 /**
@@ -134,7 +150,8 @@ const RAW_MARKDOWN_INLINE_KINDS = new Set<RawMarkdownInlineKind>([
   'markdown',
 ])
 
-const UNSAFE_IMAGE_SCHEME_RE = /^(?:javascript|vbscript|data:text\/)/iu
+const UNSAFE_IMAGE_SCHEME_RE = /^(?:javascript|vbscript|data|blob):/iu
+const POSITIVE_INT_DIMENSION_RE = /^[1-9]\d*$/u
 
 function normalizeTableTextAlign(value: unknown): DriveTableTextAlign {
   if (value === 'left' || value === 'center' || value === 'right') return value
@@ -147,32 +164,44 @@ function parseTableTextAlignFromElement(element: HTMLElement): DriveTableTextAli
   return normalizeTableTextAlign(styleAlign || attrAlign)
 }
 
-function sanitizeDriveImageSrc(value: unknown): string | null {
+/**
+ * Sanitizes image `src` attributes on `driveImage`, rejecting `javascript:`, `vbscript:`,
+ * `data:`, and `blob:` schemes even when obfuscated with whitespace or control characters.
+ */
+export function sanitizeDriveImageSrc(value: unknown): string | null {
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
   if (!trimmed) return null
-  // Strip ASCII control characters and whitespace before scheme inspection to prevent obfuscated javascript:/vbscript: URIs.
+  // Strip ASCII control characters and whitespace before scheme inspection to prevent obfuscated unsafe URIs.
   const normalizedSchemeCheck = trimmed.replace(/[\u0000-\u0020]+/gu, '')
   if (UNSAFE_IMAGE_SCHEME_RE.test(normalizedSchemeCheck)) return null
   return trimmed
 }
 
-function parseImageDimensionAttr(value: string | null): number | string | null {
-  if (!value) return null
-  const trimmed = value.trim()
-  if (!trimmed) return null
-  if (/^\d+$/u.test(trimmed)) return Number.parseInt(trimmed, 10)
-  return trimmed
+/**
+ * Parses a strictly positive integer image dimension from a number or numeric string,
+ * rejecting `<= 0`, non-integer, or non-numeric values consistently across schema & codec.
+ */
+export function parsePositiveImageDimension(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value > 0 ? value : null
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (!POSITIVE_INT_DIMENSION_RE.test(trimmed)) return null
+    const parsed = Number.parseInt(trimmed, 10)
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null
+  }
+  return null
+}
+
+function parseImageDimensionAttr(value: string | null): number | null {
+  return parsePositiveImageDimension(value)
 }
 
 function formatImageDimensionAttr(key: 'width' | 'height', value: unknown): Record<string, string> {
-  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-    return { [key]: String(value) }
-  }
-  if (typeof value === 'string' && value.trim().length > 0) {
-    return { [key]: value.trim() }
-  }
-  return {}
+  const parsed = parsePositiveImageDimension(value)
+  return parsed !== null ? { [key]: String(parsed) } : {}
 }
 
 function isDriveSourceMeta(value: unknown): value is DriveSourceMeta {
@@ -393,7 +422,16 @@ const DriveImageExtension = Image.extend<DriveImageOptions>({
         tag: this.options.allowBase64 ? 'img[src]' : 'img[src]:not([src^="data:"])',
         getAttrs: (element) => {
           if (!(element instanceof HTMLElement)) return false
-          return sanitizeDriveImageSrc(element.getAttribute('src')) ? null : false
+          const rawSrc = element.getAttribute('src')
+          const sanitized = sanitizeDriveImageSrc(rawSrc)
+          if (!sanitized) return false
+          if (
+            !this.options.allowBase64
+            && /^data:/iu.test(sanitized.replace(/[\u0000-\u0020]+/gu, ''))
+          ) {
+            return false
+          }
+          return null
         },
       },
     ]
@@ -587,6 +625,50 @@ function pickKeeperCandidate(
   return candidates.find((candidate) => candidate.pos === mappedStartPos) ?? candidates[0]
 }
 
+const cleanContainerNodes = new WeakSet<ProseMirrorNode>()
+
+function isInlineOnlySlice(slice: Slice): boolean {
+  if (slice.openStart !== 0 || slice.openEnd !== 0) return false
+  for (let i = 0; i < slice.content.childCount; i++) {
+    if (!slice.content.child(i).isInline) return false
+  }
+  return true
+}
+
+function isMarkStep(step: Step): boolean {
+  return (
+    step instanceof AddMarkStep
+    || step instanceof RemoveMarkStep
+    || step instanceof AddNodeMarkStep
+    || step instanceof RemoveNodeMarkStep
+  )
+}
+
+function isTextblockInlineOnlyEdit(
+  transactions: readonly Transaction[],
+  oldState: EditorState,
+  newState: EditorState,
+): boolean {
+  if (newState.doc.childCount !== oldState.doc.childCount) return false
+  for (const tr of transactions) {
+    if (!tr.docChanged) continue
+    if (tr.steps.length === 0) return false
+    for (let i = 0; i < tr.steps.length; i++) {
+      const step = tr.steps[i]
+      if (isMarkStep(step)) continue
+      if (!(step instanceof ReplaceStep)) return false
+      if (!isInlineOnlySlice(step.slice)) return false
+      const docBeforeStep = tr.docs[i]
+      if (!docBeforeStep) return false
+      if (step.from < 0 || step.to > docBeforeStep.content.size) return false
+      const $from = docBeforeStep.resolve(step.from)
+      const $to = docBeforeStep.resolve(step.to)
+      if (!$from.sameParent($to) || !$from.parent.isTextblock) return false
+    }
+  }
+  return true
+}
+
 const SourceMetaExtension = Extension.create({
   name: 'driveSourceMeta',
   addGlobalAttributes() {
@@ -609,14 +691,7 @@ const SourceMetaExtension = Extension.create({
         key: SOURCE_META_PLUGIN_KEY,
         appendTransaction: (transactions, oldState, newState) => {
           if (!transactions.some((tr) => tr.docChanged)) return null
-
-          const oldBlocksById = new Map<string, TopLevelCandidate>()
-          oldState.doc.forEach((node, offset) => {
-            const meta = node.attrs.__sourceMeta
-            if (isDriveSourceMeta(meta) && !oldBlocksById.has(meta.id)) {
-              oldBlocksById.set(meta.id, { pos: offset, node })
-            }
-          })
+          if (isTextblockInlineOnlyEdit(transactions, oldState, newState)) return null
 
           const candidatesById = new Map<string, TopLevelCandidate[]>()
           const clearTargets: TopLevelCandidate[] = []
@@ -632,13 +707,22 @@ const SourceMetaExtension = Extension.create({
             }
 
             // Nested blocks inside containers (e.g. wrapped into blockquote/list) must not carry stale top-level metadata.
-            if (!node.isTextblock && node.childCount > 0) {
+            if (!node.isTextblock && node.childCount > 0 && !cleanContainerNodes.has(node)) {
               const contentBasePos = offset + 1
+              let foundNestedMeta = false
               node.descendants((child, relativePos) => {
                 if (child.attrs.__sourceMeta !== undefined && child.attrs.__sourceMeta !== null) {
+                  foundNestedMeta = true
                   clearTargets.push({ pos: contentBasePos + relativePos, node: child })
                 }
+                if (!child.isTextblock && child.childCount > 0 && cleanContainerNodes.has(child)) {
+                  return false
+                }
+                return undefined
               })
+              if (!foundNestedMeta) {
+                cleanContainerNodes.add(node)
+              }
             }
           })
 
@@ -651,6 +735,14 @@ const SourceMetaExtension = Extension.create({
           }
 
           if (hasDuplicateIds) {
+            const oldBlocksById = new Map<string, TopLevelCandidate>()
+            oldState.doc.forEach((node, offset) => {
+              const meta = node.attrs.__sourceMeta
+              if (isDriveSourceMeta(meta) && !oldBlocksById.has(meta.id)) {
+                oldBlocksById.set(meta.id, { pos: offset, node })
+              }
+            })
+
             const combinedMapping = new Mapping()
             for (const tr of transactions) {
               combinedMapping.appendMapping(tr.mapping)
@@ -669,6 +761,9 @@ const SourceMetaExtension = Extension.create({
           if (clearTargets.length === 0) return null
 
           const nextTr = newState.tr
+          if (transactions.every((tr) => tr.getMeta('addToHistory') === false)) {
+            nextTr.setMeta('addToHistory', false)
+          }
           for (const target of clearTargets) {
             nextTr.setNodeMarkup(target.pos, undefined, {
               ...target.node.attrs,

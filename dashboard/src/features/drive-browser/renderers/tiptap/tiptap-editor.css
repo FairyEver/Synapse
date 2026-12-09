@@ -234,7 +234,7 @@
   margin: 0;
   max-width: none;
   min-width: 100%;
-  width: max-content;
+  width: 100%;
 }
 
 .drive-tiptap-content.drive-tiptap-content :is(th, td):not([data-tool-cell]) {

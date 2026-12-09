@@ -35,6 +35,7 @@ export function useDriveDocumentEditorLifecycle({
   telemetryComponent,
   onReplaceValue,
   replaceInitialValue = false,
+  getLiveValue,
 }: {
   readonly itemId: string
   readonly initialText: string
@@ -47,14 +48,18 @@ export function useDriveDocumentEditorLifecycle({
     reason: DriveDocumentEditorReplaceReason
   ) => string | void
   readonly replaceInitialValue?: boolean
+  readonly getLiveValue?: () => string
 }) {
   const savedValueRef = useRef(initialText)
   const valueRef = useRef(initialText)
   const pendingSaveRef = useRef<DriveDocumentSaveAttempt | null>(null)
   const operationInFlightRef = useRef<'save' | 'reload' | null>(null)
+  const activeItemSessionRef = useRef(0)
   const externalSourceRef = useRef({ itemId, currentVersionId, initialText })
   const onReplaceValueRef = useRef(onReplaceValue)
   onReplaceValueRef.current = onReplaceValue
+  const getLiveValueRef = useRef(getLiveValue)
+  getLiveValueRef.current = getLiveValue
   const [value, setValue] = useState(initialText)
   const [dirty, setDirty] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -67,8 +72,25 @@ export function useDriveDocumentEditorLifecycle({
     itemId,
     initialText
   )
+  useEffect(() => {
+    activeItemSessionRef.current += 1
+    operationInFlightRef.current = null
+    return () => {
+      activeItemSessionRef.current += 1
+      operationInFlightRef.current = null
+    }
+  }, [itemId])
+  const readLiveValue = useCallback(() => {
+    if (getLiveValueRef.current) {
+      const liveValue = getLiveValueRef.current()
+      valueRef.current = liveValue
+      return liveValue
+    }
+    return valueRef.current
+  }, [])
   const applyReplacement = useCallback(
     (nextValue: string, reason: DriveDocumentEditorReplaceReason) => {
+      pendingSaveRef.current = null
       valueRef.current = nextValue
       savedValueRef.current = nextValue
       const appliedValue =
@@ -88,12 +110,23 @@ export function useDriveDocumentEditorLifecycle({
       previousSource.currentVersionId !== currentVersionId ||
       previousSource.initialText !== initialText
     externalSourceRef.current = { itemId, currentVersionId, initialText }
-    savedValueRef.current = initialText
-    if (saveAcknowledged) {
-      setDirty(valueRef.current !== initialText)
-      return
+    if (previousSource.itemId !== itemId) {
+      pendingSaveRef.current = null
     }
     if (!sourceChanged && !replaceInitialValue) return
+    savedValueRef.current = initialText
+    if (
+      isDriveDocumentSaveAcknowledged(
+        pendingSaveRef.current,
+        itemId,
+        initialText
+      )
+    ) {
+      pendingSaveRef.current = null
+      const liveValue = readLiveValue()
+      setDirty(liveValue !== initialText)
+      return
+    }
     applyReplacement(initialText, 'external')
     setError(null)
     setConflictOpen(false)
@@ -103,13 +136,16 @@ export function useDriveDocumentEditorLifecycle({
     currentVersionId,
     initialText,
     itemId,
+    readLiveValue,
     replaceInitialValue,
-    saveAcknowledged,
   ])
   const updateValue = useCallback((nextValue: string) => {
     valueRef.current = nextValue
     setValue(nextValue)
     setDirty(nextValue !== savedValueRef.current)
+  }, [])
+  const setDirtyState = useCallback((nextDirty: boolean) => {
+    setDirty((current) => (current === nextDirty ? current : nextDirty))
   }, [])
   const acceptValue = useCallback((nextValue: string) => {
     valueRef.current = nextValue
@@ -135,13 +171,14 @@ export function useDriveDocumentEditorLifecycle({
         !editContext
       )
         return
+      const sessionAtStart = activeItemSessionRef.current
       const finishTracking = startDriveOperation(
         'web.drive.editor.save',
         telemetryComponent
       )
       operationInFlightRef.current = 'save'
       setError(null)
-      const submittedValue = valueRef.current
+      const submittedValue = readLiveValue()
       const prepared = prepare?.(submittedValue) ?? { text: submittedValue }
       const savedValue = prepared.savedValue ?? prepared.text
       const saveAttempt = {
@@ -149,39 +186,73 @@ export function useDriveDocumentEditorLifecycle({
         initialText: prepared.acknowledgedText ?? savedValue,
       }
       pendingSaveRef.current = saveAttempt
+      let savedOnServer = false
       try {
         const result = await saveDriveDocumentText(
           editContext,
           prepared.text,
           currentVersionId
         )
+        if (activeItemSessionRef.current !== sessionAtStart) {
+          finishTracking('cancelled')
+          return
+        }
         if (result === 'conflict') {
+          if (pendingSaveRef.current === saveAttempt) {
+            pendingSaveRef.current = null
+          }
           finishTracking('failure')
+          setValue(readLiveValue())
           setConflictOpen(true)
           return
         }
+        savedOnServer = true
+        const liveValue = readLiveValue()
         if (
           savedValue !== submittedValue &&
-          valueRef.current === submittedValue
+          liveValue === submittedValue
         ) {
-          valueRef.current =
+          const appliedSavedValue =
             onReplaceValueRef.current?.(savedValue, 'save') ?? savedValue
-          setValue(valueRef.current)
+          valueRef.current = appliedSavedValue
+          setValue(appliedSavedValue)
+        } else if (getLiveValueRef.current) {
+          setValue(liveValue)
         }
         savedValueRef.current = savedValue
         setDirty(valueRef.current !== savedValue)
         await onSaved?.()
+        if (activeItemSessionRef.current !== sessionAtStart) {
+          finishTracking('cancelled')
+          return
+        }
         finishTracking('success')
       } catch (saveError) {
+        if (activeItemSessionRef.current !== sessionAtStart) {
+          finishTracking('cancelled')
+          return
+        }
         finishTracking('failure')
         setError(driveDocumentEditorErrorMessage(saveError, '保存失败。'))
       } finally {
-        if (pendingSaveRef.current === saveAttempt)
-          pendingSaveRef.current = null
-        operationInFlightRef.current = null
+        if (!savedOnServer || activeItemSessionRef.current !== sessionAtStart) {
+          if (pendingSaveRef.current === saveAttempt) {
+            pendingSaveRef.current = null
+          }
+        }
+        if (activeItemSessionRef.current === sessionAtStart) {
+          operationInFlightRef.current = null
+        }
       }
     },
-    [canSave, currentVersionId, editContext, itemId, telemetryComponent]
+    [
+      canSave,
+      currentVersionId,
+      editContext,
+      itemId,
+      readLiveValue,
+      telemetryComponent,
+    ]
   )
   const reload = useCallback(async () => {
     if (
@@ -191,6 +262,7 @@ export function useDriveDocumentEditorLifecycle({
       operationInFlightRef.current
     )
       return
+    const sessionAtStart = activeItemSessionRef.current
     const finishTracking = startDriveOperation(
       'web.drive.editor.reload',
       telemetryComponent
@@ -199,24 +271,37 @@ export function useDriveDocumentEditorLifecycle({
     setError(null)
     try {
       const nextText = await reloadDriveDocumentText(editContext)
+      if (activeItemSessionRef.current !== sessionAtStart) {
+        finishTracking('cancelled')
+        return
+      }
       applyReplacement(nextText, 'reload')
       setConflictOpen(false)
       setReloadConfirmOpen(false)
       finishTracking('success')
     } catch (reloadError) {
+      if (activeItemSessionRef.current !== sessionAtStart) {
+        finishTracking('cancelled')
+        return
+      }
       finishTracking('failure')
       setError(driveDocumentEditorErrorMessage(reloadError, '重新加载失败。'))
     } finally {
-      operationInFlightRef.current = null
+      if (activeItemSessionRef.current === sessionAtStart) {
+        operationInFlightRef.current = null
+      }
     }
   }, [applyReplacement, editContext, telemetryComponent])
   const requestReload = useCallback(() => {
     if (dirty) {
+      if (getLiveValueRef.current) {
+        setValue(readLiveValue())
+      }
       setReloadConfirmOpen(true)
       return
     }
     void reload()
-  }, [dirty, reload])
+  }, [dirty, readLiveValue, reload])
   return {
     value,
     valueRef,
@@ -230,6 +315,7 @@ export function useDriveDocumentEditorLifecycle({
     setReloadConfirmOpen,
     canSave,
     updateValue,
+    setDirtyState,
     acceptValue,
     replaceValueWithoutDirtyChange,
     save,

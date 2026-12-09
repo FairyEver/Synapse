@@ -701,4 +701,372 @@ describe('tiptap-markdown-codec', () => {
       expect(exported).toBe(`${input}。`)
     })
   })
+
+  describe('fix batch A: ReDoS, BOM, HTML/autolink escaping, table pipe safety, image sanitization & dimensions', () => {
+    it('parses adversarial <img> whitespace and dangling ![a patterns in linear time (<100ms)', () => {
+      const adversarialImg = `<img${' '.repeat(1000)}<br>`
+      const adversarialRefs = '![a'.repeat(5000)
+      const adversarialRefsWithTrailer = `${'![a'.repeat(5000)}]`
+
+      const imgStarted = performance.now()
+      const parsedImg = parseMarkdownToTipTapDoc(adversarialImg, schema)
+      const imgElapsedMs = performance.now() - imgStarted
+      parsedImg.doc.check()
+      expect(imgElapsedMs).toBeLessThan(100)
+
+      const refsStarted = performance.now()
+      const parsedRefs = parseMarkdownToTipTapDoc(adversarialRefs, schema)
+      const refsElapsedMs = performance.now() - refsStarted
+      parsedRefs.doc.check()
+      expect(refsElapsedMs).toBeLessThan(100)
+
+      const trailerStarted = performance.now()
+      const parsedTrailer = parseMarkdownToTipTapDoc(adversarialRefsWithTrailer, schema)
+      const trailerElapsedMs = performance.now() - trailerStarted
+      parsedTrailer.doc.check()
+      expect(trailerElapsedMs).toBeLessThan(100)
+
+      const pasteStarted = performance.now()
+      const pastedRefs = parsePastedMarkdownFragment(adversarialRefs, schema)
+      const pasteElapsedMs = performance.now() - pasteStarted
+      expect(pastedRefs).toBeNull()
+      expect(pasteElapsedMs).toBeLessThan(100)
+
+      // Also verify multi-line dangling ref scanner does not backtrack quadratically
+      const multiStarted = performance.now()
+      const parsedMulti = parseMarkdownToTipTapDoc(`${'![a][\n'.repeat(200)}]`, schema)
+      parsedMulti.doc.check()
+      expect(performance.now() - multiStarted).toBeLessThan(100)
+    })
+
+    it('preserves UTF-8 BOM without off-by-1 sourceSlice truncation on untouched blocks', () => {
+      const original = '\uFEFF# Title\n\nParagraph one\n\nParagraph two\n'
+      const parsed = parseMarkdownToTipTapDoc(original, schema)
+      parsed.doc.check()
+      expect(parsed.context.hasBom).toBe(true)
+
+      const editor = createEditor(parsed.doc.toJSON())
+      // Edit block 2 ("Paragraph two")
+      let targetEnd = -1
+      editor.state.doc.descendants((node, pos) => {
+        if (node.isText && node.text === 'Paragraph two') {
+          targetEnd = pos + node.text.length
+          return false
+        }
+        return undefined
+      })
+      expect(targetEnd).toBeGreaterThan(0)
+      editor.commands.insertContentAt(targetEnd, ' edited')
+
+      const exported = serializeTipTapDocToMarkdown(editor.state.doc, parsed.context, {
+        docChanged: true,
+      })
+      expect(exported).toBe('\uFEFF# Title\n\nParagraph one\n\nParagraph two edited\n')
+      expect(
+        serializeTipTapDocToMarkdown(parsed.doc, parsed.context, { docChanged: false }),
+      ).toBe(original)
+    })
+
+    it('escapes unclosed CommonMark HTML block openers without breaking generics/comparisons or swallowing later paragraphs', () => {
+      const editor = createEditor({
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [{ type: 'text', text: '<!-- todo' }],
+          },
+          {
+            type: 'paragraph',
+            content: [{ type: 'text', text: '<!-- todo >' }],
+          },
+          {
+            type: 'paragraph',
+            content: [{ type: 'text', text: '<script src=x' }],
+          },
+          {
+            type: 'paragraph',
+            content: [{ type: 'text', text: '<div class=a' }],
+          },
+          {
+            type: 'paragraph',
+            content: [{ type: 'text', text: '<?php echo 1' }],
+          },
+          {
+            type: 'paragraph',
+            content: [{ type: 'text', text: '<!DOCTYPE html' }],
+          },
+          {
+            type: 'paragraph',
+            content: [{ type: 'text', text: '<![CDATA[unclosed' }],
+          },
+          {
+            type: 'paragraph',
+            content: [{ type: 'text', text: 'Safe trailing <OrderDTO>, <Callout>, <= 1000, a < b' }],
+          },
+        ],
+      })
+
+      const emptyCtx = parseMarkdownToTipTapDoc('', schema).context
+      const exported = serializeTipTapDocToMarkdown(editor.state.doc, emptyCtx, { docChanged: true })
+
+      expect(exported).toContain('\\<!-- todo')
+      expect(exported).toContain('\\<!-- todo >')
+      expect(exported).toContain('\\<script src=x')
+      expect(exported).toContain('\\<div class=a')
+      expect(exported).toContain('\\<?php echo 1')
+      expect(exported).toContain('\\<!DOCTYPE html')
+      expect(exported).toContain('\\<!\\[CDATA\\[unclosed')
+      expect(exported).toContain('Safe trailing <OrderDTO>, <Callout>, <= 1000, a < b')
+      expect(exported).not.toContain('\\<OrderDTO>')
+      expect(exported).not.toContain('\\<Callout>')
+
+      const reopened = parseMarkdownToTipTapDoc(exported, schema)
+      reopened.doc.check()
+      expect(reopened.doc.childCount).toBe(8)
+      expect(reopened.doc.child(7).type.name).toBe('paragraph')
+      expect(reopened.doc.child(7).textContent).toBe('Safe trailing <OrderDTO>, <Callout>, <= 1000, a < b')
+    })
+
+    it('escapes literal <url>, <email>, and CDATA in text nodes so they never become active links or HTML on reparse', () => {
+      const editor = createEditor({
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              { type: 'text', text: 'Literal <https://example.com> and <user@example.com> and <![CDATA[raw]]>' },
+            ],
+          },
+        ],
+      })
+
+      const emptyCtx = parseMarkdownToTipTapDoc('', schema).context
+      const exported = serializeTipTapDocToMarkdown(editor.state.doc, emptyCtx, { docChanged: true })
+      expect(exported).toContain('\\<https')
+      expect(exported).toContain('\\<user')
+      expect(exported).toContain('\\<!\\[CDATA\\[raw]]>')
+
+      const reopened = parseMarkdownToTipTapDoc(exported, schema)
+      reopened.doc.check()
+      let hasLinkMark = false
+      let hasRawNode = false
+      reopened.doc.descendants((node) => {
+        if (node.marks.some((mark) => mark.type.name === 'link')) hasLinkMark = true
+        if (node.type.name === 'rawMarkdownInline' || node.type.name === 'rawMarkdownBlock') {
+          hasRawNode = true
+        }
+      })
+      expect(hasLinkMark).toBe(false)
+      expect(hasRawNode).toBe(false)
+      expect(reopened.doc.child(0).textContent).toBe(
+        'Literal <https://example.com> and <user@example.com> and <![CDATA[raw]]>',
+      )
+    })
+
+    it('keeps table columns intact when cells contain img alt |, raw html/comments with |, or inlineCode with \\|', () => {
+      const editor = createEditor({
+        type: 'doc',
+        content: [
+          {
+            type: 'table',
+            content: [
+              {
+                type: 'tableRow',
+                content: [
+                  { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Item' }] }] },
+                  { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Next' }] }] },
+                ],
+              },
+              {
+                type: 'tableRow',
+                content: [
+                  {
+                    type: 'tableCell',
+                    content: [
+                      {
+                        type: 'paragraph',
+                        content: [
+                          {
+                            type: 'driveImage',
+                            attrs: {
+                              src: './a.png',
+                              alt: 'a | b',
+                              width: 120,
+                              rawHtmlTag: '<img src="./a.png" alt="a | b" width="120">',
+                            },
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                  { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'ok-img' }] }] },
+                ],
+              },
+              {
+                type: 'tableRow',
+                content: [
+                  {
+                    type: 'tableCell',
+                    content: [
+                      {
+                        type: 'paragraph',
+                        content: [
+                          { type: 'rawMarkdownInline', attrs: { kind: 'html', raw: '<span>a | b</span>' } },
+                          { type: 'text', text: ' ' },
+                          { type: 'htmlCommentInline', attrs: { raw: '<!-- a | b -->' } },
+                          { type: 'text', text: ' ' },
+                          { type: 'htmlCommentInline', attrs: { raw: '<!-- already \\| escaped -->' } },
+                        ],
+                      },
+                    ],
+                  },
+                  { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'ok-html' }] }] },
+                ],
+              },
+              {
+                type: 'tableRow',
+                content: [
+                  {
+                    type: 'tableCell',
+                    content: [
+                      {
+                        type: 'paragraph',
+                        content: [{ type: 'text', text: 'a \\| b', marks: [{ type: 'code' }] }],
+                      },
+                    ],
+                  },
+                  { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'ok-code' }] }] },
+                ],
+              },
+            ],
+          },
+        ],
+      })
+
+      const emptyCtx = parseMarkdownToTipTapDoc('', schema).context
+      const exported = serializeTipTapDocToMarkdown(editor.state.doc, emptyCtx, { docChanged: true })
+
+      expect(exported).toContain('alt="a &#124; b"')
+      expect(exported).toContain('<span>a \\| b</span>')
+      expect(exported).toContain('<!-- a \\| b -->')
+      expect(exported).toContain('<!-- already \\| escaped -->')
+      expect(exported).not.toContain('<!-- already \\\\| escaped -->')
+      expect(exported).toContain('<code>a &#92;&#124; b</code>')
+      expect(exported).not.toContain('`a \\\\| b`')
+
+      const reopened = parseMarkdownToTipTapDoc(exported, schema)
+      reopened.doc.check()
+      const table = reopened.doc.child(0)
+      expect(table.type.name).toBe('table')
+      expect(table.childCount).toBe(4)
+      for (let r = 0; r < table.childCount; r++) {
+        expect(table.child(r).childCount).toBe(2)
+      }
+      expect(table.child(1).child(0).child(0).child(0).type.name).toBe('driveImage')
+      expect(table.child(1).child(0).child(0).child(0).attrs.alt).toBe('a | b')
+      expect(table.child(1).child(1).textContent).toBe('ok-img')
+      expect(table.child(2).child(1).textContent).toBe('ok-html')
+      expect(table.child(3).child(1).textContent).toBe('ok-code')
+    })
+
+    it('handles numeric/string driveImage dimensions consistently and rejects <= 0', () => {
+      const editor = createEditor({
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              { type: 'driveImage', attrs: { src: './str.png', alt: 's', width: '320', height: '180' } },
+              { type: 'text', text: ' ' },
+              { type: 'driveImage', attrs: { src: './num.png', alt: 'n', width: 240 } },
+              { type: 'text', text: ' ' },
+              { type: 'driveImage', attrs: { src: './zero.png', alt: 'z', width: 0, height: -5 } },
+              { type: 'text', text: ' ' },
+              {
+                type: 'driveImage',
+                attrs: {
+                  src: './neg.png',
+                  alt: 'neg',
+                  width: '-5',
+                  rawHtmlTag: '<img src="./neg.png" width="120" alt="neg">',
+                },
+              },
+            ],
+          },
+        ],
+      })
+
+      const emptyCtx = parseMarkdownToTipTapDoc('', schema).context
+      const exported = serializeTipTapDocToMarkdown(editor.state.doc, emptyCtx, { docChanged: true })
+      expect(exported).toContain('<img src="./str.png" alt="s" width="320" height="180">')
+      expect(exported).toContain('<img src="./num.png" alt="n" width="240">')
+      expect(exported).toContain('![z](./zero.png)')
+      expect(exported).toContain('![neg](./neg.png)')
+      expect(exported).not.toContain('width="0"')
+      expect(exported).not.toContain('width="-5"')
+    })
+
+    it('does not prepend horizontal spaces to dirty blocks in whitespace-only docs', () => {
+      for (const blank of ['    ', '\t', '\n    ']) {
+        const parsed = parseMarkdownToTipTapDoc(blank, schema)
+        expect(parsed.context.originalTopLevelIds).toEqual([])
+        const headingDoc = schema.nodes.doc.create(null, [
+          schema.nodes.heading.create({ level: 1 }, [schema.text('Title')]),
+        ])
+        const exported = serializeTipTapDocToMarkdown(headingDoc, parsed.context, { docChanged: true })
+        const expected = blank.includes('\n') ? '\n# Title' : '# Title'
+        expect(exported).toBe(expected)
+
+        const reopened = parseMarkdownToTipTapDoc(exported, schema)
+        expect(reopened.doc.child(0).type.name).toBe('heading')
+        expect(reopened.doc.child(0).textContent).toBe('Title')
+      }
+
+      // Leading blank newlines (without trailing horizontal indent) remain preserved
+      const leadingNewlines = parseMarkdownToTipTapDoc('\n\n', schema)
+      const headingDoc = schema.nodes.doc.create(null, [
+        schema.nodes.heading.create({ level: 1 }, [schema.text('Title')]),
+      ])
+      expect(serializeTipTapDocToMarkdown(headingDoc, leadingNewlines.context, { docChanged: true })).toBe(
+        '\n\n# Title\n',
+      )
+    })
+
+    it('blocks data: and blob: image URLs in markdown parsing and paste fragments while keeping http/https/relative/urn', () => {
+      const markdownSamples = [
+        '![svg](data:image/svg+xml,<svg/>)',
+        '![upper](DATA:image/png;base64,iVBORw0KGgo=)',
+        '![blob](blob:https://example.com/uuid)',
+        '<img src="data:image/svg+xml,<svg/>" alt="svg">',
+        '<img src=" data:image/png;base64,abc" alt="spaced">',
+        '<img src="blob:https://example.com/uuid" alt="blob">',
+        '![ref][bad]\n\n[bad]: data:image/svg+xml,<svg/>',
+      ]
+
+      for (const sample of markdownSamples) {
+        const parsed = parseMarkdownToTipTapDoc(sample, schema)
+        parsed.doc.check()
+        parsed.doc.descendants((node) => {
+          expect(node.type.name).not.toBe('driveImage')
+        })
+
+        const pasted = parsePastedMarkdownFragment(sample, schema)
+        pasted?.content.descendants((node) => {
+          expect(node.type.name).not.toBe('driveImage')
+        })
+      }
+
+      const safeMarkdown = '![rel](./data.png) ![upload](urn:drive-image-upload:temp-1) ![web](https://example.com/a.png)'
+      const safeParsed = parseMarkdownToTipTapDoc(safeMarkdown, schema)
+      const imageSrcs: string[] = []
+      safeParsed.doc.descendants((node) => {
+        if (node.type.name === 'driveImage') imageSrcs.push(String(node.attrs.src))
+      })
+      expect(imageSrcs).toEqual([
+        './data.png',
+        'urn:drive-image-upload:temp-1',
+        'https://example.com/a.png',
+      ])
+    })
+  })
 })

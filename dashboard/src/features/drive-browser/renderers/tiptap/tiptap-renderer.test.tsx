@@ -46,12 +46,17 @@ const annotationsMock = vi.hoisted(() => ({
 }))
 
 const commentsHookSpy = vi.hoisted(() => ({
+  renderCount: 0,
   lastArgs: null as Record<string, unknown> | null,
   lastController: null as {
     readonly sourceMode: boolean
     readonly setCodeBlockTextReader: (reader: unknown) => void
   } | null,
   capturedReaders: [] as unknown[],
+}))
+
+const codecSpy = vi.hoisted(() => ({
+  serializeCount: 0,
 }))
 
 vi.mock('../../use-drive-annotations', () => ({
@@ -113,11 +118,25 @@ vi.mock('../markdown-mermaid-renderer', async (importOriginal) => {
   }
 })
 
+vi.mock('./tiptap-markdown-codec', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./tiptap-markdown-codec')>()
+  return {
+    ...actual,
+    serializeTipTapDocToMarkdown: (
+      ...args: Parameters<typeof actual.serializeTipTapDocToMarkdown>
+    ) => {
+      codecSpy.serializeCount += 1
+      return actual.serializeTipTapDocToMarkdown(...args)
+    },
+  }
+})
+
 vi.mock('../drive-document-editor-comments', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../drive-document-editor-comments')>()
   return {
     ...actual,
     useDriveDocumentEditorComments: (args: Parameters<typeof actual.useDriveDocumentEditorComments>[0]) => {
+      commentsHookSpy.renderCount += 1
       commentsHookSpy.lastArgs = args as unknown as Record<string, unknown>
       const controller = actual.useDriveDocumentEditorComments(args)
       const originalSetter = controller.setCodeBlockTextReader
@@ -172,9 +191,11 @@ beforeEach(() => {
   annotationsMock.loading = false
   annotationsMock.error = null
   layoutModeMock.value = 'regular'
+  commentsHookSpy.renderCount = 0
   commentsHookSpy.lastArgs = null
   commentsHookSpy.lastController = null
   commentsHookSpy.capturedReaders = []
+  codecSpy.serializeCount = 0
 })
 
 afterEach(async () => {
@@ -978,6 +999,312 @@ describe('DriveTipTapRenderer', () => {
     const hrefField = hrefInput.parentElement?.closest('[data-invalid="true"]')
     expect(hrefField).not.toBeNull()
     expect(hrefField?.querySelector('.field-error')?.textContent).toBe('不支持该链接协议。')
+  })
+
+  it('preserves toolbar, paste, and drop image uploads that resolve after switching to source mode', async () => {
+    let resolveToolbarUpload!: (dto: DriveHostedDocumentImageDto) => void
+    let resolvePasteUpload!: (dto: DriveHostedDocumentImageDto) => void
+    let resolveDropUpload!: (dto: DriveHostedDocumentImageDto) => void
+    const toolbarPromise = new Promise<DriveHostedDocumentImageDto>((resolve) => {
+      resolveToolbarUpload = resolve
+    })
+    const pastePromise = new Promise<DriveHostedDocumentImageDto>((resolve) => {
+      resolvePasteUpload = resolve
+    })
+    const dropPromise = new Promise<DriveHostedDocumentImageDto>((resolve) => {
+      resolveDropUpload = resolve
+    })
+    vi.spyOn(driveBrowserApi, 'uploadHostedDocumentImage')
+      .mockReturnValueOnce(toolbarPromise)
+      .mockReturnValueOnce(pastePromise)
+      .mockReturnValueOnce(dropPromise)
+
+    renderRenderer({
+      preview: { ...basePreview(), text: '# 标题' },
+      edit: editable(),
+    })
+    await flushOutlineFrame()
+
+    // 1. Toolbar image upload resolving after user switches to source mode
+    await selectImage(new File(['img1'], 'toolbar-src.png', { type: 'image/png' }))
+    await click(buttonWithText('源码'))
+    await inputSourceValue('# 标题\n\n源码补充段落')
+
+    await act(async () => {
+      resolveToolbarUpload(createHostedImage({ url: '/object/img_toolbar_src' }))
+      await toolbarPromise
+      await Promise.resolve()
+    })
+
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+    expect(sourceTextarea().value).toBe(
+      '# 标题\n\n源码补充段落\n\n![toolbar-src](/object/img_toolbar_src)',
+    )
+    expect(toolbarHost()?.dataset.unsaved).toBe('true')
+
+    // Switch back to rich-text -> toolbar image renders cleanly
+    await click(buttonWithText('富文本'))
+    await flushOutlineFrame()
+    expect(
+      document.querySelector('.drive-tiptap-content img[src="/object/img_toolbar_src"]'),
+    ).not.toBeNull()
+
+    // 2. Pure-image paste resolving after switching to source mode
+    const pasteFile = new File(['img2'], 'paste-src.png', { type: 'image/png' })
+    await act(async () => {
+      const event = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'clipboardData', {
+        configurable: true,
+        value: {
+          getData: () => '',
+          items: [{ type: 'image/png', kind: 'file', getAsFile: () => pasteFile }],
+          files: [pasteFile],
+        },
+      })
+      document.querySelector('.drive-tiptap-content')?.dispatchEvent(event)
+      await Promise.resolve()
+    })
+    await click(buttonWithText('源码'))
+
+    await act(async () => {
+      resolvePasteUpload(createHostedImage({ url: '/object/img_paste_src' }))
+      await pastePromise
+      await Promise.resolve()
+    })
+
+    expect(sourceTextarea().value).toContain('![paste-src](/object/img_paste_src)')
+    expect(sourceTextarea().value).toContain('/object/img_toolbar_src')
+
+    // 3. Drop image upload resolving after switching to source mode
+    await click(buttonWithText('富文本'))
+    await flushOutlineFrame()
+    const dropFile = new File(['img3'], 'drop-src.png', { type: 'image/png' })
+    const originalElementFromPoint = Object.getOwnPropertyDescriptor(
+      document,
+      'elementFromPoint',
+    )
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: () => null,
+    })
+    try {
+      await act(async () => {
+        const event = new Event('drop', { bubbles: true, cancelable: true })
+        Object.defineProperty(event, 'clientX', { configurable: true, value: 0 })
+        Object.defineProperty(event, 'clientY', { configurable: true, value: 0 })
+        Object.defineProperty(event, 'dataTransfer', {
+          configurable: true,
+          value: {
+            getData: () => '',
+            files: [dropFile],
+          },
+        })
+        document.querySelector('.drive-tiptap-content')?.dispatchEvent(event)
+        await Promise.resolve()
+      })
+    } finally {
+      if (originalElementFromPoint) {
+        Object.defineProperty(document, 'elementFromPoint', originalElementFromPoint)
+      } else {
+        delete (document as { elementFromPoint?: unknown }).elementFromPoint
+      }
+    }
+    await click(buttonWithText('源码'))
+
+    await act(async () => {
+      resolveDropUpload(createHostedImage({ url: '/object/img_drop_src' }))
+      await dropPromise
+      await Promise.resolve()
+    })
+
+    expect(sourceTextarea().value).toContain('![drop-src](/object/img_drop_src)')
+    expect(toolbarHost()?.dataset.unsaved).toBe('true')
+  })
+
+  it('does not serialize or re-render DriveTipTapRenderer on subsequent rich-text edits and flips dirty back to false on undo', async () => {
+    const { rerender } = renderRenderer({
+      preview: {
+        ...basePreview(),
+        text: '初始段落',
+        relativeImages: [{ src: 'diagram.png', resolvedUrl: 'https://cdn.example/diagram.png' }],
+      },
+      edit: editable(),
+    })
+    await flushOutlineFrame()
+
+    // Snapshot refresh with shallowly equal relativeImages preserves the exact Map reference
+    const initialMap = commentsHookSpy.lastArgs?.imagePreviewUrls
+    rerender({
+      preview: {
+        ...basePreview(),
+        text: '初始段落',
+        relativeImages: [{ src: 'diagram.png', resolvedUrl: 'https://cdn.example/diagram.png' }],
+      },
+      edit: editable(),
+    })
+    await flushOutlineFrame()
+    expect(commentsHookSpy.lastArgs?.imagePreviewUrls).toBe(initialMap)
+
+    codecSpy.serializeCount = 0
+    const baselineRenderCount = commentsHookSpy.renderCount
+
+    await selectParagraphText('初始段落')
+
+    // First edit transitions dirty: false -> true (0 full markdown serializations)
+    await click(buttonWithText('加粗'))
+    expect(toolbarHost()?.dataset.unsaved).toBe('true')
+    expect(buttonWithText('保存').disabled).toBe(false)
+    expect(codecSpy.serializeCount).toBe(0)
+    const dirtyRenderCount = commentsHookSpy.renderCount
+    expect(dirtyRenderCount).toBeGreaterThan(baselineRenderCount)
+
+    // Subsequent rich-text edits MUST NOT re-render DriveTipTapRenderer or serialize full markdown
+    await click(buttonWithText('斜体'))
+    await click(buttonWithText('删除线'))
+    await click(buttonWithText('行内代码'))
+    expect(codecSpy.serializeCount).toBe(0)
+    expect(commentsHookSpy.renderCount).toBe(dirtyRenderCount)
+    expect(toolbarHost()?.dataset.unsaved).toBe('true')
+
+    // Partial undo keeps dirty === true with zero extra re-renders
+    const contentRoot = document.querySelector('.drive-tiptap-content')!
+    await pressUndoKeys(contentRoot)
+    await pressUndoKeys(contentRoot)
+    await pressUndoKeys(contentRoot)
+    expect(toolbarHost()?.dataset.unsaved).toBe('true')
+    expect(commentsHookSpy.renderCount).toBe(dirtyRenderCount)
+    expect(codecSpy.serializeCount).toBe(0)
+
+    // Final undo back to clean doc flips dirty back to false without serializing
+    await pressUndoKeys(contentRoot)
+    expect(toolbarHost()?.dataset.unsaved).toBe('false')
+    expect(buttonWithText('保存').disabled).toBe(true)
+    expect(document.body.textContent).toContain('已同步')
+    expect(codecSpy.serializeCount).toBe(0)
+  })
+
+  it('Batch D: validates link modal URI schemes accurately and computes deleteRow/deleteColumn availability from selectedRect', async () => {
+    renderRenderer({
+      preview: {
+        ...basePreview(),
+        text: '| Col1 | Col2 |\n| --- | --- |\n\nParagraph',
+      },
+      edit: editable(),
+    })
+    await flushOutlineFrame()
+
+    // 1. In a 1-row x 2-col table, 删除行 must be disabled while 删除列 is enabled
+    const headerCell = document.querySelector<HTMLElement>('.drive-tiptap-content th')!
+    await act(async () => {
+      headerCell.click()
+      const range = document.createRange()
+      range.selectNodeContents(headerCell)
+      const sel = window.getSelection()
+      sel?.removeAllRanges()
+      sel?.addRange(range)
+      document.dispatchEvent(new Event('selectionchange'))
+      await Promise.resolve()
+    })
+    expect(buttonWithText('删除行').disabled).toBe(true)
+    expect(buttonWithText('删除列').disabled).toBe(false)
+
+    // Add a row -> 2x2 table enables both 删除行 and 删除列
+    await click(buttonWithText('下方插行'))
+    expect(buttonWithText('删除行').disabled).toBe(false)
+    expect(buttonWithText('删除列').disabled).toBe(false)
+
+    // Delete a column -> 2x1 table disables 删除列 while 删除行 stays enabled
+    await click(buttonWithText('删除列'))
+    expect(buttonWithText('删除列').disabled).toBe(true)
+    expect(buttonWithText('删除行').disabled).toBe(false)
+
+    // Delete the second row -> 1x1 table disables both 删除行 and 删除列
+    await click(buttonWithText('删除行'))
+    expect(buttonWithText('删除行').disabled).toBe(true)
+    expect(buttonWithText('删除列').disabled).toBe(true)
+
+    // 2. Link modal rejects unsafe/unknown schemes (data:, blob:, file:, unknown:) and accepts allowed schemes & relative/hash paths
+    await selectParagraphText('Paragraph')
+    await click(buttonWithText('链接'))
+    const dialog = document.querySelector('[role="dialog"]')!
+    const hrefInput = dialog.querySelector<HTMLInputElement>('input[name="href"]')!
+    const submitLinkValue = async (href: string) => {
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+        setter?.call(hrefInput, href)
+        hrefInput.dispatchEvent(new Event('input', { bubbles: true }))
+        hrefInput.dispatchEvent(new Event('change', { bubbles: true }))
+        await Promise.resolve()
+      })
+      await click(buttonWithText('确定'))
+    }
+
+    for (const blocked of [
+      'data:text/html,<script>alert(1)</script>',
+      'data:image/svg+xml,<svg/>',
+      'blob:https://example.com/123',
+      'file:///etc/passwd',
+      'vbscript:msgbox(1)',
+      'customscheme:payload',
+    ]) {
+      await submitLinkValue(blocked)
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+      expect(dialog.querySelector('.field-error')?.textContent).toBe('不支持该链接协议。')
+    }
+
+    await submitLinkValue('#section-one')
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(document.querySelector('.drive-tiptap-content a[href="#section-one"]')).not.toBeNull()
+
+    await selectParagraphText('Paragraph')
+    await click(buttonWithText('链接'))
+    const dialog2 = document.querySelector('[role="dialog"]')!
+    const hrefInput2 = dialog2.querySelector<HTMLInputElement>('input[name="href"]')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(hrefInput2, 'mailto:team@example.com')
+      hrefInput2.dispatchEvent(new Event('input', { bubbles: true }))
+      hrefInput2.dispatchEvent(new Event('change', { bubbles: true }))
+      await Promise.resolve()
+    })
+    await click(buttonWithText('确定'))
+    expect(document.querySelector('.drive-tiptap-content a[href="mailto:team@example.com"]')).not.toBeNull()
+  })
+
+  it('Batch D: skips heading getBoundingClientRect reflows on paragraph mutations and clears outline items in sourceMode', async () => {
+    renderRenderer({
+      preview: {
+        ...basePreview(),
+        text: '# 章节一\n\n普通段落内容',
+      },
+      edit: editable(),
+    })
+    await flushOutlineFrame()
+
+    expect(buttonWithTextOrNull('目录')).not.toBeNull()
+    const headingEl = document.querySelector<HTMLElement>('.drive-tiptap-content h1')!
+    const headingRectSpy = vi.spyOn(headingEl, 'getBoundingClientRect')
+    headingRectSpy.mockClear()
+
+    // Ordinary paragraph text edit without changing headings must NOT reflow headings via getBoundingClientRect
+    const paragraphText = Array.from(document.querySelectorAll('.drive-tiptap-content p')).find((el) =>
+      el.textContent?.includes('普通段落内容'),
+    )?.firstChild as Text
+    expect(paragraphText).toBeInstanceOf(Text)
+    await act(async () => {
+      paragraphText.data = '普通段落已更新'
+      await Promise.resolve()
+    })
+    await flushOutlineFrame()
+    expect(headingRectSpy).not.toHaveBeenCalled()
+
+    // Toggling to sourceMode clears outline items cleanly, then returning repopulates headings
+    await click(buttonWithText('源码'))
+    expect(buttonWithTextOrNull('目录')).toBeNull()
+
+    await click(buttonWithText('富文本'))
+    await flushOutlineFrame()
+    expect(buttonWithTextOrNull('目录')).not.toBeNull()
   })
 })
 

@@ -44,6 +44,14 @@ const MERMAID_THEME_TOKENS = [
 
 let nextMermaidDiagramId = 1
 let mermaidRenderQueue: Promise<void> = Promise.resolve()
+let mermaidThemeCache = new WeakMap<
+  Document,
+  { readonly key: string; readonly variables: Record<string, string | boolean> }
+>()
+
+export function resetDriveMermaidThemeCache(): void {
+  mermaidThemeCache = new WeakMap()
+}
 
 export async function renderDriveMermaidDiagrams({
   root,
@@ -140,21 +148,33 @@ function resolveMermaidThemeVariables(root: HTMLElement): Record<string, string 
   if (!view) return null
   const styles = view.getComputedStyle(document.documentElement)
   const tokens = new Map<string, string>()
+  const tokenValues: string[] = []
   for (const token of MERMAID_THEME_TOKENS) {
     const value = styles.getPropertyValue(token).trim()
     if (!value) return null
     tokens.set(token, value)
+    tokenValues.push(value)
+  }
+  const cacheKey = tokenValues.join('\0')
+  const cached = mermaidThemeCache.get(document)
+  if (cached && cached.key === cacheKey) {
+    return cached.variables
   }
   const background = tokens.get('--background')
   if (!background) return null
+  const canvas = document.createElement('canvas')
+  canvas.width = 1
+  canvas.height = 1
+  const context = canvas.getContext('2d', { willReadFrequently: true })
+  if (!context) return null
   const colors = new Map<string, string>()
   for (const [token, value] of tokens) {
-    const color = cssColorToOpaqueHex(document, value, background)
+    const color = cssColorToOpaqueHex(context, value, background)
     if (!color) return null
     colors.set(token, color)
   }
   const color = (token: typeof MERMAID_THEME_TOKENS[number]) => colors.get(token)!
-  return {
+  const variables: Record<string, string | boolean> = {
     background: color('--background'),
     primaryColor: color('--surface-secondary'),
     primaryTextColor: color('--foreground'),
@@ -183,15 +203,16 @@ function resolveMermaidThemeVariables(root: HTMLElement): Record<string, string 
     activationBkgColor: color('--accent'),
     activationBorderColor: color('--accent-foreground'),
   }
+  mermaidThemeCache.set(document, { key: cacheKey, variables })
+  return variables
 }
 
-function cssColorToOpaqueHex(document: Document, value: string, background: string): string | null {
+function cssColorToOpaqueHex(
+  context: CanvasRenderingContext2D,
+  value: string,
+  background: string,
+): string | null {
   try {
-    const canvas = document.createElement('canvas')
-    canvas.width = 1
-    canvas.height = 1
-    const context = canvas.getContext('2d', { willReadFrequently: true })
-    if (!context) return null
     context.clearRect(0, 0, 1, 1)
     context.fillStyle = background
     context.fillRect(0, 0, 1, 1)

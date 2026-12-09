@@ -195,7 +195,7 @@ export function useDriveEditorCommentGeometry(input: DriveEditorCommentGeometryI
       }
       if (observedContentRoot) {
         resizeObserver?.unobserve(observedContentRoot)
-        observedContentRoot.querySelectorAll('img').forEach((image) => {
+        observedContentRoot.querySelectorAll<HTMLImageElement>('img:not(.ProseMirror-separator)').forEach((image) => {
           observedImages.delete(image)
           resizeObserver?.unobserve(image)
         })
@@ -241,6 +241,7 @@ export function useDriveEditorCommentGeometry(input: DriveEditorCommentGeometryI
     }
     contentHost.addEventListener('load', handleContentAssetLayout, true)
     contentHost.addEventListener('error', handleContentAssetLayout, true)
+    contentHost.addEventListener('scroll', handleContentAssetLayout, { capture: true, passive: true })
     document.fonts?.addEventListener?.('loadingdone', handleAssetLayout)
     if (updateObservedContentRoot()) schedule(true)
 
@@ -250,6 +251,7 @@ export function useDriveEditorCommentGeometry(input: DriveEditorCommentGeometryI
       resizeObserverRef.current = null
       contentHost.removeEventListener('load', handleContentAssetLayout, true)
       contentHost.removeEventListener('error', handleContentAssetLayout, true)
+      contentHost.removeEventListener('scroll', handleContentAssetLayout, { capture: true })
       document.fonts?.removeEventListener?.('loadingdone', handleAssetLayout)
       if (frameRef.current !== null) {
         window.cancelAnimationFrame(frameRef.current)
@@ -314,6 +316,15 @@ export function createDriveEditorTextModel(
       return
     }
     if (
+      node.getAttribute('data-drive-markdown-image-fallback') === 'true'
+      && node.hasAttribute('data-drive-markdown-image-alt')
+    ) {
+      if (!node.hidden) {
+        appendSynthetic(node.getAttribute('data-drive-markdown-image-alt') ?? '')
+      }
+      return
+    }
+    if (
       node.hidden
       || node.getAttribute('aria-hidden') === 'true'
       || node.tagName === 'TEXTAREA'
@@ -370,7 +381,7 @@ function observeContentImages(
   observedImages: WeakSet<HTMLImageElement>,
 ): void {
   if (!resizeObserver) return
-  root.querySelectorAll('img').forEach((image) => {
+  root.querySelectorAll<HTMLImageElement>('img:not(.ProseMirror-separator)').forEach((image) => {
     if (observedImages.has(image)) return
     observedImages.add(image)
     resizeObserver.observe(image)
@@ -775,6 +786,10 @@ function measureGeometry(input: {
         continue
       }
       const rect = image.getBoundingClientRect()
+      if ((hostRect.width > 0 || hostRect.height > 0) && (rect.width <= 0 || rect.height <= 0)) {
+        anchorTopByThreadId[thread.id] = null
+        continue
+      }
       anchorTopByThreadId[thread.id] = rect.top - scrollerRect.top + input.scroller.scrollTop
       overlayRects.push(toOverlayRect(`${thread.id}-image`, thread.id, rect, hostRect))
       continue
@@ -880,7 +895,7 @@ export function findDriveEditorCommentImage(
   thread: DriveAnnotationThreadDto,
   projection: DriveMarkdownProjectionDto | null | undefined,
   imagePreviewUrls: ReadonlyMap<string, string | null>,
-): HTMLImageElement | null {
+): HTMLElement | null {
   if (thread.target.kind !== 'image') return null
   const target = thread.target
   const projectionImages = projection?.images
@@ -908,14 +923,14 @@ export function findDriveEditorCommentImage(
     if (!projectionImage || projectionImage.resourceKey !== resourceKey) return null
   }
   if (!projectionImage) return null
-  const authoredSource = projectionImage.source
-  const previewSource = imagePreviewUrls.get(authoredSource) ?? authoredSource
-  const matching = Array.from(root.querySelectorAll<HTMLImageElement>('img[src]'))
-    .filter((image) => sameImageSource(image, previewSource))
+  const candidates = collectDriveEditorImageCandidates(root)
+  const matching = candidates.filter((candidate) =>
+    candidateMatchesProjectedSource(candidate, projectionImage, imagePreviewUrls),
+  )
   const projectedMatches = projectionImages
     .filter((image) => image.resourceKey === resourceKey)
   if (matching.length !== projectedMatches.length) return null
-  if (projectedMatches.length === 1) return matching[0] ?? null
+  if (projectedMatches.length === 1) return matching[0]?.element ?? null
   // Editor DOM has no imageId. Metadata only proves that a distinguishable duplicate sequence is unchanged.
   const targetDescriptorMatches = projectedMatches
     .filter((image) => sameProjectedImageDescriptor(image, projectionImage, imagePreviewUrls))
@@ -924,7 +939,107 @@ export function findDriveEditorCommentImage(
   const ordinal = projectedMatches
     .filter((image) => image.documentIndex < projectionImage.documentIndex)
     .length
-  return matching[ordinal] ?? null
+  return matching[ordinal]?.element ?? null
+}
+
+type DriveEditorImageCandidate = {
+  readonly element: HTMLElement
+  readonly imageElement: HTMLImageElement | null
+  readonly fallbackAuthoredSrc: string | null
+  readonly alt: string
+  readonly title: string | null
+}
+
+function resolvePreviewImageSource(
+  authoredSource: string,
+  imagePreviewUrls: ReadonlyMap<string, string | null>,
+): string | null {
+  if (!imagePreviewUrls.has(authoredSource)) return authoredSource
+  return imagePreviewUrls.get(authoredSource) ?? null
+}
+
+function isHiddenOrCollapsedCommentElement(element: HTMLElement, rootHasLayout: boolean): boolean {
+  if (
+    element.hidden
+    || element.hasAttribute('hidden')
+    || element.getAttribute('aria-hidden') === 'true'
+    || Boolean(element.closest('[hidden], [aria-hidden="true"]'))
+  ) {
+    return true
+  }
+  if (element.style.display === 'none') return true
+  if (element.isConnected) {
+    const view = element.ownerDocument.defaultView
+    if (view?.getComputedStyle(element).display === 'none') return true
+  }
+  if (rootHasLayout) {
+    const rect = element.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return true
+  }
+  return false
+}
+
+function collectDriveEditorImageCandidates(root: HTMLElement): readonly DriveEditorImageCandidate[] {
+  const rootRect = root.getBoundingClientRect()
+  const rootHasLayout = rootRect.width > 0 || rootRect.height > 0
+  const seenWrappers = new Set<Element>()
+  const candidates: DriveEditorImageCandidate[] = []
+
+  for (const element of root.querySelectorAll<HTMLElement>(
+    'img[src]:not(.ProseMirror-separator), [data-drive-markdown-image-fallback="true"]',
+  )) {
+    if (isHiddenOrCollapsedCommentElement(element, rootHasLayout)) continue
+    if (element instanceof HTMLImageElement) {
+      const wrapper = element.closest('[data-drive-image-wrapper="true"]')
+      if (wrapper) seenWrappers.add(wrapper)
+      candidates.push({
+        element,
+        imageElement: element,
+        fallbackAuthoredSrc: null,
+        alt: element.alt,
+        title: normalizeImageTitle(element.getAttribute('title')),
+      })
+      continue
+    }
+    const wrapper = element.closest('[data-drive-image-wrapper="true"]')
+    if (wrapper && seenWrappers.has(wrapper)) continue
+    const siblingImg = wrapper?.querySelector<HTMLImageElement>('img[src]:not(.ProseMirror-separator)') ?? null
+    const fallbackAuthoredSrc = element.getAttribute('data-drive-image-src')
+    const alt = element.getAttribute('data-drive-markdown-image-alt') ?? siblingImg?.alt ?? ''
+    const title = normalizeImageTitle(
+      element.getAttribute('data-drive-image-title') ?? siblingImg?.getAttribute('title'),
+    )
+    if (wrapper) seenWrappers.add(wrapper)
+    candidates.push({
+      element,
+      imageElement: siblingImg,
+      fallbackAuthoredSrc,
+      alt,
+      title,
+    })
+  }
+
+  return candidates
+}
+
+function candidateMatchesProjectedSource(
+  candidate: DriveEditorImageCandidate,
+  projected: NonNullable<DriveMarkdownProjectionDto['images']>[number],
+  imagePreviewUrls: ReadonlyMap<string, string | null>,
+): boolean {
+  const previewSource = resolvePreviewImageSource(projected.source, imagePreviewUrls)
+  if (candidate.fallbackAuthoredSrc !== null) {
+    if (
+      candidate.fallbackAuthoredSrc === projected.source
+      || sameImageSourceValue(candidate.fallbackAuthoredSrc, projected.source)
+    ) {
+      return true
+    }
+  }
+  if (previewSource !== null && candidate.imageElement) {
+    return sameImageSource(candidate.imageElement, previewSource)
+  }
+  return false
 }
 
 function sameProjectedImageDescriptor(
@@ -932,23 +1047,26 @@ function sameProjectedImageDescriptor(
   right: NonNullable<DriveMarkdownProjectionDto['images']>[number],
   imagePreviewUrls: ReadonlyMap<string, string | null>,
 ): boolean {
-  const leftSource = imagePreviewUrls.get(left.source) ?? left.source
-  const rightSource = imagePreviewUrls.get(right.source) ?? right.source
-  return sameImageSourceValue(leftSource, rightSource)
+  const leftSource = resolvePreviewImageSource(left.source, imagePreviewUrls)
+  const rightSource = resolvePreviewImageSource(right.source, imagePreviewUrls)
+  const sameSource =
+    leftSource !== null && rightSource !== null
+      ? sameImageSourceValue(leftSource, rightSource)
+      : leftSource === null && rightSource === null && sameImageSourceValue(left.source, right.source)
+  return sameSource
     && left.alt === right.alt
     && normalizeImageTitle(left.title) === normalizeImageTitle(right.title)
 }
 
 function sameProjectedImage(
-  image: HTMLImageElement | undefined,
+  candidate: DriveEditorImageCandidate | undefined,
   projected: NonNullable<DriveMarkdownProjectionDto['images']>[number],
   imagePreviewUrls: ReadonlyMap<string, string | null>,
 ): boolean {
-  if (!image) return false
-  const previewSource = imagePreviewUrls.get(projected.source) ?? projected.source
-  return sameImageSource(image, previewSource)
-    && image.alt === projected.alt
-    && normalizeImageTitle(image.getAttribute('title')) === normalizeImageTitle(projected.title)
+  if (!candidate) return false
+  return candidateMatchesProjectedSource(candidate, projected, imagePreviewUrls)
+    && candidate.alt === projected.alt
+    && candidate.title === normalizeImageTitle(projected.title)
 }
 
 function normalizeImageTitle(value: string | null | undefined): string | null {

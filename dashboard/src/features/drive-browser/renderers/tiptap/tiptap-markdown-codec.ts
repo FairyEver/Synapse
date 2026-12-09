@@ -5,17 +5,20 @@ import remarkGfm from 'remark-gfm'
 import remarkParse from 'remark-parse'
 import remarkStringify from 'remark-stringify'
 import { unified } from 'unified'
-import type {
-  DriveImageAttributes,
-  DriveImageReferenceType,
-  DriveSourceMeta,
-  DriveTableTextAlign,
-  RawMarkdownBlockKind,
-  RawMarkdownInlineKind,
+import {
+  parsePositiveImageDimension,
+  sanitizeDriveImageSrc,
+  type DriveImageAttributes,
+  type DriveImageReferenceType,
+  type DriveSourceMeta,
+  type DriveTableTextAlign,
+  type RawMarkdownBlockKind,
+  type RawMarkdownInlineKind,
 } from './tiptap-schema-extensions'
 
 export type TipTapDocumentContext = {
   readonly originalMarkdown: string
+  readonly hasBom: boolean
   readonly lineEnding: '\n' | '\r\n'
   readonly hasTrailingNewline: boolean
   readonly leadingWhitespace: string
@@ -91,11 +94,10 @@ type StringifyState = {
 
 const SINGLE_HTML_COMMENT_RE = /^\s*<!--(?:(?!-->)[\s\S])*-->\s*$/u
 const LINE_BREAK_HTML_RE = /^<br\s*\/?>$/iu
-const SINGLE_IMG_TAG_SHAPE_RE = /^\s*<img(?:\s+(?:[^"'<>]|"[^"]*"|'[^']*')*)?\s*\/?>\s*$/iu
-const STANDALONE_IMG_BODY_RE = /^\s*<img\b((?:[^"'<>]|"[^"]*"|'[^']*')*)\/?>\s*$/iu
+const SINGLE_IMG_TAG_SHAPE_RE = /^\s*<img(?=\s|\/?>)(?:[^"'<>]|"[^"]*"|'[^']*')*\/?>\s*$/iu
+const STANDALONE_IMG_BODY_RE = /^\s*<img(?=\s|\/?>)((?:[^"'<>]|"[^"]*"|'[^']*')*)\/?>\s*$/iu
 const IMG_ATTR_STEP_RE = /^([a-zA-Z][a-zA-Z0-9:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/u
-const POSITIVE_INT_RE = /^[1-9]\d*$/u
-const UNSAFE_URI_SCHEME_RE = /^(?:javascript|vbscript|data:text\/)/iu
+const UNSAFE_URI_SCHEME_RE = /^(?:javascript:|vbscript:|data:text\/)/iu
 const CLOSING_HTML_TAG_RE = /^<\/[a-zA-Z][a-zA-Z0-9-]*\s*>$/u
 const HTML_PI_TAG_RE = /^<\?(?:(?!\?>)[\s\S])*\?>$/u
 const HTML_CDATA_TAG_RE = /^<!\[CDATA\[(?:(?!\]\]>)[\s\S])*\]\]>$/u
@@ -104,6 +106,9 @@ const OPEN_HTML_TAG_RE =
   /^<([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[a-zA-Z_:][a-zA-Z0-9_.:-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*)\s*\/?>$/u
 const AUTOLINK_URL_RE = /^<[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s<>]*>$/u
 const AUTOLINK_EMAIL_RE = /^<[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*>$/u
+const UNCLOSED_HTML_TAG_OPENER_RE = /<\/?([a-zA-Z][a-zA-Z0-9-]*)(?=[\s/>]|$)/uy
+const UNCLOSED_SPECIAL_DECL_PREFIX_RE = /^<!(?:[a-zA-Z]|\\?\[CDATA\\?\[)/u
+const MARKDOWN_PUNCTUATION_ESCAPE_RE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/gu
 
 const ALLOWED_IMG_ATTRIBUTES = new Set(['src', 'alt', 'title', 'width', 'height'])
 
@@ -199,10 +204,7 @@ function hasSafeUriScheme(trimmed: string): boolean {
 }
 
 function sanitizeImageUrl(value: unknown): string | null {
-  if (typeof value !== 'string') return null
-  const trimmed = value.trim()
-  if (!trimmed || !hasSafeUriScheme(trimmed)) return null
-  return trimmed
+  return sanitizeDriveImageSrc(value)
 }
 
 function isSafeLinkHref(value: unknown): value is string {
@@ -231,12 +233,13 @@ function decodeBasicHtmlEntities(value: string): string {
   })
 }
 
-function escapeHtmlAttr(value: string): string {
-  return value
+function escapeHtmlAttr(value: string, encodePipe = false): string {
+  const escaped = value
     .replaceAll('&', '&amp;')
     .replaceAll('"', '&quot;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
+  return encodePipe ? escaped.replaceAll('|', '&#124;') : escaped
 }
 
 function parsePureSafeImgTag(rawHtml: string): ParsedSafeImage | null {
@@ -274,10 +277,8 @@ function parsePureSafeImgTag(rawHtml: string): ParsedSafeImage | null {
 
   const parsePositiveIntAttr = (name: 'width' | 'height'): number | null | 'invalid' => {
     if (!attributes.has(name)) return null
-    const raw = (attributes.get(name) ?? '').trim()
-    if (!POSITIVE_INT_RE.test(raw)) return 'invalid'
-    const num = Number.parseInt(raw, 10)
-    return Number.isSafeInteger(num) && num > 0 ? num : 'invalid'
+    const parsed = parsePositiveImageDimension(attributes.get(name))
+    return parsed ?? 'invalid'
   }
 
   const width = parsePositiveIntAttr('width')
@@ -342,23 +343,32 @@ function findNextClosingAngleBracket(text: string, fromIndex: number): number {
 
 function shouldEscapeAngleBracketAt(text: string, index: number): boolean {
   if (isEscapedAt(text, index)) return false
-  const sliceFrom = text.slice(index)
-  if (
-    /^<!--(?:(?!-->)[\s\S])*-->/u.test(sliceFrom)
-    || /^<\?(?:(?!\?>)[\s\S])*\?>/u.test(sliceFrom)
-    || /^<!\[CDATA\[(?:(?!\]\]>)[\s\S])*\]\]>/u.test(sliceFrom)
-    || /^<![a-zA-Z][^>\r\n]*>/u.test(sliceFrom)
-  ) {
+  if (text.startsWith('<!--', index) || text.startsWith('<?', index)) {
+    return true
+  }
+  const declPrefix = text.slice(index, index + 16)
+  if (UNCLOSED_SPECIAL_DECL_PREFIX_RE.test(declPrefix)) {
     return true
   }
 
   const end = findNextClosingAngleBracket(text, index)
-  if (end < 0) return false
-  const candidate = text.slice(index, end + 1)
+  if (end < 0) {
+    UNCLOSED_HTML_TAG_OPENER_RE.lastIndex = index
+    const unclosedMatch = UNCLOSED_HTML_TAG_OPENER_RE.exec(text)
+    if (!unclosedMatch) return false
+    const tagName = unclosedMatch[1].toLowerCase()
+    return STANDARD_HTML_AND_SVG_TAGS.has(tagName)
+  }
 
-  if (AUTOLINK_URL_RE.test(candidate) || AUTOLINK_EMAIL_RE.test(candidate)) return true
-  const classification = classifyHtmlFragment(candidate)
-  return classification !== 'text'
+  const candidate = text.slice(index, end + 1)
+  const unescapedCandidate = candidate.includes('\\')
+    ? candidate.replace(MARKDOWN_PUNCTUATION_ESCAPE_RE, '$1')
+    : candidate
+
+  if (AUTOLINK_URL_RE.test(unescapedCandidate) || AUTOLINK_EMAIL_RE.test(unescapedCandidate)) {
+    return true
+  }
+  return classifyHtmlFragment(unescapedCandidate) !== 'text'
 }
 
 function escapeSignificantAngleBrackets(text: string): string {
@@ -432,55 +442,116 @@ function isDriveSourceMeta(value: unknown): value is DriveSourceMeta {
   )
 }
 
-function canonicalizeNodeJson(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map(canonicalizeNodeJson)
-  }
-  if (!value || typeof value !== 'object') {
-    return value
-  }
-  const source = value as Record<string, unknown>
-  const result: Record<string, unknown> = {}
-  const keys = Object.keys(source).sort()
-  for (const key of keys) {
-    if (key === '__sourceMeta') continue
-    const entry = source[key]
-    if (entry === undefined) continue
-    if (key === 'attrs' && entry && typeof entry === 'object' && !Array.isArray(entry)) {
-      const attrsSource = entry as Record<string, unknown>
-      const cleanedAttrs: Record<string, unknown> = {}
-      for (const attrKey of Object.keys(attrsSource).sort()) {
-        if (attrKey === '__sourceMeta') continue
-        const attrVal = attrsSource[attrKey]
-        if (attrVal !== undefined) cleanedAttrs[attrKey] = canonicalizeNodeJson(attrVal)
-      }
-      if (Object.keys(cleanedAttrs).length > 0) {
-        result.attrs = cleanedAttrs
-      }
-      continue
-    }
-    result[key] = canonicalizeNodeJson(entry)
-  }
-  return result
+type DualHashState = {
+  h1: number
+  h2: number
+  length: number
 }
 
-function hashDeterministic64(input: string): string {
-  const FNV_OFFSET = 0xcbf29ce484222325n
-  const FNV_PRIME = 0x100000001b3n
-  const MASK_64 = 0xffffffffffffffffn
+const blockFingerprintCache = new WeakMap<ProseMirrorNode, string>()
+const serializedBlockCache = new WeakMap<ProseMirrorNode, string>()
+const originalIndexByIdCache = new WeakMap<TipTapDocumentContext, Map<string, number>>()
 
-  let forward = FNV_OFFSET
-  let backward = 0x9e3779b97f4a7c15n
+function hashCodeUnit(state: DualHashState, code: number): void {
+  state.h1 = Math.imul(state.h1 ^ code, 0x01000193) >>> 0
+  state.h2 = Math.imul(state.h2 ^ ((code + 0x9e3779b9) >>> 0), 0x85ebca6b) >>> 0
+  state.length++
+}
 
-  for (let i = 0; i < input.length; i++) {
-    forward ^= BigInt(input.charCodeAt(i))
-    forward = (forward * FNV_PRIME) & MASK_64
+function hashInt(state: DualHashState, value: number): void {
+  hashCodeUnit(state, value & 0xffff)
+  hashCodeUnit(state, (value >>> 16) & 0xffff)
+}
 
-    const revChar = BigInt(input.charCodeAt(input.length - 1 - i))
-    backward = ((backward ^ revChar) * 0x100000001b3n + 0x517cc1b727220a95n) & MASK_64
+function hashString(state: DualHashState, value: string): void {
+  hashCodeUnit(state, 0x73)
+  hashInt(state, value.length)
+  for (let i = 0; i < value.length; i++) {
+    hashCodeUnit(state, value.charCodeAt(i))
+  }
+}
+
+function hashAttributeRecord(
+  state: DualHashState,
+  attrs: Record<string, unknown>,
+  skipSourceMeta: boolean,
+): void {
+  const keys: string[] = []
+  for (const key of Object.keys(attrs)) {
+    if (skipSourceMeta && key === '__sourceMeta') continue
+    if (attrs[key] !== undefined) keys.push(key)
+  }
+  keys.sort()
+  hashCodeUnit(state, 0x41)
+  hashInt(state, keys.length)
+  for (const key of keys) {
+    hashString(state, key)
+    hashUnknownValue(state, attrs[key])
+  }
+}
+
+function hashUnknownValue(state: DualHashState, value: unknown): void {
+  if (value === null) {
+    hashCodeUnit(state, 0x30)
+    return
+  }
+  switch (typeof value) {
+    case 'boolean':
+      hashCodeUnit(state, 0x62)
+      hashCodeUnit(state, value ? 1 : 0)
+      return
+    case 'number':
+      hashCodeUnit(state, 0x6e)
+      if (Number.isSafeInteger(value) && value >= 0 && value <= 0xffffffff) {
+        hashInt(state, value)
+      } else {
+        hashString(state, Object.is(value, -0) ? '0' : String(value))
+      }
+      return
+    case 'string':
+      hashString(state, value)
+      return
+    case 'object': {
+      if (Array.isArray(value)) {
+        hashCodeUnit(state, 0x5b)
+        hashInt(state, value.length)
+        for (let i = 0; i < value.length; i++) {
+          hashUnknownValue(state, value[i])
+        }
+        return
+      }
+      hashAttributeRecord(state, value as Record<string, unknown>, false)
+      return
+    }
+    default:
+      hashCodeUnit(state, 0x75)
+      return
+  }
+}
+
+function hashProseMirrorNode(state: DualHashState, node: ProseMirrorNode): void {
+  hashCodeUnit(state, 0x4e)
+  hashString(state, node.type.name)
+  hashAttributeRecord(state, node.attrs as Record<string, unknown>, true)
+
+  hashCodeUnit(state, 0x4d)
+  hashInt(state, node.marks.length)
+  for (const mark of node.marks) {
+    hashString(state, mark.type.name)
+    hashAttributeRecord(state, mark.attrs as Record<string, unknown>, false)
   }
 
-  return `${forward.toString(36)}-${backward.toString(36)}-${input.length}`
+  if (node.isText) {
+    hashCodeUnit(state, 0x54)
+    hashString(state, node.text ?? '')
+    return
+  }
+
+  hashCodeUnit(state, 0x43)
+  hashInt(state, node.childCount)
+  for (let i = 0; i < node.childCount; i++) {
+    hashProseMirrorNode(state, node.child(i))
+  }
 }
 
 /**
@@ -488,13 +559,25 @@ function hashDeterministic64(input: string): string {
  * stripping `__sourceMeta` recursively so source attachment never alters equality.
  */
 export function computeTipTapBlockFingerprint(node: ProseMirrorNode): string {
-  const canonical = JSON.stringify(canonicalizeNodeJson(node.toJSON()))
-  return hashDeterministic64(canonical)
+  const cached = blockFingerprintCache.get(node)
+  if (cached !== undefined) return cached
+
+  const state: DualHashState = {
+    h1: 0x811c9dc5,
+    h2: 0x9e3779b1,
+    length: 0,
+  }
+  hashProseMirrorNode(state, node)
+  const fingerprint = `${state.h1.toString(36)}-${state.h2.toString(36)}-${state.length}`
+  blockFingerprintCache.set(node, fingerprint)
+  return fingerprint
 }
 
 function attachSourceMeta(node: ProseMirrorNode, meta: DriveSourceMeta): ProseMirrorNode {
   if (!('__sourceMeta' in node.attrs)) return node
-  return node.type.create({ ...node.attrs, __sourceMeta: meta }, node.content, node.marks)
+  const attached = node.type.create({ ...node.attrs, __sourceMeta: meta }, node.content, node.marks)
+  blockFingerprintCache.set(attached, meta.initialFingerprint)
+  return attached
 }
 
 function createDriveImageNode(
@@ -578,7 +661,69 @@ function convertInlineHtmlNode(
   return [makeRawInlineNode(schema, raw, 'html', null, marks)]
 }
 
-const DANGLING_IMAGE_REFERENCE_RE = /!\[([^\]\r\n]*)\]\[([^\]\r\n]*)\]/gu
+type DanglingImageRefMatch = {
+  readonly start: number
+  readonly end: number
+  readonly alt: string
+  readonly ref: string
+}
+
+function findNextDanglingImageReference(
+  value: string,
+  fromIndex: number,
+): DanglingImageRefMatch | null {
+  let searchFrom = fromIndex
+  while (searchFrom < value.length) {
+    const start = value.indexOf('![', searchFrom)
+    if (start < 0) return null
+
+    const close1 = value.indexOf(']', start + 2)
+    if (close1 < 0) return null
+
+    const lastNl1 = Math.max(
+      value.lastIndexOf('\n', close1 - 1),
+      value.lastIndexOf('\r', close1 - 1),
+    )
+    if (lastNl1 >= start + 2) {
+      searchFrom = lastNl1 + 1
+      continue
+    }
+
+    if (value.charCodeAt(close1 + 1) !== 91) {
+      searchFrom = close1 + 1
+      continue
+    }
+
+    const close2 = value.indexOf(']', close1 + 2)
+    if (close2 < 0) return null
+
+    const lastNl2 = Math.max(
+      value.lastIndexOf('\n', close2 - 1),
+      value.lastIndexOf('\r', close2 - 1),
+    )
+    if (lastNl2 >= close1 + 2) {
+      searchFrom = lastNl2 + 1
+      continue
+    }
+
+    if (start > 0 && isEscapedAt(value, start)) {
+      searchFrom = close2 + 1
+      continue
+    }
+
+    return {
+      start,
+      end: close2 + 1,
+      alt: value.slice(start + 2, close1),
+      ref: value.slice(close1 + 2, close2),
+    }
+  }
+  return null
+}
+
+function hasDanglingImageReference(value: string): boolean {
+  return value.includes('![') && findNextDanglingImageReference(value, 0) !== null
+}
 
 function splitDanglingImageReferencesInText(
   value: string,
@@ -591,20 +736,17 @@ function splitDanglingImageReferencesInText(
 
   const nodes: ProseMirrorNode[] = []
   let cursor = 0
-  DANGLING_IMAGE_REFERENCE_RE.lastIndex = 0
 
-  for (const match of value.matchAll(DANGLING_IMAGE_REFERENCE_RE)) {
-    const start = match.index
-    if (start > 0 && isEscapedAt(value, start)) {
-      continue
+  while (cursor < value.length) {
+    const match = findNextDanglingImageReference(value, cursor)
+    if (!match) break
+    if (match.start > cursor) {
+      nodes.push(schema.text(value.slice(cursor, match.start), marks))
     }
-    if (start > cursor) {
-      nodes.push(schema.text(value.slice(cursor, start), marks))
-    }
-    const raw = match[0]
-    const label = (match[2] || match[1] || '').trim() || null
+    const raw = value.slice(match.start, match.end)
+    const label = (match.ref || match.alt || '').trim() || null
     nodes.push(makeRawInlineNode(schema, raw, 'image-reference', label, marks))
-    cursor = start + raw.length
+    cursor = match.end
   }
 
   if (cursor === 0) {
@@ -663,8 +805,12 @@ function convertInlineNodes(
         break
       }
       case 'link': {
-        const href = node.url ?? ''
         const childNodes = node.children ?? []
+        if (!node.position) {
+          output.push(...convertInlineNodes(childNodes, normalizedMarkdown, definitions, schema, marks))
+          break
+        }
+        const href = node.url ?? ''
         if (!isSafeLinkHref(href) || childNodes.length === 0) {
           const raw = extractNodeSourceSlice(node, normalizedMarkdown)
           output.push(makeRawInlineNode(schema, raw, 'markdown', null, marks))
@@ -1189,8 +1335,10 @@ function buildTopLevelBlocksWithMeta(
  * document with top-level source slice metadata and zero failure throws.
  */
 export function parseMarkdownToTipTapDoc(markdown: string, schema: Schema): ParsedTipTapDocument {
-  const lineEnding: '\n' | '\r\n' = markdown.includes('\r\n') ? '\r\n' : '\n'
-  const normalized = markdown.replace(/\r\n/gu, '\n')
+  const hasBom = markdown.startsWith('\uFEFF')
+  const withoutBom = hasBom ? markdown.slice(1) : markdown
+  const lineEnding: '\n' | '\r\n' = withoutBom.includes('\r\n') ? '\r\n' : '\n'
+  const normalized = withoutBom.replace(/\r\n/gu, '\n')
   const hasTrailingNewline = normalized.endsWith('\n')
 
   const tree = parseRemarkTree(normalized)
@@ -1202,6 +1350,7 @@ export function parseMarkdownToTipTapDoc(markdown: string, schema: Schema): Pars
     doc,
     context: {
       originalMarkdown: markdown,
+      hasBom,
       lineEnding,
       hasTrailingNewline,
       leadingWhitespace: built.leadingWhitespace,
@@ -1227,32 +1376,30 @@ function getSortedOuterMarks(marks: readonly Mark[]): Mark[] {
     .sort((a, b) => (MARK_ORDER.get(a.type.name) ?? 99) - (MARK_ORDER.get(b.type.name) ?? 99))
 }
 
-function formatSafeImgTag(attrs: Record<string, unknown>): string {
-  const parts = [`src="${escapeHtmlAttr(String(attrs.src ?? ''))}"`]
+function formatSafeImgTag(attrs: Record<string, unknown>, insideTableCell = false): string {
+  const parts = [`src="${escapeHtmlAttr(String(attrs.src ?? ''), insideTableCell)}"`]
   if (typeof attrs.alt === 'string') {
-    parts.push(`alt="${escapeHtmlAttr(attrs.alt)}"`)
+    parts.push(`alt="${escapeHtmlAttr(attrs.alt, insideTableCell)}"`)
   }
   if (typeof attrs.title === 'string' && attrs.title.length > 0) {
-    parts.push(`title="${escapeHtmlAttr(attrs.title)}"`)
+    parts.push(`title="${escapeHtmlAttr(attrs.title, insideTableCell)}"`)
   }
   for (const dim of ['width', 'height'] as const) {
-    const raw = attrs[dim]
-    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
-      parts.push(`${dim}="${String(raw)}"`)
-    } else if (typeof raw === 'string' && POSITIVE_INT_RE.test(raw.trim())) {
-      parts.push(`${dim}="${raw.trim()}"`)
+    const normalized = parsePositiveImageDimension(attrs[dim])
+    if (normalized !== null) {
+      parts.push(`${dim}="${String(normalized)}"`)
     }
   }
   return `<img ${parts.join(' ')}>`
 }
 
-function driveImageToMdast(node: ProseMirrorNode): MdastNode {
+function driveImageToMdast(node: ProseMirrorNode, insideTableCell = false): MdastNode {
   const attrs = node.attrs
   const src = typeof attrs.src === 'string' ? attrs.src : ''
   const alt = typeof attrs.alt === 'string' ? attrs.alt : null
   const title = typeof attrs.title === 'string' && attrs.title.length > 0 ? attrs.title : null
-  const width = typeof attrs.width === 'number' && Number.isFinite(attrs.width) ? attrs.width : null
-  const height = typeof attrs.height === 'number' && Number.isFinite(attrs.height) ? attrs.height : null
+  const width = parsePositiveImageDimension(attrs.width)
+  const height = parsePositiveImageDimension(attrs.height)
 
   if (typeof attrs.rawHtmlTag === 'string' && attrs.rawHtmlTag.length > 0) {
     const parsedOriginal = parsePureSafeImgTag(attrs.rawHtmlTag)
@@ -1264,12 +1411,15 @@ function driveImageToMdast(node: ProseMirrorNode): MdastNode {
       && parsedOriginal.width === width
       && parsedOriginal.height === height
     ) {
-      return { type: 'html', value: attrs.rawHtmlTag }
+      const safeRawHtml = insideTableCell && attrs.rawHtmlTag.includes('|')
+        ? attrs.rawHtmlTag.replaceAll('|', '&#124;')
+        : attrs.rawHtmlTag
+      return { type: 'html', value: safeRawHtml }
     }
   }
 
   if (width !== null || height !== null) {
-    return { type: 'html', value: formatSafeImgTag(attrs) }
+    return { type: 'html', value: formatSafeImgTag(attrs, insideTableCell) }
   }
 
   if (typeof attrs.referenceId === 'string' && attrs.referenceId.length > 0) {
@@ -1358,6 +1508,27 @@ function groupMarkedInlineItems(items: readonly MarkedInlineItem[]): MdastNode[]
   return result
 }
 
+function escapeUnescapedTablePipes(value: string): string {
+  return value.replace(/(\\*)(\|)/gu, (_match, slashes: string) => (
+    slashes.length % 2 === 1 ? `${slashes}|` : `${slashes}\\|`
+  ))
+}
+
+function escapeInlineCodeHtmlForTableCell(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('|', '&#124;')
+    .replaceAll('\\', '&#92;')
+    .replaceAll('`', '&#96;')
+    .replaceAll('*', '&#42;')
+    .replaceAll('_', '&#95;')
+    .replaceAll('~', '&#126;')
+    .replaceAll('[', '&#91;')
+    .replaceAll(']', '&#93;')
+}
+
 function convertProseMirrorInlineChildren(
   parentNode: ProseMirrorNode,
   insideTableCell = false,
@@ -1370,6 +1541,13 @@ function convertProseMirrorInlineChildren(
       const value = child.text ?? ''
       if (value.length === 0) return
       const hasCodeMark = child.marks.some((mark) => mark.type.name === 'code')
+      if (hasCodeMark && insideTableCell && /(?:^|[^\\])(?:\\\\)*\\\|/u.test(value)) {
+        items.push({
+          mdastNode: { type: 'html', value: `<code>${escapeInlineCodeHtmlForTableCell(value)}</code>` },
+          outerMarks,
+        })
+        return
+      }
       items.push({
         mdastNode: hasCodeMark ? { type: 'inlineCode', value } : { type: 'text', value },
         outerMarks,
@@ -1386,17 +1564,22 @@ function convertProseMirrorInlineChildren(
         break
       case 'driveImage':
         items.push({
-          mdastNode: driveImageToMdast(child),
+          mdastNode: driveImageToMdast(child, insideTableCell),
           outerMarks,
         })
         break
       case 'rawMarkdownInline':
-      case 'htmlCommentInline':
+      case 'htmlCommentInline': {
+        const raw = String(child.attrs.raw ?? '')
         items.push({
-          mdastNode: { type: 'html', value: String(child.attrs.raw ?? '') },
+          mdastNode: {
+            type: 'html',
+            value: insideTableCell ? escapeUnescapedTablePipes(raw) : raw,
+          },
           outerMarks,
         })
         break
+      }
       default: {
         const text = child.textContent
         if (text.length > 0) {
@@ -1543,14 +1726,33 @@ function convertProseMirrorBlockToMdast(node: ProseMirrorNode): MdastNode {
 }
 
 function serializeSingleProseMirrorBlock(node: ProseMirrorNode): string {
+  const cached = serializedBlockCache.get(node)
+  if (cached !== undefined) return cached
+
+  let serialized: string
   if (node.type.name === 'rawMarkdownBlock' || node.type.name === 'htmlCommentBlock') {
-    return String(node.attrs.raw ?? '')
+    serialized = String(node.attrs.raw ?? '')
+  } else {
+    const mdastBlock = convertProseMirrorBlockToMdast(node)
+    const stringified = String(
+      remarkStringifier.stringify({ type: 'root', children: [mdastBlock] } as never),
+    )
+    serialized = stringified.replace(/\n$/u, '')
   }
-  const mdastBlock = convertProseMirrorBlockToMdast(node)
-  const stringified = String(
-    remarkStringifier.stringify({ type: 'root', children: [mdastBlock] } as never),
-  )
-  return stringified.replace(/\n$/u, '')
+  serializedBlockCache.set(node, serialized)
+  return serialized
+}
+
+function getOriginalIndexById(context: TipTapDocumentContext): ReadonlyMap<string, number> {
+  let cached = originalIndexByIdCache.get(context)
+  if (!cached) {
+    cached = new Map<string, number>()
+    context.originalTopLevelIds.forEach((id, index) => {
+      cached!.set(id, index)
+    })
+    originalIndexByIdCache.set(context, cached)
+  }
+  return cached
 }
 
 type SerializedEntry = {
@@ -1580,13 +1782,12 @@ export function serializeTipTapDocToMarkdown(
     && doc.child(0).childCount === 0
     && !isDriveSourceMeta(doc.child(0).attrs.__sourceMeta)
   ) {
-    return context.originalTopLevelIds.length === 0 ? context.originalMarkdown : ''
+    return context.originalTopLevelIds.length === 0
+      ? context.originalMarkdown
+      : (context.hasBom ? '\uFEFF' : '')
   }
 
-  const originalIndexById = new Map<string, number>()
-  context.originalTopLevelIds.forEach((id, index) => {
-    originalIndexById.set(id, index)
-  })
+  const originalIndexById = getOriginalIndexById(context)
 
   const claimedIds = new Set<string>()
   const entries: SerializedEntry[] = []
@@ -1626,17 +1827,24 @@ export function serializeTipTapDocToMarkdown(
   }
 
   if (entries.length === 0) {
-    return ''
+    return context.hasBom ? '\uFEFF' : ''
   }
 
   let result = ''
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i]
     if (i === 0) {
-      const preservedLead =
-        entry.unchanged && entry.docChildIndex === 0 && entry.originalIndex === 0
-          ? entry.leadingSeparator
-          : context.leadingWhitespace
+      let preservedLead: string
+      if (entry.unchanged && entry.docChildIndex === 0 && entry.originalIndex === 0) {
+        preservedLead = entry.leadingSeparator
+      } else if (context.originalTopLevelIds.length === 0) {
+        const lastNewlineIndex = context.leadingWhitespace.lastIndexOf('\n')
+        preservedLead = lastNewlineIndex >= 0
+          ? context.leadingWhitespace.slice(0, lastNewlineIndex + 1)
+          : ''
+      } else {
+        preservedLead = context.leadingWhitespace
+      }
       result += preservedLead + entry.text
       continue
     }
@@ -1662,7 +1870,8 @@ export function serializeTipTapDocToMarkdown(
     result += '\n'
   }
 
-  return context.lineEnding === '\r\n' ? result.replace(/\n/gu, '\r\n') : result
+  const withLineEndings = context.lineEnding === '\r\n' ? result.replace(/\n/gu, '\r\n') : result
+  return context.hasBom ? `\uFEFF${withLineEndings}` : withLineEndings
 }
 
 function isBareAutolinkLiteral(node: MdastNode, normalizedMarkdown: string): boolean {
@@ -1710,10 +1919,9 @@ function containsExplicitMarkdownSyntax(
         for (const child of node.children ?? []) visitInline(child)
         break
       case 'text':
-        if (DANGLING_IMAGE_REFERENCE_RE.test(node.value ?? '')) {
+        if (hasDanglingImageReference(node.value ?? '')) {
           hasNonBareMarkup = true
         }
-        DANGLING_IMAGE_REFERENCE_RE.lastIndex = 0
         break
       case 'html':
         if (classifyHtmlFragment(node.value ?? '') !== 'text') {
@@ -1740,7 +1948,7 @@ function containsExplicitMarkdownSyntax(
  */
 export function parsePastedMarkdownFragment(text: string, schema: Schema): Slice | null {
   if (!text || text.trim().length === 0) return null
-  const normalized = text.replace(/\r\n/gu, '\n')
+  const normalized = text.replace(/^\uFEFF/u, '').replace(/\r\n/gu, '\n')
 
   try {
     const ast = parseRemarkTree(normalized)

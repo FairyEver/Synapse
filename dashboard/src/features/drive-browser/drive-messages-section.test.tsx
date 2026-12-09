@@ -64,6 +64,12 @@ beforeEach(() => {
     value: vi.fn(),
     configurable: true,
   })
+  if (typeof document.elementFromPoint !== 'function') {
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: () => document.querySelector('[data-drive-message-editor] .drive-tiptap-content') ?? document.body,
+    })
+  }
   vi.stubGlobal(
     'Image',
     class {
@@ -172,14 +178,24 @@ it.each(['[data-drive-message-id="message"]', '[data-drive-message-comment-id="o
 
 async function pasteImages(files: readonly File[]) {
   await expandComposer()
+  await act(async () => {
+    await vi.dynamicImportSettled()
+  })
+  const target =
+    document.querySelector('[data-drive-message-editor] .drive-tiptap-content') ??
+    document.querySelector('[data-drive-message-editor] textarea') ??
+    document.querySelector('[data-drive-message-editor] > div')!
   const paste = new Event('paste', { bubbles: true, cancelable: true })
   Object.defineProperty(paste, 'clipboardData', {
     value: {
       items: files.map((file) => ({ type: file.type, getAsFile: () => file })),
+      files: [],
+      types: ['Files'],
+      getData: () => '',
     },
   })
   await act(async () => {
-    document.querySelector('[data-drive-message-editor]')!.dispatchEvent(paste)
+    target.dispatchEvent(paste)
   })
 }
 
@@ -242,8 +258,14 @@ describe('DriveMessagesSection', () => {
     } as never)
     await renderSection()
     const drop = new Event('drop', { bubbles: true, cancelable: true })
+    const droppedFile = imageFile('drop.png')
     Object.defineProperty(drop, 'dataTransfer', {
-      value: { files: [imageFile('drop.png')] },
+      value: {
+        files: [droppedFile],
+        items: [{ kind: 'file', type: droppedFile.type, getAsFile: () => droppedFile }],
+        types: ['Files'],
+        getData: () => '',
+      },
     })
     await act(async () => {
       document
@@ -326,7 +348,7 @@ describe('DriveMessagesSection', () => {
     await renderSection()
     await expandComposer()
     const editor =
-      document.querySelector('[data-drive-message-editor]') ??
+      document.querySelector('[data-drive-message-editor] .drive-tiptap-content') ??
       document.querySelector('textarea')!
     const paste = new Event('paste', { bubbles: true, cancelable: true })
     Object.defineProperty(paste, 'clipboardData', {
@@ -338,6 +360,9 @@ describe('DriveMessagesSection', () => {
               new File(['png'], '截图.png', { type: 'image/png' }),
           },
         ],
+        files: [],
+        types: ['Files'],
+        getData: () => '',
       },
     })
     await act(async () => {
@@ -470,11 +495,20 @@ describe('DriveMessagesSection', () => {
     await renderSection()
     await expandComposer()
     const drop = new Event('drop', { bubbles: true, cancelable: true })
+    const droppedFile = imageFile('drop.png')
     Object.defineProperty(drop, 'dataTransfer', {
-      value: { files: [imageFile('drop.png')] },
+      value: {
+        files: [droppedFile],
+        items: [{ kind: 'file', type: droppedFile.type, getAsFile: () => droppedFile }],
+        types: ['Files'],
+        getData: () => '',
+      },
     })
+    const dropTarget =
+      document.querySelector('[data-drive-message-editor] .drive-tiptap-content') ??
+      document.querySelector('[data-drive-message-editor] > div')!
     await act(async () => {
-      document.querySelector('[data-drive-message-editor]')!.dispatchEvent(drop)
+      dropTarget.dispatchEvent(drop)
     })
     const input = document.querySelector(
       'input[type="file"]'

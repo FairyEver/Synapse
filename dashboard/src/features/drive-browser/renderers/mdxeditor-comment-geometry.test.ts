@@ -383,8 +383,170 @@ describe('MDXEditor comment geometry', () => {
     })
 
     const matched = findDriveEditorCommentImage(root, uniqueAltThread, projection, new Map())
-    expect(matched?.alt).toBe('独立原始图片说明')
+    expect(matched?.getAttribute('alt')).toBe('独立原始图片说明')
     expect(findDriveEditorCommentImage(root, duplicateEmptyAltThread, projection, new Map())).toBeNull()
+  })
+
+  it('triggers geometry update on capture-phase scroll inside contentRoot and ignores ProseMirror-separator images', async () => {
+    const frames = new Map<number, FrameRequestCallback>()
+    let nextFrameId = 1
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      const id = nextFrameId++
+      frames.set(id, callback)
+      return id
+    })
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id))
+
+    const observedElements: Element[] = []
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe(target: Element) {
+          observedElements.push(target)
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    )
+
+    let tableScrollLeft = 0
+    const originalGetClientRectsDescriptor = Object.getOwnPropertyDescriptor(
+      Range.prototype,
+      'getClientRects',
+    )
+    Object.defineProperty(Range.prototype, 'getClientRects', {
+      configurable: true,
+      value: () =>
+        [
+          {
+            x: 120 - tableScrollLeft,
+            y: 80,
+            top: 80,
+            left: 120 - tableScrollLeft,
+            width: 40,
+            height: 18,
+            right: 160 - tableScrollLeft,
+            bottom: 98,
+            toJSON: () => ({}),
+          },
+        ] as unknown as DOMRectList,
+    })
+
+    try {
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this.hasAttribute('data-test-scroll') || this.hasAttribute('data-test-host')) {
+          return {
+            x: 0,
+            y: 0,
+            top: 0,
+            left: 0,
+            width: 600,
+            height: 400,
+            right: 600,
+            bottom: 400,
+            toJSON: () => ({}),
+          }
+        }
+        return {
+          x: 0,
+          y: 0,
+          top: 0,
+          left: 0,
+          width: 0,
+          height: 0,
+          right: 0,
+          bottom: 0,
+          toJSON: () => ({}),
+        }
+      })
+
+      const thread = commentThread({ exact: '单元格', cached: { start: 0, end: 3 } })
+
+      function TableScrollHarness() {
+        const scrollRef = useRef<HTMLDivElement | null>(null)
+        const contentHostRef = useRef<HTMLDivElement | null>(null)
+        const { geometry } = useDriveEditorCommentGeometry({
+          enabled: true,
+          layoutKey: 'wide:open',
+          resetKey: 'table-scroll',
+          threads: [thread],
+          projection: null,
+          imagePreviewUrls: new Map(),
+          scrollRef,
+          contentHostRef,
+          contentRootSelector: '.drive-tiptap-content',
+        })
+        return createElement(
+          'div',
+          { ref: scrollRef, 'data-test-scroll': 'true' },
+          createElement(
+            'div',
+            { ref: contentHostRef, 'data-test-host': 'true' },
+            createElement(
+              'div',
+              { className: 'drive-tiptap-content' },
+              createElement(
+                'div',
+                { className: 'tableWrapper', 'data-test-table-wrapper': 'true' },
+                createElement('p', null, '单元格'),
+              ),
+              createElement('img', { className: 'ProseMirror-separator', alt: '' }),
+              createElement('img', { src: '/real.png', alt: 'real' }),
+            ),
+          ),
+          createElement('output', {
+            'data-test-rects': JSON.stringify(geometry.overlayRects),
+          }),
+        )
+      }
+
+      hookHost = document.createElement('div')
+      document.body.append(hookHost)
+      hookRoot = createRoot(hookHost)
+
+      act(() => {
+        hookRoot?.render(createElement(TableScrollHarness))
+      })
+      while (frames.size > 0) {
+        const pending = [...frames]
+        frames.clear()
+        await act(async () => {
+          pending.forEach(([, callback]) => callback(0))
+        })
+      }
+
+      expect(observedElements.some((el) => el.classList.contains('ProseMirror-separator'))).toBe(false)
+      expect(observedElements.some((el) => el.getAttribute('src') === '/real.png')).toBe(true)
+
+      const initialRects = JSON.parse(
+        hookHost.querySelector('output')?.getAttribute('data-test-rects') ?? '[]',
+      ) as readonly { readonly left: number }[]
+      expect(initialRects[0]?.left).toBe(120)
+
+      tableScrollLeft = 45
+      const tableWrapper = hookHost.querySelector<HTMLElement>('[data-test-table-wrapper="true"]')!
+      act(() => {
+        tableWrapper.dispatchEvent(new Event('scroll', { bubbles: false }))
+      })
+      while (frames.size > 0) {
+        const pending = [...frames]
+        frames.clear()
+        await act(async () => {
+          pending.forEach(([, callback]) => callback(0))
+        })
+      }
+
+      const scrolledRects = JSON.parse(
+        hookHost.querySelector('output')?.getAttribute('data-test-rects') ?? '[]',
+      ) as readonly { readonly left: number }[]
+      expect(scrolledRects[0]?.left).toBe(75)
+    } finally {
+      if (originalGetClientRectsDescriptor) {
+        Object.defineProperty(Range.prototype, 'getClientRects', originalGetClientRectsDescriptor)
+      } else {
+        Reflect.deleteProperty(Range.prototype, 'getClientRects')
+      }
+    }
   })
 
   it('scans only the custom contentRootSelector without depending on .drive-mdxeditor-content', async () => {

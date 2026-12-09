@@ -6,6 +6,7 @@ import {
   createDriveMermaidConfig,
   renderDriveMermaidDiagrams,
   renderDriveMermaidSvg,
+  resetDriveMermaidThemeCache,
   restoreDriveMermaidDiagrams,
 } from './markdown-mermaid-renderer'
 
@@ -22,6 +23,7 @@ const THEME_TOKENS = [
 ]
 
 beforeEach(() => {
+  resetDriveMermaidThemeCache()
   document.body.innerHTML = ''
   THEME_TOKENS.forEach((token) => document.documentElement.style.setProperty(token, 'oklch(0.5 0 0)'))
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
@@ -33,6 +35,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  resetDriveMermaidThemeCache()
   THEME_TOKENS.forEach((token) => document.documentElement.style.removeProperty(token))
   vi.restoreAllMocks()
 })
@@ -218,6 +221,22 @@ describe('drive markdown Mermaid renderer', () => {
       }),
     }))
     expect(mermaid.render).toHaveBeenCalledWith(expect.any(String), 'graph TD; A-->B')
+  })
+
+  it('reuses a single canvas per theme resolution and caches resolved theme variables until tokens change', () => {
+    const getContextSpy = vi.mocked(HTMLCanvasElement.prototype.getContext)
+    const root = markdownRoot('')
+
+    const first = createDriveMermaidConfig(root)
+    expect(getContextSpy).toHaveBeenCalledTimes(1)
+
+    const second = createDriveMermaidConfig(root)
+    expect(getContextSpy).toHaveBeenCalledTimes(1)
+    expect(second.themeVariables).toEqual(first.themeVariables)
+
+    document.documentElement.style.setProperty('--background', 'oklch(0.95 0 0)')
+    createDriveMermaidConfig(root)
+    expect(getContextSpy).toHaveBeenCalledTimes(2)
   })
 })
 

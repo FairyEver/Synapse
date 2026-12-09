@@ -38,7 +38,7 @@ export type DriveTipTapEditorContextProviderProps = {
   readonly children: ReactNode
 }
 
-const EMPTY_RELATIVE_IMAGE_URLS: ReadonlyMap<string, string | null> = new Map()
+export const EMPTY_RELATIVE_IMAGE_URLS: ReadonlyMap<string, string | null> = new Map()
 
 function noopUnregister(): void {}
 
@@ -107,7 +107,7 @@ function shouldStopDriveNodeViewEvent({ event }: { readonly event: Event }): boo
   if (event.type.startsWith('drag') || event.type === 'drop') return false
   return Boolean(
     target.closest(
-      '[data-drive-tiptap-node-ui="true"], button, input, textarea, select, [role="button"], [role="combobox"], [role="listbox"], [role="option"]',
+      '[data-drive-tiptap-node-ui="true"], [data-drive-mermaid-diagram="true"], button, input, textarea, select, [role="button"], [role="combobox"], [role="listbox"], [role="option"]',
     ),
   )
 }

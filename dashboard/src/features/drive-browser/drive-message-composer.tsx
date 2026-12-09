@@ -7,32 +7,38 @@ type RichProps = ComponentProps<typeof import('./drive-message-rich-composer').D
 const RichComposer = createDriveLazyComponent<RichProps>(
   () => import('./drive-message-rich-composer').then((module) => ({ default: module.DriveMessageRichComposer })),
   ({ value, onChange, label, busy, fieldVariant = 'primary' }: RichProps) => (
-    <TextArea fullWidth autoFocus variant={fieldVariant} aria-label={label} rows={3} value={value} disabled={busy} onChange={(event) => onChange(event.target.value)} />
+    <div data-drive-composer-fallback="true">
+      <TextArea fullWidth autoFocus variant={fieldVariant} aria-label={label} rows={3} value={value} disabled={busy} onChange={(event) => onChange(event.target.value)} />
+    </div>
   ),
 )
 
 export function DriveMessageComposer(props: RichProps) {
   const [pendingImages, setPendingImages] = useState<readonly File[]>([])
   const onConsumed = useCallback(() => setPendingImages([]), [])
+  const expanded = props.expanded ?? true
   const queueImages = (files: readonly File[]) => {
     if (!files.length || props.busy) return
     setPendingImages((previous) => [...previous, ...files])
     if (props.expanded === false) props.onExpand?.()
   }
+  const isRichComposerMounted = (container: HTMLDivElement) =>
+    expanded && !container.querySelector('[data-drive-composer-fallback="true"]')
   const onPaste = (event: ClipboardEvent<HTMLDivElement>) => {
-    const files = Array.from(event.clipboardData.items).filter((item) => item.type.startsWith('image/'))
+    if (isRichComposerMounted(event.currentTarget)) return
+    const files = Array.from(event.clipboardData?.items ?? []).filter((item) => item.type.startsWith('image/'))
       .map((item) => item.getAsFile()).filter((file): file is File => file !== null)
     if (!files.length) return
     event.preventDefault(); event.stopPropagation(); queueImages(files)
   }
   const onDrop = (event: DragEvent<HTMLDivElement>) => {
-    if (!event.dataTransfer.files.length) return
+    if (isRichComposerMounted(event.currentTarget)) return
+    if (!event.dataTransfer?.files?.length) return
     event.preventDefault(); event.stopPropagation(); queueImages(Array.from(event.dataTransfer.files))
   }
-  const expanded = props.expanded ?? true
   return (
     <div data-drive-message-editor role='group' aria-label={props.label} className='w-full min-w-0 space-y-3' onPasteCapture={onPaste} onDropCapture={onDrop}
-      onDragOverCapture={(event) => { if (Array.from(event.dataTransfer.types).includes('Files')) event.preventDefault() }}
+      onDragOverCapture={(event) => { if (Array.from(event.dataTransfer?.types ?? []).includes('Files')) event.preventDefault() }}
       onKeyDown={(event) => { event.stopPropagation(); if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') event.preventDefault() }}>
       {expanded ? <RichComposer {...props} pendingImages={pendingImages} onPendingImagesConsumed={onConsumed} /> : (<>
         <TextArea fullWidth variant={props.fieldVariant ?? 'primary'} aria-label={props.label} placeholder='写下留言…' rows={3}

@@ -6,9 +6,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createDriveTipTapExtensions } from './tiptap-schema-extensions'
 import { serializeTipTapDocToMarkdown, parseMarkdownToTipTapDoc } from './tiptap-markdown-codec'
 import {
+  DRIVE_PENDING_IMAGE_UPLOAD_PREFIX,
+  appendMarkdownImage,
   createDriveTipTapDropHandler,
   createDriveTipTapPasteHandler,
+  dataImageUriToFile,
+  extractClipboardImageFiles,
   isPureSingleImageWrapperHtml,
+  removePlaceholderTokenFromMarkdown,
+  type DriveTipTapPastePlaceholderSettlement,
 } from './tiptap-paste-handler'
 
 const activeEditors: Editor[] = []
@@ -150,8 +156,10 @@ async function flushAsync() {
 
 afterEach(() => {
   for (const editor of activeEditors.splice(0)) {
-    const host = editor.view.dom.parentElement
-    editor.destroy()
+    const host = editor.isDestroyed ? null : editor.view.dom.parentElement
+    if (!editor.isDestroyed) {
+      editor.destroy()
+    }
     host?.remove()
   }
   document.body.innerHTML = ''
@@ -637,6 +645,291 @@ describe('tiptap-paste-handler', () => {
       expect(srcs).toEqual(['/object/img_mixed_valid'])
       expect(editor.getHTML()).not.toContain('blob:')
       expect(editor.getHTML()).not.toContain('data:')
+    })
+  })
+
+  describe('Batch B fixes: clipboard filtering, pre-checks, single DOMParser, localized cleanup & source-mode completion', () => {
+    it('extractClipboardImageFiles ignores document files (.pdf/.md/.docx/.txt) and only falls back on image extensions when file.type is empty', () => {
+      const pdfEmptyType = new File(['%PDF'], 'report.pdf', { type: '' })
+      const pdfTyped = new File(['%PDF'], 'report.pdf', { type: 'application/pdf' })
+      const mdEmptyType = new File(['# hi'], 'notes.md', { type: '' })
+      const docxEmptyType = new File(['zip'], 'spec.docx', { type: '' })
+      const txtEmptyType = new File(['txt'], 'readme.txt', { type: '' })
+      const pngEmptyType = new File(['png'], 'CLIPBOARD.PNG', { type: '' })
+      const svgTyped = new File(['<svg/>'], 'icon.svg', { type: 'image/svg+xml' })
+
+      const extracted = extractClipboardImageFiles({
+        items: [],
+        files: [
+          pdfEmptyType,
+          pdfTyped,
+          mdEmptyType,
+          docxEmptyType,
+          txtEmptyType,
+          pngEmptyType,
+          svgTyped,
+        ],
+      } as unknown as DataTransfer)
+
+      expect(extracted).toEqual([pngEmptyType, svgTyped])
+    })
+
+    it('rejects >20MB base64 and non-base64 data:image URIs before decoding or allocating buffers, and normalizes control chars in header', async () => {
+      const atobSpy = vi.spyOn(globalThis, 'atob')
+      const decodeSpy = vi.spyOn(globalThis, 'decodeURIComponent')
+      const uploadImage = vi.fn(async () => '/object/img_ctrl_header')
+      const onError = vi.fn()
+      const { editor } = createEditorHarness({ uploadImage, onError })
+
+      // 27,962,028 base64 chars with no padding => 20,971,521 bytes (> 20MB)
+      const oversizedBase64 = 'A'.repeat(27_962_028)
+      const base64Result = dataImageUriToFile(
+        `data:image/png;base64,${oversizedBase64}`,
+        0,
+      )
+      expect(base64Result).toEqual({ error: '图片超过 20MB 限制。' })
+      expect(atobSpy).not.toHaveBeenCalled()
+
+      const oversizedPlainPayload = 'x'.repeat(20 * 1024 * 1024 + 1)
+      const plainResult = dataImageUriToFile(
+        `data:image/png,${oversizedPlainPayload}`,
+        1,
+      )
+      expect(plainResult).toEqual({ error: '图片超过 20MB 限制。' })
+      expect(decodeSpy).not.toHaveBeenCalled()
+
+      // Control characters inside header (MIME & ;base64) must normalize cleanly
+      const base64Png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+      dispatchPaste(editor, {
+        html: `<p>控制字符</p><p><img src="data:image/\u000apng;ba\u0009se64,${base64Png}" alt="清洗头"></p>`,
+        items: [createClipboardItem('text/html', null)],
+      })
+      await flushAsync()
+
+      expect(onError).not.toHaveBeenCalled()
+      expect(uploadImage).toHaveBeenCalledTimes(1)
+      expect(uploadImage.mock.calls[0]?.[0].type).toBe('image/png')
+      expect(editor.getHTML()).toContain('/object/img_ctrl_header')
+    })
+
+    it('parses pasted text/html with DOMParser only once inside pasteHandler per paste event', () => {
+      const { editor, pasteHandler } = createEditorHarness()
+      const parseSpy = vi.spyOn(window.DOMParser.prototype, 'parseFromString')
+      const base64Png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+      const emptySlice = editor.state.doc.slice(0, 0)
+
+      const makeEvent = (html: string, items: readonly ReturnType<typeof createClipboardItem>[]) => {
+        const event = new Event('paste', { bubbles: true, cancelable: true })
+        Object.defineProperty(event, 'clipboardData', {
+          value: {
+            getData: (type: string) => (type === 'text/html' ? html : ''),
+            items,
+            files: [],
+          },
+        })
+        return event as unknown as ClipboardEvent
+      }
+
+      pasteHandler(
+        editor.view,
+        makeEvent(
+          `<p>单次解析</p><p><img src="data:image/png;base64,${base64Png}"></p>`,
+          [createClipboardItem('text/html', null)],
+        ),
+        emptySlice,
+      )
+      expect(parseSpy).toHaveBeenCalledTimes(1)
+
+      parseSpy.mockClear()
+      pasteHandler(
+        editor.view,
+        makeEvent('<p><img src="https://x/a.png"></p>', [
+          createClipboardItem('text/html', null),
+          createClipboardItem(
+            'image/png',
+            new File(['png'], 'single.png', { type: 'image/png' }),
+          ),
+        ]),
+        emptySlice,
+      )
+      expect(parseSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it('removePlaceholderTokenFromMarkdown only removes the placeholder and its adjacent blank line without normalizing unrelated blocks', () => {
+      const token = `${DRIVE_PENDING_IMAGE_UPLOAD_PREFIX}999-1`
+      const input = [
+        '',
+        '',
+        '```ts',
+        'const a = 1',
+        '',
+        '',
+        'const b = 2',
+        '```',
+        '',
+        `![photo\\[1\\]](${token})`,
+        '',
+        '后续段落',
+        '',
+        '',
+        '',
+        '末尾段落',
+      ].join('\n')
+
+      const output = removePlaceholderTokenFromMarkdown(input, token)
+      expect(output).toBe(
+        [
+          '',
+          '',
+          '```ts',
+          'const a = 1',
+          '',
+          '',
+          'const b = 2',
+          '```',
+          '',
+          '后续段落',
+          '',
+          '',
+          '',
+          '末尾段落',
+        ].join('\n'),
+      )
+
+      expect(removePlaceholderTokenFromMarkdown(`![only](${token})`, token)).toBe('')
+      expect(
+        removePlaceholderTokenFromMarkdown(`前文\n\n<img src="${token}" alt="x">\n\n后文`, token),
+      ).toBe('前文\n\n后文')
+      expect(
+        removePlaceholderTokenFromMarkdown(`前文 ${token && `![inline](${token})`} 后文`, token),
+      ).toBe('前文  后文')
+    })
+
+    it('suppresses onError for already-deleted data:image placeholders and calls onSourceModeImageUploaded when upload completes in source mode or destroyed view', async () => {
+      let rejectDeletedRich!: (err: Error) => void
+      let rejectDeletedSource!: (err: Error) => void
+      let resolveInSourceMode!: (url: string) => void
+      let resolveDestroyedView!: (url: string) => void
+
+      let sourceMode = false
+      let markdownDraft = ''
+      const onError = vi.fn()
+      const onSourceModeImageUploaded = vi.fn(({ alt, url }) => {
+        markdownDraft = appendMarkdownImage(markdownDraft, alt, url)
+      })
+      const settlements: DriveTipTapPastePlaceholderSettlement[] = []
+
+      const uploadImage = vi
+        .fn<(file: File) => Promise<string>>()
+        .mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectDeletedRich = reject
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectDeletedSource = reject
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveInSourceMode = resolve
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveDestroyedView = resolve
+            }),
+        )
+
+      const host = document.createElement('div')
+      document.body.appendChild(host)
+      const editor = new Editor({
+        element: host,
+        extensions: createDriveTipTapExtensions({ mode: 'document' }),
+        editorProps: {
+          handlePaste: createDriveTipTapPasteHandler({
+            canEdit: () => true,
+            uploadImage,
+            onError,
+            isSourceMode: () => sourceMode,
+            onSourceModeImageUploaded,
+            getMarkdownDraft: () => markdownDraft,
+            onPlaceholderImageSettled: (settlement) => {
+              settlements.push(settlement)
+            },
+          }),
+        },
+      })
+      activeEditors.push(editor)
+
+      const base64Png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+
+      // 1. Delete placeholder in rich-text doc before rejection -> suppress onError
+      dispatchPaste(editor, {
+        html: `<p>保留</p><p><img src="data:image/png;base64,${base64Png}" alt="已删"></p>`,
+        items: [createClipboardItem('text/html', null)],
+      })
+      expect(editor.commands.undo()).toBe(true)
+      rejectDeletedRich(new Error('不应提示的错误'))
+      await flushAsync()
+      expect(onError).not.toHaveBeenCalled()
+
+      // 2. Switch to source mode and delete placeholder from source draft before rejection -> suppress onError
+      dispatchPaste(editor, {
+        html: `<p>源码删</p><p><img src="data:image/png;base64,${base64Png}" alt="源码已删"></p>`,
+        items: [createClipboardItem('text/html', null)],
+      })
+      sourceMode = true
+      markdownDraft = '源码删'
+      rejectDeletedSource(new Error('源码已删不应提示'))
+      await flushAsync()
+      expect(onError).not.toHaveBeenCalled()
+
+      // 3. Non-placeholder upload completes while in source mode -> calls onSourceModeImageUploaded without mutating ProseMirror
+      sourceMode = false
+      const docSizeBefore = editor.state.doc.content.size
+      dispatchPaste(editor, {
+        items: [
+          createClipboardItem(
+            'image/png',
+            new File(['png'], 'source-pic.png', { type: 'image/png' }),
+          ),
+        ],
+      })
+      sourceMode = true
+      markdownDraft = '草稿'
+      resolveInSourceMode('/object/img_in_source')
+      await flushAsync()
+      expect(onSourceModeImageUploaded).toHaveBeenCalledWith({
+        alt: 'source-pic',
+        url: '/object/img_in_source',
+      })
+      expect(markdownDraft).toBe('草稿\n\n![source-pic](/object/img_in_source)')
+      expect(editor.state.doc.content.size).toBe(docSizeBefore)
+
+      // 4. Non-placeholder upload completes after view.destroy() -> falls back to onSourceModeImageUploaded;
+      //    placeholder settlement also fires on destroyed view
+      sourceMode = false
+      dispatchPaste(editor, {
+        items: [
+          createClipboardItem(
+            'image/png',
+            new File(['png'], 'destroyed-pic.png', { type: 'image/png' }),
+          ),
+        ],
+      })
+      editor.destroy()
+      resolveDestroyedView('/object/img_after_destroy')
+      await flushAsync()
+      expect(onSourceModeImageUploaded).toHaveBeenCalledWith({
+        alt: 'destroyed-pic',
+        url: '/object/img_after_destroy',
+      })
     })
   })
 })

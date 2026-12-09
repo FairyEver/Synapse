@@ -2,6 +2,7 @@
 
 import { act, useEffect, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { NodeSelection } from '@tiptap/pm/state'
 import { Editor, EditorContent } from '@tiptap/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -724,5 +725,303 @@ describe('tiptap-node-views', () => {
     const backToPreviewModel = createDriveEditorTextModel(contentRoot, snapshotMap())
     expect(backToPreviewModel.text).toBe('Introconst x = 1graph TD; A-->BTail')
     expect(backToPreviewModel.segments.find((s) => backToPreviewModel.text.slice(s.start, s.end) === 'graph TD; A-->B')?.unmeasurable).toBe(true)
+  })
+
+  it('Batch D: resolves explicit null relative image to empty src, blocks data/blob schemes, gates syncStandalone on docChanged, and preserves broken-image alt offsets', async () => {
+    const relativeUrls = new Map<string, string | null>([
+      ['./missing.png', null],
+    ])
+
+    const { editor, container } = await mountEditor({
+      content: {
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              { type: 'text', text: '前' },
+              { type: 'driveImage', attrs: { src: './missing.png', alt: '缺失图' } },
+              { type: 'text', text: '中' },
+              { type: 'driveImage', attrs: { src: 'https://example.com/broken.png', alt: '坏图' } },
+              { type: 'text', text: '后' },
+              { type: 'driveImage', attrs: { src: 'data:image/svg+xml,<svg/>', alt: '内联SVG' } },
+              { type: 'driveImage', attrs: { src: 'blob:https://example.com/1', alt: 'Blob图' } },
+            ],
+          },
+        ],
+      },
+      relativeImagePreviewUrls: relativeUrls,
+    })
+
+    // Only https://example.com/broken.png renders an <img>; null relative and data:/blob: render fallbacks without <img>
+    const imgs = container.querySelectorAll<HTMLImageElement>('img[src]')
+    expect(imgs).toHaveLength(1)
+    expect(imgs[0]?.getAttribute('src')).toBe('https://example.com/broken.png')
+
+    await act(async () => {
+      imgs[0]!.dispatchEvent(new Event('error'))
+    })
+    await flushEffects()
+
+    const fallbacks = container.querySelectorAll<HTMLElement>('[data-drive-markdown-image-fallback="true"]')
+    expect(fallbacks).toHaveLength(4)
+    expect(fallbacks[0]?.getAttribute('data-drive-image-src')).toBe('./missing.png')
+    expect(fallbacks[0]?.getAttribute('data-drive-markdown-image-alt')).toBe('缺失图')
+    expect(fallbacks[1]?.getAttribute('data-drive-image-src')).toBe('https://example.com/broken.png')
+    expect(fallbacks[1]?.getAttribute('data-drive-markdown-image-alt')).toBe('坏图')
+    expect(fallbacks[2]?.getAttribute('data-drive-image-src')).toBe('data:image/svg+xml,<svg/>')
+    expect(fallbacks[3]?.getAttribute('data-drive-image-src')).toBe('blob:https://example.com/1')
+
+    // createDriveEditorTextModel must account for all broken/fallback image alts while skipping "图片无法显示"
+    const contentRoot = container.querySelector<HTMLElement>('.drive-tiptap-content')!
+    const model = createDriveEditorTextModel(contentRoot)
+    expect(model.text).toBe('前缺失图中坏图后内联SVGBlob图')
+    expect(model.text).not.toContain('图片无法显示')
+
+    // Cursor move (selection-only transaction without docChanged) must not call doc.resolve for image nodes
+    const resolveSpy = vi.spyOn(editor.state.doc, 'resolve')
+    await act(async () => {
+      editor.commands.setTextSelection(1)
+    })
+    await flushEffects()
+    const imageNodePositions = new Set<number>()
+    editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === 'driveImage') {
+        imageNodePositions.add(pos)
+      }
+    })
+    const imageResolveCalls = resolveSpy.mock.calls.filter(([pos]) =>
+      imageNodePositions.has(pos),
+    )
+    expect(imageResolveCalls).toEqual([])
+  })
+
+  it('Batch D: caches Mermaid SVG across preview/source toggles, deduplicates case-insensitive languages, and selects codeBlock on diagram click', async () => {
+    const renderMermaidSvg = vi.fn(async ({ source }: { readonly source: string }) =>
+      createMockSvgElement(`cached:${source}`),
+    )
+
+    const { editor, container } = await mountEditor({
+      content: {
+        type: 'doc',
+        content: [
+          {
+            type: 'codeBlock',
+            attrs: { language: 'Mermaid' },
+            content: [{ type: 'text', text: 'flowchart TD\nA --> B' }],
+          },
+          {
+            type: 'codeBlock',
+            attrs: { language: 'TypeScript' },
+            content: [{ type: 'text', text: 'const x = 1' }],
+          },
+        ],
+      },
+      renderMermaidSvg,
+    })
+
+    // Initial Mermaid render runs once
+    expect(renderMermaidSvg).toHaveBeenCalledTimes(1)
+    const blocks = container.querySelectorAll<HTMLElement>('[data-drive-code-block="true"]')
+    const selects = container.querySelectorAll('select')
+    expect(selects).toHaveLength(2)
+
+    // No duplicate language option for 'Mermaid' or 'TypeScript'
+    const mermaidOptions = Array.from(selects[0]!.options).map((o) => o.value)
+    expect(mermaidOptions.filter((v) => v.toLowerCase() === 'mermaid')).toEqual(['mermaid'])
+    const tsOptions = Array.from(selects[1]!.options).map((o) => o.value)
+    expect(tsOptions.filter((v) => v.toLowerCase() === 'typescript')).toEqual(['typescript'])
+
+    // Re-selecting canonical 'mermaid' / 'typescript' preserves original node.attrs.language
+    await act(async () => {
+      selects[0]!.value = 'mermaid'
+      selects[0]!.dispatchEvent(new Event('change', { bubbles: true }))
+      selects[1]!.value = 'typescript'
+      selects[1]!.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await flushEffects()
+    expect(editor.state.doc.child(0).attrs.language).toBe('Mermaid')
+    expect(editor.state.doc.child(1).attrs.language).toBe('TypeScript')
+
+    // Click rendered diagram -> selects the codeBlock node via NodeSelection instead of hidden contentDOM
+    const diagramFigure = blocks[0]!.querySelector<HTMLElement>('[data-drive-mermaid-diagram="true"]')!
+    await act(async () => {
+      diagramFigure.click()
+    })
+    await flushEffects()
+    expect(editor.state.selection).toBeInstanceOf(NodeSelection)
+    expect(editor.state.selection.from).toBe(0)
+
+    // Toggle Mermaid to source and back without edits -> SVG restores from cache without calling renderMermaidSvg again
+    await act(async () => {
+      findButton('编辑源码', blocks[0]!).click()
+    })
+    await flushEffects()
+    expect(blocks[0]!.querySelector('[data-drive-mermaid-rendered="true"] svg')).toBeNull()
+
+    await act(async () => {
+      findButton('预览', blocks[0]!).click()
+    })
+    await flushEffects()
+    expect(blocks[0]!.querySelector('[data-drive-mermaid-rendered="true"] svg')).not.toBeNull()
+    expect(renderMermaidSvg).toHaveBeenCalledTimes(1)
+  })
+
+  it('Batch D: guards empty rawMarkdown saves, keeps multiline inline TextArea mounted on newline deletion, focuses editor on delete, and closes overlays on readOnly', async () => {
+    const content = {
+      type: 'doc',
+      content: [
+        {
+          type: 'rawMarkdownBlock',
+          attrs: { kind: 'html', label: null, raw: '<div>Block</div>' },
+        },
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: 'Before ' },
+            {
+              type: 'rawMarkdownInline',
+              attrs: { kind: 'html', label: null, raw: '<span>Line1\nLine2</span>' },
+            },
+          ],
+        },
+      ],
+    }
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root: Root = createRoot(container)
+    let capturedEditor: Editor | null = null
+    const nodeViews = createDriveTipTapNodeViews()
+
+    function ToggleableReadOnlyHarness({ readOnly }: { readonly readOnly: boolean }) {
+      const [editor] = useState(
+        () =>
+          new Editor({
+            editable: true,
+            content,
+            extensions: createDriveTipTapExtensions({ nodeViews }),
+          }),
+      )
+      useEffect(() => {
+        capturedEditor = editor
+        return () => {
+          editor.destroy()
+        }
+      }, [editor])
+      return (
+        <DriveTipTapEditorContextProvider readOnly={readOnly}>
+          <div className="drive-tiptap-content">
+            <EditorContent editor={editor} />
+          </div>
+        </DriveTipTapEditorContextProvider>
+      )
+    }
+
+    await act(async () => {
+      root.render(<ToggleableReadOnlyHarness readOnly={false} />)
+    })
+    await flushEffects()
+    harnesses.push({
+      editor: capturedEditor!,
+      container,
+      unmount: async () => {
+        await act(async () => root.unmount())
+        container.remove()
+      },
+    })
+
+    // 1. Block Modal: empty/whitespace disables 保存 and shows FieldError; readOnly closes modal
+    const blockCard = container.querySelector<HTMLElement>('[data-drive-raw-markdown-block="true"]')!
+    await act(async () => {
+      findButton('编辑源码', blockCard).click()
+    })
+    await flushEffects()
+    const modalDialog = document.querySelector('[role="dialog"]')!
+    const modalTextarea = modalDialog.querySelector('textarea')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+      setter.call(modalTextarea, '   ')
+      modalTextarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(findButton('保存', modalDialog).disabled).toBe(true)
+    expect(modalDialog.textContent).toContain('源码不能为空')
+
+    // Flipping readOnly to true closes the open Modal cleanly (and stays closed when readOnly returns to false)
+    await act(async () => {
+      root.render(<ToggleableReadOnlyHarness readOnly={true} />)
+    })
+    await flushEffects()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+
+    await act(async () => {
+      root.render(<ToggleableReadOnlyHarness readOnly={false} />)
+    })
+    await flushEffects()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+
+    const inlineTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-drive-raw-markdown-inline="true"] button',
+    )!
+    await act(async () => {
+      inlineTrigger.click()
+    })
+    await flushEffects()
+
+    const popoverDialog = document.querySelector('[data-slot="popover-dialog"]')!
+    const inlineTextarea = popoverDialog.querySelector('textarea')!
+    expect(inlineTextarea).not.toBeNull()
+    inlineTextarea.focus()
+
+    // Deleting the newline keeps the exact same <textarea> element mounted and focused
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+      setter.call(inlineTextarea, '<span>SingleLine</span>')
+      inlineTextarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(popoverDialog.querySelector('textarea')).toBe(inlineTextarea)
+    expect(document.activeElement).toBe(inlineTextarea)
+
+    // Empty inline draft disables 保存
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+      setter.call(inlineTextarea, '  ')
+      inlineTextarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(findButton('保存', popoverDialog).disabled).toBe(true)
+    expect(popoverDialog.textContent).toContain('源码不能为空')
+
+    // Flipping readOnly to true closes the open Popover and keeps it closed when editable again
+    await act(async () => {
+      root.render(<ToggleableReadOnlyHarness readOnly={true} />)
+    })
+    await flushEffects()
+    expect(document.querySelector('[data-slot="popover-dialog"]')).toBeNull()
+
+    await act(async () => {
+      root.render(<ToggleableReadOnlyHarness readOnly={false} />)
+    })
+    await flushEffects()
+    expect(document.querySelector('[data-slot="popover-dialog"]')).toBeNull()
+
+    // Reopen popover and verify deleteNode calls editor.commands.focus() -> focuses editor view
+    const reopenedTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-drive-raw-markdown-inline="true"] button',
+    )!
+    await act(async () => {
+      reopenedTrigger.click()
+    })
+    await flushEffects()
+    const popoverForDelete = document.querySelector('[data-slot="popover-dialog"]')!
+    const focusSpy = vi.spyOn(capturedEditor!.view, 'focus')
+    await act(async () => {
+      findButton('删除', popoverForDelete).click()
+    })
+    await act(async () => {
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    })
+    await flushEffects()
+    expect(focusSpy).toHaveBeenCalled()
+    expect(container.querySelector('[data-drive-raw-markdown-inline="true"]')).toBeNull()
   })
 })

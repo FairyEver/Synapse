@@ -6,6 +6,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createDriveTipTapExtensions,
   DRIVE_TOP_LEVEL_SOURCE_META_TYPES,
+  parsePositiveImageDimension,
+  replaceEditorDocWithResetHistory,
+  sanitizeDriveImageSrc,
   type DriveSourceMeta,
 } from './tiptap-schema-extensions'
 
@@ -366,6 +369,60 @@ describe('tiptap-schema-extensions', () => {
       })
       const container = renderDocToContainer(unsafeEditor)
       expect(container.querySelector('img')?.hasAttribute('src')).toBe(false)
+    })
+
+    it('rejects all data: and blob: image URIs including uppercase/leading-space variants while allowing http/https/relative/upload placeholders', () => {
+      const editor = createTestEditor(
+        [
+          '<p>',
+          '<img src="data:image/svg+xml,<svg/>" alt="svg">',
+          '<img src="DATA:image/png;base64,abc" alt="upper">',
+          '<img src=" data:image/png;base64,abc" alt="spaced">',
+          '<img src="blob:https://example.com/123" alt="blob">',
+          '<img src=" https://example.com/ok.png " alt="https">',
+          '<img src="http://example.com/ok.png" alt="http">',
+          '<img src="./data.png" alt="rel">',
+          '<img src="urn:drive-image-upload:temp-1" alt="upload">',
+          '</p>',
+        ].join(''),
+      )
+
+      const srcs: string[] = []
+      editor.state.doc.child(0).forEach((node) => {
+        if (node.type.name === 'driveImage') {
+          srcs.push(String(node.attrs.src))
+        }
+      })
+      expect(srcs).toEqual([
+        'https://example.com/ok.png',
+        'http://example.com/ok.png',
+        './data.png',
+        'urn:drive-image-upload:temp-1',
+      ])
+
+      expect(sanitizeDriveImageSrc('d\u000aata:image/svg+xml,<svg/>')).toBeNull()
+      expect(sanitizeDriveImageSrc(' b\tlob:https://example.com/1')).toBeNull()
+      expect(sanitizeDriveImageSrc('urn:drive-image-upload:temp-1')).toBe('urn:drive-image-upload:temp-1')
+    })
+
+    it('parses strictly positive integer image dimensions consistently and rejects <= 0 or non-numeric values', () => {
+      expect(parsePositiveImageDimension(320)).toBe(320)
+      expect(parsePositiveImageDimension(' 320 ')).toBe(320)
+      expect(parsePositiveImageDimension(0)).toBeNull()
+      expect(parsePositiveImageDimension(-5)).toBeNull()
+      expect(parsePositiveImageDimension('0')).toBeNull()
+      expect(parsePositiveImageDimension('-5')).toBeNull()
+      expect(parsePositiveImageDimension('100%')).toBeNull()
+
+      const editor = createTestEditor(
+        '<p><img src="./a.png" width="320" height="0"><img src="./b.png" width="-5" height="180"><img src="./c.png" width="100%"></p>',
+      )
+      const paragraph = editor.state.doc.child(0)
+      expect(paragraph.child(0).attrs.width).toBe(320)
+      expect(paragraph.child(0).attrs.height).toBeNull()
+      expect(paragraph.child(1).attrs.width).toBeNull()
+      expect(paragraph.child(1).attrs.height).toBe(180)
+      expect(paragraph.child(2).attrs.width).toBeNull()
     })
   })
 
@@ -740,6 +797,79 @@ describe('tiptap-schema-extensions', () => {
         'italic',
         'strike',
       ])
+    })
+
+    it('takes the O(1) fast path on inline textblock edits, propagates addToHistory:false on cleanup, and emits selectionUpdate on reset', () => {
+      const meta: DriveSourceMeta = {
+        id: 'p1',
+        sourceSlice: 'Hello world',
+        leadingSeparator: '',
+        initialFingerprint: 'fp-p1',
+      }
+      const editor = createTestEditor({
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            attrs: { __sourceMeta: meta },
+            content: [{ type: 'text', text: 'Hello world' }],
+          },
+        ],
+      })
+
+      // Inline edit inside single textblock keeps __sourceMeta untouched without scanning doc children
+      const forEachSpy = vi.spyOn(editor.state.doc, 'forEach')
+      editor.commands.insertContentAt(6, '!')
+      expect(forEachSpy).not.toHaveBeenCalled()
+      expect(editor.state.doc.child(0).attrs.__sourceMeta).toEqual(meta)
+      forEachSpy.mockRestore()
+
+      // Non-history clone transaction propagates addToHistory:false to SourceMetaExtension cleanup
+      const clonedNode = editor.state.doc.child(0)
+      const nonHistoryCloneTr = editor.state.tr
+        .replace(
+          editor.state.doc.content.size,
+          editor.state.doc.content.size,
+          new Slice(clonedNode.type.schema.nodes.doc.create(null, [clonedNode.copy(clonedNode.content)]).content, 0, 0),
+        )
+        .setMeta('addToHistory', false)
+      editor.view.dispatch(nonHistoryCloneTr)
+      expect(editor.state.doc.childCount).toBe(2)
+      expect(editor.state.doc.child(1).attrs.__sourceMeta).toBeNull()
+      // Undo reverts the earlier inline edit ("!"), not the non-history clone + cleanup
+      expect(editor.commands.undo()).toBe(true)
+      expect(editor.state.doc.childCount).toBe(2)
+      expect(editor.state.doc.child(0).textContent).toBe('Hello world')
+
+      // replaceEditorDocWithResetHistory emits selectionUpdate when selection position changes and ignores destroyed editors
+      editor.commands.setTextSelection(6)
+      const selectionUpdates = vi.fn()
+      const transactions = vi.fn()
+      editor.on('selectionUpdate', selectionUpdates)
+      editor.on('transaction', transactions)
+
+      const replacementDoc = editor.schema.nodes.doc.create(null, [
+        editor.schema.nodes.paragraph.create(null, [editor.schema.text('Fresh doc')]),
+      ])
+      replaceEditorDocWithResetHistory(editor, replacementDoc)
+      expect(transactions).toHaveBeenCalledTimes(1)
+      expect(selectionUpdates).toHaveBeenCalledTimes(1)
+      expect(editor.state.doc.textContent).toBe('Fresh doc')
+
+      // Replacing again when selection stays at position 1 does not spuriously emit selectionUpdate
+      replaceEditorDocWithResetHistory(editor, replacementDoc)
+      expect(transactions).toHaveBeenCalledTimes(2)
+      expect(selectionUpdates).toHaveBeenCalledTimes(1)
+
+      const destroyedHost = document.createElement('div')
+      document.body.appendChild(destroyedHost)
+      const destroyedEditor = new Editor({
+        element: destroyedHost,
+        extensions: createDriveTipTapExtensions(),
+      })
+      destroyedEditor.destroy()
+      destroyedHost.remove()
+      expect(() => replaceEditorDocWithResetHistory(destroyedEditor, replacementDoc)).not.toThrow()
     })
   })
 })

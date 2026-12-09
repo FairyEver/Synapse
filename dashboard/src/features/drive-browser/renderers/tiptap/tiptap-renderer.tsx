@@ -1,5 +1,6 @@
 import './tiptap-editor.css'
 import { TextArea } from '@heroui/react'
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { EditorContent, getSchema, useEditor, type Editor } from '@tiptap/react'
 import {
   useCallback,
@@ -59,6 +60,7 @@ import {
   type DriveRendererToolbarItem,
 } from '../drive-renderer-toolbar-context'
 import {
+  EMPTY_RELATIVE_IMAGE_URLS,
   createDriveTipTapNodeViews,
   DriveTipTapEditorContextProvider,
 } from './tiptap-editor-context'
@@ -70,6 +72,7 @@ import {
 import { useDriveTipTapOutline } from './tiptap-outline'
 import {
   DRIVE_PENDING_IMAGE_UPLOAD_PREFIX,
+  appendMarkdownImage,
   createDriveTipTapDropHandler,
   createDriveTipTapPasteHandler,
   removePlaceholderTokenFromMarkdown,
@@ -156,11 +159,24 @@ export function DriveTipTapRenderer({
   )
   const docContextRef = useRef<TipTapDocumentContext>(initialParsed.context)
   const richTextSyncedMarkdownRef = useRef<string>(initialText)
+  const cleanDocRef = useRef<ProseMirrorNode | null>(null)
+  const syncedDocRef = useRef<ProseMirrorNode | null>(null)
+  const lastSerializedDocRef = useRef<ProseMirrorNode | null>(null)
+  const lastSerializedContextRef = useRef<TipTapDocumentContext | null>(null)
+  const previousRelativeImageUrlsRef = useRef<ReadonlyMap<string, string | null>>(
+    EMPTY_RELATIVE_IMAGE_URLS,
+  )
 
   const commentsNotifyRef = useRef<() => void>(() => undefined)
   const commentsCancelRef = useRef<(() => void) | undefined>(undefined)
   const outlineNotifyRef = useRef<() => void>(() => undefined)
   const updateValueRef = useRef<(value: string) => void>(() => undefined)
+  const setDirtyStateRef = useRef<(nextDirty: boolean) => void>(() => undefined)
+  const dirtyRef = useRef(false)
+  const getLiveMarkdownRef = useRef<() => string>(() => initialText)
+  const onSourceModeImageUploadedRef = useRef<
+    (input: { readonly alt: string; readonly url: string }) => void
+  >(() => undefined)
   const setErrorRef = useRef<(message: string | null) => void>(() => undefined)
   const uploadImageRef = useRef<(file: File) => Promise<string>>(async () => {
     throw new Error('图片上传不可用。')
@@ -174,10 +190,14 @@ export function DriveTipTapRenderer({
       uploadSessionRef.current += 1
       invalidateImageUploadsRef.current()
       if (reason !== 'save') setSourceMode(false)
-      const parsed = parseMarkdownToTipTapDoc(markdown, schema)
+      const activeEditor = editorRef.current
+      const targetSchema =
+        activeEditor && !activeEditor.isDestroyed ? activeEditor.schema : schema
+      const parsed = parseMarkdownToTipTapDoc(markdown, targetSchema)
       docContextRef.current = parsed.context
       richTextSyncedMarkdownRef.current = markdown
-      const activeEditor = editorRef.current
+      lastSerializedDocRef.current = null
+      lastSerializedContextRef.current = null
       if (activeEditor && !activeEditor.isDestroyed) {
         applyingProgrammaticSyncRef.current = true
         try {
@@ -185,6 +205,11 @@ export function DriveTipTapRenderer({
         } finally {
           applyingProgrammaticSyncRef.current = false
         }
+        cleanDocRef.current = activeEditor.state.doc
+        syncedDocRef.current = activeEditor.state.doc
+      } else {
+        cleanDocRef.current = parsed.doc
+        syncedDocRef.current = parsed.doc
       }
       commentsNotifyRef.current()
       outlineNotifyRef.current()
@@ -202,6 +227,7 @@ export function DriveTipTapRenderer({
     telemetryComponent: 'drive-tiptap-editor',
     onReplaceValue: handleReplaceValue,
     replaceInitialValue: false,
+    getLiveValue: () => getLiveMarkdownRef.current(),
   })
 
   const {
@@ -216,12 +242,52 @@ export function DriveTipTapRenderer({
     reloadConfirmOpen,
     setReloadConfirmOpen,
     updateValue,
+    setDirtyState,
+    replaceValueWithoutDirtyChange,
     reload: handleReload,
     requestReload,
   } = lifecycle
 
+  dirtyRef.current = dirty
   updateValueRef.current = updateValue
+  setDirtyStateRef.current = setDirtyState
   setErrorRef.current = setError
+
+  const getLiveRichTextMarkdown = useCallback(() => {
+    const activeEditor = editorRef.current
+    if (!activeEditor || activeEditor.isDestroyed) {
+      return valueRef.current
+    }
+    const currentDoc = activeEditor.state.doc
+    const currentContext = docContextRef.current
+    if (
+      lastSerializedDocRef.current === currentDoc &&
+      lastSerializedContextRef.current === currentContext
+    ) {
+      return richTextSyncedMarkdownRef.current
+    }
+    const docChanged =
+      !syncedDocRef.current || !currentDoc.eq(syncedDocRef.current)
+    const serialized = serializeTipTapDocToMarkdown(currentDoc, currentContext, {
+      docChanged,
+    })
+    richTextSyncedMarkdownRef.current = serialized
+    lastSerializedDocRef.current = currentDoc
+    lastSerializedContextRef.current = currentContext
+    return serialized
+  }, [valueRef])
+
+  const getLiveMarkdown = useCallback(
+    () =>
+      sourceModeRef.current ? valueRef.current : getLiveRichTextMarkdown(),
+    [getLiveRichTextMarkdown, valueRef],
+  )
+
+  getLiveMarkdownRef.current = getLiveMarkdown
+  onSourceModeImageUploadedRef.current = ({ alt, url }) => {
+    if (!canEditRef.current) return
+    updateValueRef.current(appendMarkdownImage(valueRef.current, alt, url))
+  }
 
   const {
     invalidatePendingUploads,
@@ -254,6 +320,7 @@ export function DriveTipTapRenderer({
   ])
 
   onPlaceholderSettledRef.current = (settlement) => {
+    if (!sourceModeRef.current) return
     const currentValue = valueRef.current
     if (!currentValue.includes(settlement.placeholderSrc)) return
     const nextValue =
@@ -280,16 +347,27 @@ export function DriveTipTapRenderer({
     return () => finishDuration('success')
   }, [current.id])
 
-  const relativeImagePreviewUrls = useMemo(
-    () =>
-      new Map(
-        (preview.relativeImages ?? []).map(({ src, resolvedUrl }) => [
-          src,
-          resolvedUrl,
-        ]),
-      ),
-    [preview.relativeImages],
-  )
+  const relativeImagePreviewUrls = useMemo(() => {
+    const entries = preview.relativeImages ?? []
+    if (entries.length === 0) {
+      previousRelativeImageUrlsRef.current = EMPTY_RELATIVE_IMAGE_URLS
+      return EMPTY_RELATIVE_IMAGE_URLS
+    }
+    const next = new Map(
+      entries.map(({ src, resolvedUrl }) => [src, resolvedUrl] as const),
+    )
+    const prev = previousRelativeImageUrlsRef.current
+    if (
+      prev.size === next.size &&
+      Array.from(next.entries()).every(
+        ([src, resolvedUrl]) => prev.has(src) && prev.get(src) === resolvedUrl,
+      )
+    ) {
+      return prev
+    }
+    previousRelativeImageUrlsRef.current = next
+    return next
+  }, [preview.relativeImages])
 
   const comments = useDriveDocumentEditorComments({
     current,
@@ -329,6 +407,10 @@ export function DriveTipTapRenderer({
         getUploadSession: () => uploadSessionRef.current,
         onPlaceholderImageSettled: (settlement) =>
           onPlaceholderSettledRef.current(settlement),
+        isSourceMode: () => sourceModeRef.current,
+        getMarkdownDraft: () => getLiveMarkdownRef.current(),
+        onSourceModeImageUploaded: (input) =>
+          onSourceModeImageUploadedRef.current(input),
       }),
     [],
   )
@@ -340,6 +422,10 @@ export function DriveTipTapRenderer({
         uploadImage: (file) => uploadImageRef.current(file),
         onError: (message) => setErrorRef.current(message),
         getUploadSession: () => uploadSessionRef.current,
+        isSourceMode: () => sourceModeRef.current,
+        getMarkdownDraft: () => getLiveMarkdownRef.current(),
+        onSourceModeImageUploaded: (input) =>
+          onSourceModeImageUploadedRef.current(input),
       }),
     [],
   )
@@ -361,31 +447,21 @@ export function DriveTipTapRenderer({
       content: initialEditorContent,
       editable: canEdit,
       editorProps,
+      onCreate: ({ editor: createdEditor }) => {
+        cleanDocRef.current = createdEditor.state.doc
+        syncedDocRef.current = createdEditor.state.doc
+      },
       onUpdate: ({ editor: activeEditor, transaction }) => {
         if (applyingProgrammaticSyncRef.current) return
         if (!transaction.docChanged) return
         if (!canEditRef.current) return
-
-        const serialized = serializeTipTapDocToMarkdown(
-          activeEditor.state.doc,
-          docContextRef.current,
-          { docChanged: true },
-        )
-        if (sourceModeRef.current) {
-          // Keep richTextSyncedMarkdownRef synced to activeEditor's doc; if user has not
-          // manually edited source text, also keep source textarea synced.
-          if (valueRef.current === richTextSyncedMarkdownRef.current) {
-            richTextSyncedMarkdownRef.current = serialized
-            updateValueRef.current(serialized)
-          } else {
-            richTextSyncedMarkdownRef.current = serialized
-          }
-          return
-        }
+        if (sourceModeRef.current) return
 
         commentsCancelRef.current?.()
-        richTextSyncedMarkdownRef.current = serialized
-        updateValueRef.current(serialized)
+        const nextDirty =
+          !cleanDocRef.current ||
+          !activeEditor.state.doc.eq(cleanDocRef.current)
+        setDirtyStateRef.current(nextDirty)
         commentsNotifyRef.current()
         outlineNotifyRef.current()
       },
@@ -459,8 +535,12 @@ export function DriveTipTapRenderer({
 
   const handleSourceModeChange = useCallback(
     (nextSourceMode: boolean) => {
+      if (nextSourceMode === sourceModeRef.current) return
       comments.cancelPendingLocation?.()
-      if (!nextSourceMode) {
+      if (nextSourceMode) {
+        const liveMarkdown = getLiveRichTextMarkdown()
+        replaceValueWithoutDirtyChange(liveMarkdown)
+      } else {
         const currentDraft = valueRef.current
         const activeEditor = editorRef.current
         if (
@@ -471,11 +551,17 @@ export function DriveTipTapRenderer({
           const parsed = parseMarkdownToTipTapDoc(currentDraft, activeEditor.schema)
           docContextRef.current = parsed.context
           richTextSyncedMarkdownRef.current = currentDraft
+          lastSerializedDocRef.current = null
+          lastSerializedContextRef.current = null
           applyingProgrammaticSyncRef.current = true
           try {
             replaceEditorDocWithResetHistory(activeEditor, parsed.doc)
           } finally {
             applyingProgrammaticSyncRef.current = false
+          }
+          syncedDocRef.current = activeEditor.state.doc
+          if (!dirtyRef.current) {
+            cleanDocRef.current = activeEditor.state.doc
           }
         }
       }
@@ -486,7 +572,9 @@ export function DriveTipTapRenderer({
     [
       comments.cancelPendingLocation,
       comments.scheduleGeometry,
+      getLiveRichTextMarkdown,
       outline.notifyEditorUpdate,
+      replaceValueWithoutDirtyChange,
       valueRef,
     ],
   )
@@ -515,8 +603,22 @@ export function DriveTipTapRenderer({
         return
       }
       setError(null)
+      const sessionAtStart = uploadSessionRef.current
       void uploadDocumentImage(file).then(
         (url) => {
+          if (
+            uploadSessionRef.current !== sessionAtStart ||
+            !canEditRef.current
+          ) {
+            return
+          }
+          if (sourceModeRef.current) {
+            const alt = driveDocumentImageAltText(file.name)
+            updateValueRef.current(
+              appendMarkdownImage(valueRef.current, alt, url),
+            )
+            return
+          }
           insertDocumentImage(file, url)
         },
         () => undefined,
@@ -528,19 +630,26 @@ export function DriveTipTapRenderer({
       insertDocumentImage,
       setError,
       uploadDocumentImage,
+      valueRef,
     ],
   )
 
   const refreshSourceMetaAfterSave = useCallback(
-    (submittedMarkdown: string) => {
+    (submittedMarkdown: string, submittedDoc: ProseMirrorNode | null) => {
       const activeEditor = editorRef.current
       if (!activeEditor || activeEditor.isDestroyed) return
-      if (valueRef.current !== submittedMarkdown) return
       const freshParsed = parseMarkdownToTipTapDoc(
         submittedMarkdown,
         activeEditor.schema,
       )
+      const liveMarkdown = getLiveMarkdown()
+      if (liveMarkdown !== submittedMarkdown) {
+        cleanDocRef.current = submittedDoc ?? freshParsed.doc
+        return
+      }
       docContextRef.current = freshParsed.context
+      lastSerializedDocRef.current = null
+      lastSerializedContextRef.current = null
       const needsContentSync =
         sourceModeRef.current ||
         richTextSyncedMarkdownRef.current !== submittedMarkdown ||
@@ -553,6 +662,8 @@ export function DriveTipTapRenderer({
         } finally {
           applyingProgrammaticSyncRef.current = false
         }
+        cleanDocRef.current = activeEditor.state.doc
+        syncedDocRef.current = activeEditor.state.doc
         return
       }
       applyingProgrammaticSyncRef.current = true
@@ -574,35 +685,47 @@ export function DriveTipTapRenderer({
       } finally {
         applyingProgrammaticSyncRef.current = false
       }
+      cleanDocRef.current = activeEditor.state.doc
+      syncedDocRef.current = activeEditor.state.doc
     },
-    [valueRef],
+    [getLiveMarkdown],
   )
 
   const handleSave = useCallback(async () => {
-    const submittedSnapshot = valueRef.current
-    if (submittedSnapshot.includes(DRIVE_PENDING_IMAGE_UPLOAD_PREFIX)) {
+    const liveSnapshot = getLiveMarkdown()
+    if (liveSnapshot.includes(DRIVE_PENDING_IMAGE_UPLOAD_PREFIX)) {
       setError('图片仍在上传中，请稍后再保存。')
       return
     }
+    const submittedDoc =
+      !sourceModeRef.current &&
+      editorRef.current &&
+      !editorRef.current.isDestroyed
+        ? editorRef.current.state.doc
+        : null
+    let submittedSnapshot = liveSnapshot
     await lifecycle.save({
       blocked: uploadingImage,
-      prepare: (submittedValue) => ({
-        text: submittedValue,
-        savedValue: submittedValue,
-        acknowledgedText: submittedValue,
-      }),
+      prepare: (submittedValue) => {
+        submittedSnapshot = submittedValue
+        return {
+          text: submittedValue,
+          savedValue: submittedValue,
+          acknowledgedText: submittedValue,
+        }
+      },
       onSaved: async () => {
-        refreshSourceMetaAfterSave(submittedSnapshot)
+        refreshSourceMetaAfterSave(submittedSnapshot, submittedDoc)
         await comments.refreshAfterSave()
       },
     })
   }, [
     comments.refreshAfterSave,
+    getLiveMarkdown,
     lifecycle.save,
     refreshSourceMetaAfterSave,
     setError,
     uploadingImage,
-    valueRef,
   ])
 
   const handleSaveShortcut = useCallback(
@@ -628,6 +751,35 @@ export function DriveTipTapRenderer({
       comments.setCommentPanelOpen(open)
     },
     [comments.isCompact, comments.setCommentPanelOpen, outline.setPanelOpen],
+  )
+
+  const handleInsertImageClick = useCallback(() => {
+    imageInputRef.current?.click()
+  }, [])
+
+  const outlineProp = useMemo(
+    () => ({
+      activeItemId: outline.activeItemId,
+      compactOpen: outline.compactOpen,
+      enabled: outline.enabled,
+      items: outline.items,
+      open: outline.open,
+      outlineScrollRef: outline.outlineScrollRef,
+      handleEditorScroll: outline.handleEditorScroll,
+      selectItem: outline.selectItem,
+      setPanelOpen: setOutlinePanelOpen,
+    }),
+    [
+      outline.activeItemId,
+      outline.compactOpen,
+      outline.enabled,
+      outline.items,
+      outline.open,
+      outline.outlineScrollRef,
+      outline.handleEditorScroll,
+      outline.selectItem,
+      setOutlinePanelOpen,
+    ],
   )
 
   const toolbarItems = useMemo<readonly DriveRendererToolbarItem[]>(() => {
@@ -798,7 +950,7 @@ export function DriveTipTapRenderer({
         uploadingImage={uploadingImage}
         canInsertImage={Boolean(imageUploadContext)}
         onSourceModeChange={handleSourceModeChange}
-        onInsertImageClick={() => imageInputRef.current?.click()}
+        onInsertImageClick={handleInsertImageClick}
       />
 
       <DriveDocumentEditorCommentsFrame
@@ -817,7 +969,7 @@ export function DriveTipTapRenderer({
         }
         onEditorContentHostChange={outline.handleContentHostChange}
         onEditorContainerChange={handleEditorContainerChange}
-        outline={{ ...outline, setPanelOpen: setOutlinePanelOpen }}
+        outline={outlineProp}
         outlineDividerAlwaysVisible
       />
 

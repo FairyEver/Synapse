@@ -13,7 +13,6 @@ import { flattenDriveDocumentOutline } from '../drive-document-outline'
 
 const TIPTAP_HEADING_SELECTOR = 'h1, h2, h3, h4, h5, h6'
 const TIPTAP_CONTENT_ROOT_SELECTOR = '.drive-tiptap-content'
-const TIPTAP_TOOLBAR_SELECTOR = '[data-drive-tiptap-toolbar="true"]'
 const TIPTAP_HEADING_ID_PREFIX = 'tiptap-heading-'
 const OUTLINE_HEADING_GAP = 24
 const HEADING_POSITION_EPSILON = 1
@@ -51,6 +50,8 @@ export function useDriveTipTapOutline({
   const outlineScrollRef = useRef<HTMLElement | null>(null)
   const contentHostRef = useRef<HTMLDivElement | null>(null)
   const contentObserverRef = useRef<MutationObserver | null>(null)
+  const itemsRef = useRef<readonly DriveMarkdownOutlineItemDto[]>([])
+  const hasMeasuredInitialActiveRef = useRef(false)
   const [items, setItems] = useState<readonly DriveMarkdownOutlineItemDto[]>([])
   const [activeItemId, setActiveItemId] = useState<string | null>(null)
   const [open, setOpen] = useState(true)
@@ -61,10 +62,10 @@ export function useDriveTipTapOutline({
     (nextItems: readonly DriveMarkdownOutlineItemDto[]) => {
       const scroller = scrollRef.current
       if (!scroller || nextItems.length === 0) {
-        setActiveItemId(null)
+        setActiveItemId((current) => (current === null ? current : null))
         return
       }
-      const threshold = editorHeadingViewportTop(scroller, contentHostRef.current)
+      const threshold = editorHeadingViewportTop(scroller)
       let nextActiveId = nextItems[0]?.id ?? null
       for (const item of nextItems) {
         const heading = headingElementsRef.current.get(item.id)
@@ -109,11 +110,17 @@ export function useDriveTipTapOutline({
     })
 
     const nextItems = nestOutlineItems(flatOutline)
+    const elementsChanged = !headingMapsEqual(headingElementsRef.current, nextElements)
     headingElementsRef.current = nextElements
-    setItems((current) =>
-      outlineItemsEqual(current, nextItems) ? current : nextItems,
-    )
-    updateActiveItem(flatOutline)
+    const itemsChanged = !outlineItemsEqual(itemsRef.current, nextItems)
+    if (itemsChanged) {
+      itemsRef.current = nextItems
+      setItems(nextItems)
+    }
+    if (elementsChanged || itemsChanged || !hasMeasuredInitialActiveRef.current) {
+      hasMeasuredInitialActiveRef.current = true
+      updateActiveItem(flatOutline)
+    }
   }, [enabled, updateActiveItem])
 
   const notifyEditorUpdate = useCallback(() => {
@@ -127,7 +134,11 @@ export function useDriveTipTapOutline({
       contentObserverRef.current = null
       if (!enabled || !element) return
       notifyEditorUpdate()
-      const observer = new MutationObserver(notifyEditorUpdate)
+      const observer = new MutationObserver((records) => {
+        if (hasRelevantOutlineMutation(records)) {
+          notifyEditorUpdate()
+        }
+      })
       observer.observe(element, {
         characterData: true,
         childList: true,
@@ -163,7 +174,7 @@ export function useDriveTipTapOutline({
         0,
         scroller.scrollTop +
           heading.getBoundingClientRect().top -
-          editorHeadingViewportTop(scroller, contentHostRef.current),
+          editorHeadingViewportTop(scroller),
       )
       setActiveItemId(itemId)
       if (typeof scroller.scrollTo === 'function') {
@@ -185,12 +196,41 @@ export function useDriveTipTapOutline({
   )
 
   useLayoutEffect(() => {
+    if (outlineFrameRef.current !== null) {
+      window.cancelAnimationFrame(outlineFrameRef.current)
+      outlineFrameRef.current = null
+    }
+    if (scrollFrameRef.current !== null) {
+      window.cancelAnimationFrame(scrollFrameRef.current)
+      scrollFrameRef.current = null
+    }
+    itemsRef.current = []
+    hasMeasuredInitialActiveRef.current = false
     setItems([])
     setActiveItemId(null)
     setOpen(true)
     setCompactOpen(false)
     headingElementsRef.current.clear()
   }, [stateResetKey])
+
+  useLayoutEffect(() => {
+    if (enabled) return
+    if (outlineFrameRef.current !== null) {
+      window.cancelAnimationFrame(outlineFrameRef.current)
+      outlineFrameRef.current = null
+    }
+    if (scrollFrameRef.current !== null) {
+      window.cancelAnimationFrame(scrollFrameRef.current)
+      scrollFrameRef.current = null
+    }
+    headingElementsRef.current.clear()
+    hasMeasuredInitialActiveRef.current = false
+    if (itemsRef.current.length > 0) {
+      itemsRef.current = []
+      setItems([])
+    }
+    setActiveItemId((current) => (current === null ? current : null))
+  }, [enabled])
 
   useEffect(() => {
     observeContentHost(contentHostRef.current)
@@ -247,16 +287,51 @@ export function useDriveTipTapOutline({
   }
 }
 
-function editorHeadingViewportTop(
-  scroller: HTMLElement,
-  contentHost: HTMLElement | null,
-): number {
-  const scrollerTop = scroller.getBoundingClientRect().top
-  const toolbarBottom =
-    contentHost
-      ?.querySelector<HTMLElement>(TIPTAP_TOOLBAR_SELECTOR)
-      ?.getBoundingClientRect().bottom ?? scrollerTop
-  return Math.max(scrollerTop, toolbarBottom) + OUTLINE_HEADING_GAP
+function editorHeadingViewportTop(scroller: HTMLElement): number {
+  return scroller.getBoundingClientRect().top + OUTLINE_HEADING_GAP
+}
+
+function isHeadingMutationTarget(node: Node | null): boolean {
+  const element = node instanceof Element ? node : node?.parentElement ?? null
+  return Boolean(element?.closest(TIPTAP_HEADING_SELECTOR))
+}
+
+function nodeContainsOrIsHeading(node: Node): boolean {
+  return (
+    node instanceof Element &&
+    (node.matches(TIPTAP_HEADING_SELECTOR) ||
+      node.querySelector(TIPTAP_HEADING_SELECTOR) !== null)
+  )
+}
+
+function hasRelevantOutlineMutation(records: readonly MutationRecord[]): boolean {
+  return records.some((record) => {
+    if (record.type === 'characterData') {
+      return isHeadingMutationTarget(record.target)
+    }
+    if (record.type === 'childList') {
+      if (isHeadingMutationTarget(record.target)) return true
+      for (const node of record.addedNodes) {
+        if (nodeContainsOrIsHeading(node)) return true
+      }
+      for (const node of record.removedNodes) {
+        if (nodeContainsOrIsHeading(node)) return true
+      }
+      return false
+    }
+    return true
+  })
+}
+
+function headingMapsEqual(
+  left: ReadonlyMap<string, HTMLElement>,
+  right: ReadonlyMap<string, HTMLElement>,
+): boolean {
+  if (left.size !== right.size) return false
+  for (const [id, element] of left) {
+    if (right.get(id) !== element) return false
+  }
+  return true
 }
 
 function normalizeHeadingText(value: string): string {

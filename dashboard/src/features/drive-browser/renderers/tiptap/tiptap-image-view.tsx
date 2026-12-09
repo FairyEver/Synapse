@@ -1,17 +1,28 @@
 import { useEffect, useState } from 'react'
+import type { Transaction } from '@tiptap/pm/state'
 import { NodeViewWrapper, type Editor, type NodeViewProps } from '@tiptap/react'
 import { ImageOff } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useDriveTipTapEditorContext } from './tiptap-editor-context'
 
-const UNSAFE_IMAGE_SCHEME_RE = /^(?:javascript|vbscript|data:text\/)/iu
+const UNSAFE_IMAGE_SCHEME_RE = /^(?:javascript|vbscript|data|blob):/iu
+const UNSAFE_RESOLVED_PREVIEW_SCHEME_RE = /^(?:javascript|vbscript|blob|data:(?!image\/))/iu
 
-function sanitizeDisplayImageSrc(value: unknown): string {
+function sanitizeAuthoredImageSrc(value: unknown): string {
   if (typeof value !== 'string') return ''
   const trimmed = value.trim()
   if (!trimmed) return ''
   const normalized = trimmed.replace(/[\u0000-\u0020]+/gu, '')
   if (UNSAFE_IMAGE_SCHEME_RE.test(normalized)) return ''
+  return trimmed
+}
+
+function sanitizeResolvedPreviewSrc(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const trimmed = value.trim()
+  if (!trimmed) return ''
+  const normalized = trimmed.replace(/[\u0000-\u0020]+/gu, '')
+  if (UNSAFE_RESOLVED_PREVIEW_SCHEME_RE.test(normalized)) return ''
   return trimmed
 }
 
@@ -57,18 +68,24 @@ export function DriveImageView({ editor, getPos, node, selected }: NodeViewProps
       const next = isStandaloneImageParagraph(editor, getPos)
       setStandalone((current) => (current === next ? current : next))
     }
+    const handleTransaction = ({ transaction }: { readonly transaction: Transaction }) => {
+      if (!transaction.docChanged) return
+      syncStandalone()
+    }
     syncStandalone()
-    editor.on('transaction', syncStandalone)
+    editor.on('transaction', handleTransaction)
     return () => {
-      editor.off('transaction', syncStandalone)
+      editor.off('transaction', handleTransaction)
     }
   }, [editor, getPos])
 
   const authoredSrc = typeof node.attrs.src === 'string' ? node.attrs.src : ''
-  const resolvedCandidate = authoredSrc
-    ? (relativeImagePreviewUrls.get(authoredSrc) ?? authoredSrc)
+  const safeAuthoredSrc = sanitizeAuthoredImageSrc(authoredSrc)
+  const displaySrc = safeAuthoredSrc
+    ? relativeImagePreviewUrls.has(authoredSrc)
+      ? sanitizeResolvedPreviewSrc(relativeImagePreviewUrls.get(authoredSrc) ?? '')
+      : safeAuthoredSrc
     : ''
-  const displaySrc = sanitizeDisplayImageSrc(resolvedCandidate)
 
   const alt = typeof node.attrs.alt === 'string' ? node.attrs.alt : ''
   const title =
@@ -112,6 +129,9 @@ export function DriveImageView({ editor, getPos, node, selected }: NodeViewProps
         <span
           data-drive-markdown-image-fallback="true"
           data-drive-markdown-comment-excluded="true"
+          data-drive-markdown-image-alt={alt}
+          data-drive-image-src={authoredSrc}
+          {...(title ? { 'data-drive-image-title': title } : {})}
           role="img"
           aria-label={alt.trim() ? `${alt.trim()}，图片无法显示` : '图片无法显示'}
           className="inline-flex min-h-16 max-w-full select-none items-center gap-3 rounded-lg border border-border bg-surface-secondary/40 px-4 py-3 align-middle text-foreground"

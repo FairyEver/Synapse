@@ -14,11 +14,14 @@ import {
   Toolbar,
   type Key,
 } from '@heroui/react'
+import { redoDepth, undoDepth } from '@tiptap/pm/history'
+import { TextSelection } from '@tiptap/pm/state'
 import {
   EditorContent,
   getSchema,
   useEditor,
   useEditorState,
+  type Editor,
 } from '@tiptap/react'
 import {
   Bold,
@@ -55,6 +58,7 @@ import {
   type TipTapDocumentContext,
 } from './tiptap-markdown-codec'
 import {
+  appendMarkdownImage,
   createDriveTipTapDropHandler,
   createDriveTipTapPasteHandler,
   type DriveTipTapPastePlaceholderSettlement,
@@ -67,11 +71,73 @@ import {
 type MessageInlineMarkKey = 'bold' | 'italic'
 type MessageListTypeKey = 'bulletList' | 'orderedList' | 'taskList'
 
-const UNSAFE_LINK_SCHEME_RE = /^(?:javascript|vbscript|data:text\/)/iu
+type MessageEditorToolbarState = {
+  readonly isBold: boolean
+  readonly isItalic: boolean
+  readonly listType: MessageListTypeKey | null
+  readonly isCodeBlock: boolean
+  readonly isLink: boolean
+  readonly canUndo: boolean
+  readonly canRedo: boolean
+}
+
+const IDLE_TOOLBAR_STATE: MessageEditorToolbarState = Object.freeze({
+  isBold: false,
+  isItalic: false,
+  listType: null,
+  isCodeBlock: false,
+  isLink: false,
+  canUndo: false,
+  canRedo: false,
+})
+
+function areToolbarStatesEqual(
+  prev: MessageEditorToolbarState,
+  next: MessageEditorToolbarState | null,
+): boolean {
+  if (!next) return false
+  return (
+    prev === next ||
+    (prev.isBold === next.isBold &&
+      prev.isItalic === next.isItalic &&
+      prev.listType === next.listType &&
+      prev.isCodeBlock === next.isCodeBlock &&
+      prev.isLink === next.isLink &&
+      prev.canUndo === next.canUndo &&
+      prev.canRedo === next.canRedo)
+  )
+}
+
+const ALLOWED_LINK_SCHEMES = new Set([
+  'http',
+  'https',
+  'mailto',
+  'tel',
+  'ftp',
+  'ftps',
+])
+const URI_SCHEME_PREFIX_RE = /^([a-z][a-z0-9+.-]*):/iu
 
 function isSafeLinkUrl(value: string): boolean {
-  const normalized = value.trim().replace(/[\u0000-\u0020]+/gu, '')
-  return normalized.length > 0 && !UNSAFE_LINK_SCHEME_RE.test(normalized)
+  const normalized = value.trim().replace(/[\u0000-\u0020\u007f]+/gu, '')
+  if (!normalized) return false
+  const schemeMatch = URI_SCHEME_PREFIX_RE.exec(normalized)
+  if (schemeMatch) {
+    return ALLOWED_LINK_SCHEMES.has(schemeMatch[1].toLowerCase())
+  }
+  if (/^(?:\/|\.\/|\.\.\/|#)/u.test(normalized)) {
+    return true
+  }
+  return !/^[^/?#]*:/u.test(normalized)
+}
+
+function focusEditorAtEnd(editor: Editor): void {
+  if (editor.isDestroyed || !editor.view?.dom?.isConnected) return
+  const selection = TextSelection.atEnd(editor.state.doc)
+  if (!editor.state.selection.eq(selection)) {
+    editor.view.dispatch(editor.state.tr.setSelection(selection))
+  }
+  editor.view.focus()
 }
 
 export type TipTapMessageEditorHandle = {
@@ -95,6 +161,11 @@ export type TipTapMessageEditorProps = {
     settlement: DriveTipTapPastePlaceholderSettlement,
   ) => void
   readonly onSourceModeChange?: (sourceMode: boolean) => void
+  readonly onSourceModeImageUploaded?: (input: {
+    readonly alt: string
+    readonly url: string
+  }) => void
+  readonly getMarkdownDraft?: () => string
   readonly editorRef?: Ref<TipTapMessageEditorHandle | null>
 }
 
@@ -115,6 +186,8 @@ export function TipTapMessageEditor({
   getUploadSession,
   onPlaceholderImageSettled,
   onSourceModeChange,
+  onSourceModeImageUploaded,
+  getMarkdownDraft,
   editorRef: imperativeRef,
 }: TipTapMessageEditorProps) {
   const [sourceMode, setSourceMode] = useState(false)
@@ -128,6 +201,7 @@ export function TipTapMessageEditor({
   const listMarkerObserverCleanupRef = useRef<(() => void) | null>(null)
   const applyingProgrammaticSyncRef = useRef(false)
   const hasAutoFocusedRef = useRef(false)
+  const mountedRef = useRef(true)
 
   const sourceModeRef = useRef(sourceMode)
   sourceModeRef.current = sourceMode
@@ -152,6 +226,33 @@ export function TipTapMessageEditor({
 
   const onPlaceholderSettledRef = useRef(onPlaceholderImageSettled)
   onPlaceholderSettledRef.current = onPlaceholderImageSettled
+
+  const onSourceModeImageUploadedRef = useRef(onSourceModeImageUploaded)
+  onSourceModeImageUploadedRef.current = onSourceModeImageUploaded
+
+  const getMarkdownDraftRef = useRef(getMarkdownDraft)
+  getMarkdownDraftRef.current = getMarkdownDraft
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const handleSourceModeImageUploaded = useCallback(
+    (input: { readonly alt: string; readonly url: string }) => {
+      if (onSourceModeImageUploadedRef.current) {
+        onSourceModeImageUploadedRef.current(input)
+        return
+      }
+      if (!mountedRef.current) return
+      const next = appendMarkdownImage(valueRef.current, input.alt, input.url)
+      valueRef.current = next
+      onChangeRef.current(next)
+    },
+    [],
+  )
 
   const nodeViews = useMemo(() => createDriveTipTapNodeViews(), [])
   const extensions = useMemo(
@@ -182,8 +283,12 @@ export function TipTapMessageEditor({
         getUploadSession: () => getUploadSessionRef.current?.(),
         onPlaceholderImageSettled: (settlement) =>
           onPlaceholderSettledRef.current?.(settlement),
+        isSourceMode: () => sourceModeRef.current,
+        onSourceModeImageUploaded: handleSourceModeImageUploaded,
+        getMarkdownDraft: () =>
+          getMarkdownDraftRef.current?.() ?? valueRef.current,
       }),
-    [],
+    [handleSourceModeImageUploaded],
   )
 
   const dropHandler = useMemo(
@@ -193,8 +298,12 @@ export function TipTapMessageEditor({
         uploadImage: (file) => onUploadImageRef.current(file),
         onError: (message) => onErrorRef.current(message),
         getUploadSession: () => getUploadSessionRef.current?.(),
+        isSourceMode: () => sourceModeRef.current,
+        onSourceModeImageUploaded: handleSourceModeImageUploaded,
+        getMarkdownDraft: () =>
+          getMarkdownDraftRef.current?.() ?? valueRef.current,
       }),
-    [],
+    [handleSourceModeImageUploaded],
   )
 
   const editorProps = useMemo(
@@ -273,8 +382,7 @@ export function TipTapMessageEditor({
     if (!autoFocus || sourceMode || disabled || hasAutoFocusedRef.current) return
     if (!editor || editor.isDestroyed || !editor.view?.dom?.isConnected) return
     hasAutoFocusedRef.current = true
-    editor.commands.focus('end')
-    editor.view.focus()
+    focusEditorAtEnd(editor)
   }, [autoFocus, disabled, editor, sourceMode])
 
   useEffect(
@@ -299,8 +407,7 @@ export function TipTapMessageEditor({
     () => ({
       focus: () => {
         if (!sourceModeRef.current && editor && !editor.isDestroyed) {
-          editor.commands.focus('end')
-          editor.view.focus()
+          focusEditorAtEnd(editor)
         }
       },
       insertImage: (url: string, alt: string) => {
@@ -317,45 +424,47 @@ export function TipTapMessageEditor({
   const editorState = useEditorState({
     editor,
     selector: ({ editor: activeEditor }) => {
-      if (!activeEditor || activeEditor.isDestroyed) {
-        return {
-          inlineKeys: new Set<Key>(),
-          listKeys: new Set<Key>(),
-          isCodeBlock: false,
-          isLink: false,
-          canUndo: false,
-          canRedo: false,
-        }
+      if (!activeEditor || activeEditor.isDestroyed || sourceMode || disabled) {
+        return IDLE_TOOLBAR_STATE
       }
 
-      const inlineKeys = new Set<Key>()
-      if (activeEditor.isActive('bold')) inlineKeys.add('bold')
-      if (activeEditor.isActive('italic')) inlineKeys.add('italic')
-
-      const listKeys = new Set<Key>()
-      if (activeEditor.isActive('bulletList')) listKeys.add('bulletList')
-      else if (activeEditor.isActive('orderedList')) listKeys.add('orderedList')
-      else if (activeEditor.isActive('taskList')) listKeys.add('taskList')
+      const listType: MessageListTypeKey | null = activeEditor.isActive(
+        'bulletList',
+      )
+        ? 'bulletList'
+        : activeEditor.isActive('orderedList')
+          ? 'orderedList'
+          : activeEditor.isActive('taskList')
+            ? 'taskList'
+            : null
 
       return {
-        inlineKeys,
-        listKeys,
+        isBold: activeEditor.isActive('bold'),
+        isItalic: activeEditor.isActive('italic'),
+        listType,
         isCodeBlock: activeEditor.isActive('codeBlock'),
         isLink: activeEditor.isActive('link'),
-        canUndo: activeEditor.can().undo(),
-        canRedo: activeEditor.can().redo(),
+        canUndo: undoDepth(activeEditor.state) > 0,
+        canRedo: redoDepth(activeEditor.state) > 0,
       }
     },
+    equalityFn: areToolbarStatesEqual,
   })
 
-  const state = editorState ?? {
-    inlineKeys: new Set<Key>(),
-    listKeys: new Set<Key>(),
-    isCodeBlock: false,
-    isLink: false,
-    canUndo: false,
-    canRedo: false,
-  }
+  const state = editorState ?? IDLE_TOOLBAR_STATE
+
+  const inlineKeys = useMemo(() => {
+    const keys = new Set<Key>()
+    if (state.isBold) keys.add('bold')
+    if (state.isItalic) keys.add('italic')
+    return keys
+  }, [state.isBold, state.isItalic])
+
+  const listKeys = useMemo(() => {
+    const keys = new Set<Key>()
+    if (state.listType) keys.add(state.listType)
+    return keys
+  }, [state.listType])
 
   const formatDisabled = disabled || sourceMode || !editor
 
@@ -379,6 +488,7 @@ export function TipTapMessageEditor({
           }
         }
       }
+      sourceModeRef.current = nextSourceMode
       setSourceMode(nextSourceMode)
       onSourceModeChange?.(nextSourceMode)
     },
@@ -389,7 +499,7 @@ export function TipTapMessageEditor({
     if (formatDisabled) return
     const order: readonly MessageInlineMarkKey[] = ['bold', 'italic']
     for (const key of order) {
-      if (nextKeys.has(key) === state.inlineKeys.has(key)) continue
+      if (nextKeys.has(key) === inlineKeys.has(key)) continue
       if (key === 'bold') editor.chain().focus().toggleBold().run()
       else editor.chain().focus().toggleItalic().run()
     }
@@ -397,7 +507,7 @@ export function TipTapMessageEditor({
 
   const handleListSelectionChange = (nextKeys: Set<Key>) => {
     if (formatDisabled) return
-    const currentKey = Array.from(state.listKeys)[0] as MessageListTypeKey | undefined
+    const currentKey = state.listType ?? undefined
     const targetKey = Array.from(nextKeys).find((key) => key !== currentKey) as
       | MessageListTypeKey
       | undefined
@@ -458,19 +568,21 @@ export function TipTapMessageEditor({
 
     const { from, to } = editor.state.selection
     const trimmedText = linkText.trim()
-    if (from < to && trimmedText === initialLinkText.trim()) {
-      editor.chain().focus().setLink({ href: trimmedHref }).run()
-    } else {
-      const displayText = trimmedText || trimmedHref
-      editor
-        .chain()
-        .focus()
-        .insertContent({
-          type: 'text',
-          text: displayText,
-          marks: [{ type: 'link', attrs: { href: trimmedHref } }],
-        })
-        .run()
+    const applied =
+      from < to && trimmedText === initialLinkText.trim()
+        ? editor.chain().focus().setLink({ href: trimmedHref }).run()
+        : editor
+            .chain()
+            .focus()
+            .insertContent({
+              type: 'text',
+              text: trimmedText || trimmedHref,
+              marks: [{ type: 'link', attrs: { href: trimmedHref } }],
+            })
+            .run()
+    if (!applied) {
+      setLinkError('不支持该链接协议。')
+      return
     }
     setLinkModalOpen(false)
   }
@@ -523,7 +635,7 @@ export function TipTapMessageEditor({
             aria-label="行内格式"
             size="sm"
             selectionMode="multiple"
-            selectedKeys={state.inlineKeys}
+            selectedKeys={inlineKeys}
             isDisabled={formatDisabled}
             onSelectionChange={handleInlineSelectionChange}
           >
@@ -542,7 +654,7 @@ export function TipTapMessageEditor({
             aria-label="列表"
             size="sm"
             selectionMode="single"
-            selectedKeys={state.listKeys}
+            selectedKeys={listKeys}
             isDisabled={formatDisabled}
             onSelectionChange={handleListSelectionChange}
           >
@@ -668,6 +780,7 @@ export function TipTapMessageEditor({
                 >
                   <Label>链接地址</Label>
                   <Input
+                    autoFocus
                     variant="secondary"
                     fullWidth
                     value={linkHref}
