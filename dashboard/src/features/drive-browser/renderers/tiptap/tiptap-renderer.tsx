@@ -646,6 +646,8 @@ export function DriveTipTapRenderer({
         }
         cleanDocRef.current = activeEditor.state.doc
         syncedDocRef.current = activeEditor.state.doc
+        commentsNotifyRef.current()
+        outlineNotifyRef.current()
         return
       }
       applyingProgrammaticSyncRef.current = true
@@ -669,6 +671,8 @@ export function DriveTipTapRenderer({
       }
       cleanDocRef.current = activeEditor.state.doc
       syncedDocRef.current = activeEditor.state.doc
+      commentsNotifyRef.current()
+      outlineNotifyRef.current()
     },
     [getLiveMarkdown],
   )
@@ -889,9 +893,10 @@ export function DriveTipTapRenderer({
         aria-label="Markdown 源码"
         variant="secondary"
         fullWidth
+        rows={24}
         value={value}
         readOnly={!canEdit}
-        className="min-h-96 flex-1 font-mono text-sm"
+        className="min-h-[60vh] flex-1 font-mono text-sm leading-6"
         onChange={(event) => {
           if (!canEdit) return
           comments.cancelPendingLocation?.()

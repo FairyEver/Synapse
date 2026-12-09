@@ -679,9 +679,9 @@ export function DriveDocumentEditorCommentsFrame({
             <Drawer.Dialog
               data-drive-telemetry-scope='portal'
               {...{ [dataAttributes.sheet]: 'comments' }}
-              className='gap-0 overflow-hidden'
+              className='gap-0 overflow-hidden pt-12'
             >
-              <Drawer.CloseTrigger />
+              <Drawer.CloseTrigger className='z-10' />
               <Drawer.Header className='sr-only'>
                 <Drawer.Heading>评论</Drawer.Heading>
                 <p>查看和管理文档评论</p>

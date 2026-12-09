@@ -236,12 +236,16 @@ export function useDriveEditorCommentGeometry(input: DriveEditorCommentGeometryI
     mutationObserver.observe(contentHost, { characterData: true, childList: true, subtree: true })
 
     const handleAssetLayout = () => schedule(false)
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') schedule(false)
+    }
     const handleContentAssetLayout = (event: Event) => {
       if (event.target instanceof Node && observedContentRoot?.contains(event.target)) handleAssetLayout()
     }
     contentHost.addEventListener('load', handleContentAssetLayout, true)
     contentHost.addEventListener('error', handleContentAssetLayout, true)
     contentHost.addEventListener('scroll', handleContentAssetLayout, { capture: true, passive: true })
+    document.addEventListener('visibilitychange', handleVisibilityChange)
     document.fonts?.addEventListener?.('loadingdone', handleAssetLayout)
     if (updateObservedContentRoot()) schedule(true)
 
@@ -252,6 +256,7 @@ export function useDriveEditorCommentGeometry(input: DriveEditorCommentGeometryI
       contentHost.removeEventListener('load', handleContentAssetLayout, true)
       contentHost.removeEventListener('error', handleContentAssetLayout, true)
       contentHost.removeEventListener('scroll', handleContentAssetLayout, { capture: true })
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
       document.fonts?.removeEventListener?.('loadingdone', handleAssetLayout)
       if (frameRef.current !== null) {
         window.cancelAnimationFrame(frameRef.current)

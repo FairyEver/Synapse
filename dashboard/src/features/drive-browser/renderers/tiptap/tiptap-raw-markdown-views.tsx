@@ -158,7 +158,7 @@ export function DriveRawMarkdownBlockView({
               <Modal.CloseTrigger />
               <Modal.Header className="gap-1 pe-8">
                 <Modal.Heading className="wrap-anywhere">
-                  编辑{kindLabel}源码
+                  {/^[A-Za-z]/u.test(kindLabel) ? `编辑 ${kindLabel} 源码` : `编辑${kindLabel}源码`}
                 </Modal.Heading>
               </Modal.Header>
               <Modal.Body className="space-y-3">

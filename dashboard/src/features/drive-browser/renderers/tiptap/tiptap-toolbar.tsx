@@ -429,10 +429,10 @@ export const DriveTipTapToolbar = memo(function DriveTipTapToolbar({
       data-drive-markdown-comment-excluded="true"
       className="shrink-0 border-b border-border bg-surface"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
+      <div className="flex flex-nowrap items-center gap-2 overflow-x-auto px-3 py-1.5 md:flex-wrap md:justify-between md:overflow-visible">
         <Toolbar
           aria-label="文档格式工具栏"
-          className="flex flex-wrap items-center gap-1.5"
+          className="flex shrink-0 flex-nowrap items-center gap-1.5 md:shrink md:flex-wrap"
         >
           <ButtonGroup size="sm" variant="tertiary" isDisabled={formatDisabled}>
             <Button
@@ -626,7 +626,7 @@ export const DriveTipTapToolbar = memo(function DriveTipTapToolbar({
           </Button>
         </Toolbar>
 
-        <ButtonGroup size="sm" aria-label="编辑模式切换">
+        <ButtonGroup size="sm" className="shrink-0" aria-label="编辑模式切换">
           <Button
             type="button"
             variant={!sourceMode ? 'secondary' : 'tertiary'}
@@ -655,9 +655,9 @@ export const DriveTipTapToolbar = memo(function DriveTipTapToolbar({
         <div
           data-drive-tiptap-table-toolbar="true"
           data-drive-markdown-comment-excluded="true"
-          className="border-t border-separator bg-surface-secondary/50 px-3 py-1"
+          className="overflow-x-auto border-t border-separator bg-surface-secondary/50 px-3 py-1 md:overflow-visible"
         >
-          <Toolbar aria-label="表格操作" className="flex flex-wrap items-center gap-1.5">
+          <Toolbar aria-label="表格操作" className="flex w-max flex-nowrap items-center gap-1.5 md:w-auto md:flex-wrap">
             <Button
               type="button"
               size="sm"

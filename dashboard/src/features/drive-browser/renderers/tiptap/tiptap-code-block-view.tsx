@@ -146,6 +146,7 @@ export function DriveCodeBlockView({
     ) {
       host.replaceChildren(cached.svg.cloneNode(true))
       setMermaidError(false)
+      notifyEditorUpdate()
       return
     }
 

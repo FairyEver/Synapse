@@ -89,6 +89,13 @@ describe('TipTap real-browser stability with editable ordered lists and complex 
       ).map((li) => li.getAttribute('data-drive-list-marker'))
 
       expect(markers).toEqual(['3.', '4.', '4.7', '4.8'])
+      const taskItems = Array.from(
+        container.querySelectorAll<HTMLLIElement>(".drive-tiptap-content ul[data-type='taskList'] > li"),
+      )
+      expect(taskItems.length).toBe(2)
+      for (const taskItem of taskItems) {
+        expect(getComputedStyle(taskItem).display).toBe('flex')
+      }
       expect((window as unknown as { __tiptapXssProbe?: unknown }).__tiptapXssProbe).toBeUndefined()
     } finally {
       root.unmount()

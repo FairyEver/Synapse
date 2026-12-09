@@ -112,14 +112,14 @@
   padding-inline-start: 1.5rem;
 }
 
-.drive-tiptap-content.drive-tiptap-content ul[data-type='taskList'] > li[data-type='taskItem'] {
+.drive-tiptap-content.drive-tiptap-content ul[data-type='taskList'] > li {
   align-items: flex-start;
   display: flex;
   gap: 0.5rem;
   list-style: none;
 }
 
-.drive-tiptap-content.drive-tiptap-content ul[data-type='taskList'] > li[data-type='taskItem'] > label {
+.drive-tiptap-content.drive-tiptap-content ul[data-type='taskList'] > li > label {
   align-items: center;
   display: inline-flex;
   flex: 0 0 auto;
@@ -128,7 +128,7 @@
   user-select: none;
 }
 
-.drive-tiptap-content.drive-tiptap-content ul[data-type='taskList'] > li[data-type='taskItem'] > label input[type='checkbox'] {
+.drive-tiptap-content.drive-tiptap-content ul[data-type='taskList'] > li > label input[type='checkbox'] {
   accent-color: var(--accent);
   cursor: pointer;
   height: 1rem;
@@ -136,12 +136,12 @@
   width: 1rem;
 }
 
-.drive-tiptap-content.drive-tiptap-content ul[data-type='taskList'] > li[data-type='taskItem'] > div {
+.drive-tiptap-content.drive-tiptap-content ul[data-type='taskList'] > li > div {
   flex: 1 1 auto;
   min-width: 0;
 }
 
-.drive-tiptap-content.drive-tiptap-content ul[data-type='taskList'] > li[data-type='taskItem'][data-checked='true'] > div > p {
+.drive-tiptap-content.drive-tiptap-content ul[data-type='taskList'] > li[data-checked='true'] > div > p {
   color: var(--muted);
   text-decoration: line-through;
 }
