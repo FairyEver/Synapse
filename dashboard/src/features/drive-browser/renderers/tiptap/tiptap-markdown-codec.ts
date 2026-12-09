@@ -106,11 +106,31 @@ const OPEN_HTML_TAG_RE =
   /^<([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[a-zA-Z_:][a-zA-Z0-9_.:-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*)\s*\/?>$/u
 const AUTOLINK_URL_RE = /^<[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s<>]*>$/u
 const AUTOLINK_EMAIL_RE = /^<[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*>$/u
-const UNCLOSED_HTML_TAG_OPENER_RE = /<\/?([a-zA-Z][a-zA-Z0-9-]*)(?=[\s/>]|$)/uy
+const UNCLOSED_HTML_TAG_OPENER_RE = /<\/?([a-zA-Z][a-zA-Z0-9-]*)(?=[\s>]|$|\/>)/uy
 const UNCLOSED_SPECIAL_DECL_PREFIX_RE = /^<!(?:[a-zA-Z]|\\?\[CDATA\\?\[)/u
 const MARKDOWN_PUNCTUATION_ESCAPE_RE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/gu
+const INLINE_CODE_OPEN_TAG_RE = /^<code>$/iu
+const INLINE_CODE_CLOSE_TAG_RE = /^<\/code>$/iu
 
 const ALLOWED_IMG_ATTRIBUTES = new Set(['src', 'alt', 'title', 'width', 'height'])
+
+/**
+ * CommonMark HTML block Rule 1 (raw containers) and Rule 6 (block elements) tag names
+ * that open an HTML block even when the opening tag lacks a closing `>`.
+ */
+const COMMONMARK_BLOCK_HTML_TAGS = new Set([
+  // CommonMark Rule 1 (raw HTML containers)
+  'pre', 'script', 'style', 'textarea',
+  // CommonMark Rule 6 (HTML block tags)
+  'address', 'article', 'aside', 'base', 'basefont', 'blockquote', 'body',
+  'caption', 'center', 'col', 'colgroup', 'dd', 'details', 'dialog', 'dir',
+  'div', 'dl', 'dt', 'fieldset', 'figcaption', 'figure', 'footer', 'form',
+  'frame', 'frameset', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'head', 'header',
+  'hr', 'html', 'iframe', 'legend', 'li', 'link', 'main', 'menu', 'menuitem',
+  'nav', 'noframes', 'ol', 'optgroup', 'option', 'p', 'param', 'search',
+  'section', 'summary', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead',
+  'title', 'tr', 'track', 'ul',
+])
 
 /**
  * Standard HTML5, SVG, and security-sensitive tags that must always map to
@@ -341,6 +361,25 @@ function findNextClosingAngleBracket(text: string, fromIndex: number): number {
   return -1
 }
 
+function findNextRawClosingAngleBracket(text: string, fromIndex: number): number {
+  for (let i = fromIndex + 1; i < text.length; i++) {
+    const ch = text[i]
+    if (ch === '\n' || ch === '\r' || ch === '<') return -1
+    if (ch === '>') return i
+  }
+  return -1
+}
+
+function unescapeMarkdownPunctuation(value: string): string {
+  return value.includes('\\')
+    ? value.replace(MARKDOWN_PUNCTUATION_ESCAPE_RE, '$1')
+    : value
+}
+
+function isAutolinkCandidate(candidate: string): boolean {
+  return AUTOLINK_URL_RE.test(candidate) || AUTOLINK_EMAIL_RE.test(candidate)
+}
+
 function shouldEscapeAngleBracketAt(text: string, index: number): boolean {
   if (isEscapedAt(text, index)) return false
   if (text.startsWith('<!--', index) || text.startsWith('<?', index)) {
@@ -351,21 +390,27 @@ function shouldEscapeAngleBracketAt(text: string, index: number): boolean {
     return true
   }
 
+  // CommonMark autolinks do not treat quotes as delimiters, so inspect the first raw '>' on the line
+  // before quote-aware HTML scanning (otherwise a later quote on the same line balances an apostrophe).
+  const rawEnd = findNextRawClosingAngleBracket(text, index)
+  if (rawEnd >= 0) {
+    const rawCandidate = unescapeMarkdownPunctuation(text.slice(index, rawEnd + 1))
+    if (isAutolinkCandidate(rawCandidate)) {
+      return true
+    }
+  }
+
   const end = findNextClosingAngleBracket(text, index)
   if (end < 0) {
     UNCLOSED_HTML_TAG_OPENER_RE.lastIndex = index
     const unclosedMatch = UNCLOSED_HTML_TAG_OPENER_RE.exec(text)
     if (!unclosedMatch) return false
     const tagName = unclosedMatch[1].toLowerCase()
-    return STANDARD_HTML_AND_SVG_TAGS.has(tagName)
+    return COMMONMARK_BLOCK_HTML_TAGS.has(tagName)
   }
 
-  const candidate = text.slice(index, end + 1)
-  const unescapedCandidate = candidate.includes('\\')
-    ? candidate.replace(MARKDOWN_PUNCTUATION_ESCAPE_RE, '$1')
-    : candidate
-
-  if (AUTOLINK_URL_RE.test(unescapedCandidate) || AUTOLINK_EMAIL_RE.test(unescapedCandidate)) {
+  const unescapedCandidate = unescapeMarkdownPunctuation(text.slice(index, end + 1))
+  if (isAutolinkCandidate(unescapedCandidate)) {
     return true
   }
   return classifyHtmlFragment(unescapedCandidate) !== 'text'
@@ -668,6 +713,14 @@ type DanglingImageRefMatch = {
   readonly ref: string
 }
 
+function findLastNewlineInRange(value: string, minIndex: number, endExclusive: number): number {
+  for (let i = endExclusive - 1; i >= minIndex; i--) {
+    const code = value.charCodeAt(i)
+    if (code === 10 || code === 13) return i
+  }
+  return -1
+}
+
 function findNextDanglingImageReference(
   value: string,
   fromIndex: number,
@@ -680,11 +733,8 @@ function findNextDanglingImageReference(
     const close1 = value.indexOf(']', start + 2)
     if (close1 < 0) return null
 
-    const lastNl1 = Math.max(
-      value.lastIndexOf('\n', close1 - 1),
-      value.lastIndexOf('\r', close1 - 1),
-    )
-    if (lastNl1 >= start + 2) {
+    const lastNl1 = findLastNewlineInRange(value, start + 2, close1)
+    if (lastNl1 >= 0) {
       searchFrom = lastNl1 + 1
       continue
     }
@@ -697,11 +747,8 @@ function findNextDanglingImageReference(
     const close2 = value.indexOf(']', close1 + 2)
     if (close2 < 0) return null
 
-    const lastNl2 = Math.max(
-      value.lastIndexOf('\n', close2 - 1),
-      value.lastIndexOf('\r', close2 - 1),
-    )
-    if (lastNl2 >= close1 + 2) {
+    const lastNl2 = findLastNewlineInRange(value, close1 + 2, close2)
+    if (lastNl2 >= 0) {
       searchFrom = lastNl2 + 1
       continue
     }
@@ -725,7 +772,7 @@ function hasDanglingImageReference(value: string): boolean {
   return value.includes('![') && findNextDanglingImageReference(value, 0) !== null
 }
 
-function splitDanglingImageReferencesInText(
+export function splitDanglingImageReferencesInText(
   value: string,
   schema: Schema,
   marks: readonly Mark[],
@@ -758,6 +805,54 @@ function splitDanglingImageReferencesInText(
   return nodes
 }
 
+function extractCodeHtmlChildText(
+  node: MdastNode,
+  normalizedMarkdown: string,
+): string | null {
+  if (node.type === 'text') {
+    return node.value ?? ''
+  }
+  if (
+    node.type === 'link'
+    && !node.title
+    && (!node.position || isBareAutolinkLiteral(node, normalizedMarkdown))
+  ) {
+    const children = node.children ?? []
+    if (children.length > 0 && children.every((child) => child.type === 'text')) {
+      return children.map((child) => child.value ?? '').join('')
+    }
+  }
+  return null
+}
+
+function tryCoalesceInlineCodeHtmlSpan(
+  nodes: readonly MdastNode[],
+  startIndex: number,
+  normalizedMarkdown: string,
+  schema: Schema,
+  marks: readonly Mark[],
+): { readonly node: ProseMirrorNode; readonly endIndex: number } | null {
+  const opener = nodes[startIndex]
+  if (opener.type !== 'html' || !INLINE_CODE_OPEN_TAG_RE.test(opener.value ?? '')) {
+    return null
+  }
+  let combinedText = ''
+  for (let j = startIndex + 1; j < nodes.length; j++) {
+    const candidate = nodes[j]
+    if (candidate.type === 'html' && INLINE_CODE_CLOSE_TAG_RE.test(candidate.value ?? '')) {
+      if (combinedText.length === 0) return null
+      return {
+        node: schema.text(combinedText, schema.marks.code.create().addToSet(marks)),
+        endIndex: j,
+      }
+    }
+    const part = extractCodeHtmlChildText(candidate, normalizedMarkdown)
+    if (part === null) return null
+    combinedText += part
+  }
+  return null
+}
+
 function convertInlineNodes(
   nodes: readonly MdastNode[] | undefined,
   normalizedMarkdown: string,
@@ -768,7 +863,8 @@ function convertInlineNodes(
   if (!nodes || nodes.length === 0) return []
   const output: ProseMirrorNode[] = []
 
-  for (const node of nodes) {
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i]
     switch (node.type) {
       case 'text': {
         const text = node.value ?? ''
@@ -902,6 +998,18 @@ function convertInlineNodes(
         break
       }
       case 'html': {
+        const coalescedCode = tryCoalesceInlineCodeHtmlSpan(
+          nodes,
+          i,
+          normalizedMarkdown,
+          schema,
+          marks,
+        )
+        if (coalescedCode) {
+          output.push(coalescedCode.node)
+          i = coalescedCode.endIndex
+          break
+        }
         output.push(...convertInlineHtmlNode(node, schema, marks))
         break
       }
@@ -1527,6 +1635,8 @@ function escapeInlineCodeHtmlForTableCell(value: string): string {
     .replaceAll('~', '&#126;')
     .replaceAll('[', '&#91;')
     .replaceAll(']', '&#93;')
+    .replaceAll(':', '&#58;')
+    .replaceAll('@', '&#64;')
 }
 
 function convertProseMirrorInlineChildren(

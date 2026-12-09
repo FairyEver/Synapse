@@ -8,6 +8,7 @@ import {
   parseMarkdownToTipTapDoc,
   parsePastedMarkdownFragment,
   serializeTipTapDocToMarkdown,
+  splitDanglingImageReferencesInText,
 } from './tiptap-markdown-codec'
 
 const activeEditors: Editor[] = []
@@ -1067,6 +1068,208 @@ describe('tiptap-markdown-codec', () => {
         'urn:drive-image-upload:temp-1',
         'https://example.com/a.png',
       ])
+    })
+  })
+
+  describe('fix round 2 regressions', () => {
+    it('round-trips tableCell inlineCode containing \\|, HTML characters, and URLs/emails without losing code mark or growing backslashes', () => {
+      const editor = createEditor({
+        type: 'doc',
+        content: [
+          {
+            type: 'table',
+            content: [
+              {
+                type: 'tableRow',
+                content: [
+                  { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Code' }] }] },
+                  { type: 'tableHeader', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Note' }] }] },
+                ],
+              },
+              {
+                type: 'tableRow',
+                content: [
+                  {
+                    type: 'tableCell',
+                    content: [
+                      {
+                        type: 'paragraph',
+                        content: [{ type: 'text', text: 'a \\| b', marks: [{ type: 'code' }] }],
+                      },
+                    ],
+                  },
+                  { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'ok-1' }] }] },
+                ],
+              },
+              {
+                type: 'tableRow',
+                content: [
+                  {
+                    type: 'tableCell',
+                    content: [
+                      {
+                        type: 'paragraph',
+                        content: [
+                          {
+                            type: 'text',
+                            text: 'a \\| <script> & https://example.com',
+                            marks: [{ type: 'code' }],
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                  { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'ok-2' }] }] },
+                ],
+              },
+              {
+                type: 'tableRow',
+                content: [
+                  {
+                    type: 'tableCell',
+                    content: [
+                      {
+                        type: 'paragraph',
+                        content: [
+                          {
+                            type: 'text',
+                            text: 'a \\| user@example.com & www.example.com',
+                            marks: [{ type: 'code' }],
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                  { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'ok-3' }] }] },
+                ],
+              },
+            ],
+          },
+        ],
+      })
+
+      const emptyCtx = parseMarkdownToTipTapDoc('', schema).context
+      const exported = serializeTipTapDocToMarkdown(editor.state.doc, emptyCtx, { docChanged: true })
+      expect(exported).toContain('<code>a &#92;&#124; b</code>')
+      expect(exported).toContain('<code>a &#92;&#124; &lt;script&gt; &amp; https&#58;//example.com</code>')
+      expect(exported).toContain('<code>a &#92;&#124; user&#64;example.com &amp; www.example.com</code>')
+
+      const reopened = parseMarkdownToTipTapDoc(exported, schema)
+      reopened.doc.check()
+      const reopenedTable = reopened.doc.child(0)
+      expect(reopenedTable.type.name).toBe('table')
+      expect(reopenedTable.childCount).toBe(4)
+
+      const expectedCodeCells = [
+        'a \\| b',
+        'a \\| <script> & https://example.com',
+        'a \\| user@example.com & www.example.com',
+      ]
+      expectedCodeCells.forEach((expectedText, idx) => {
+        const cell = reopenedTable.child(idx + 1).child(0)
+        expect(cell.childCount).toBe(1)
+        const paragraph = cell.child(0)
+        expect(paragraph.childCount).toBe(1)
+        const inline = paragraph.child(0)
+        expect(inline.isText).toBe(true)
+        expect(inline.text).toBe(expectedText)
+        expect(inline.marks.some((mark) => mark.type.name === 'code')).toBe(true)
+        expect(inline.marks.some((mark) => mark.type.name === 'link')).toBe(false)
+        cell.descendants((node) => {
+          expect(node.type.name).not.toBe('rawMarkdownInline')
+        })
+      })
+
+      const reopenedEditor = createEditor(reopened.doc.toJSON())
+      let noteStart = -1
+      reopenedEditor.state.doc.descendants((node, pos) => {
+        if (node.isText && node.text === 'ok-1') {
+          noteStart = pos
+          return false
+        }
+        return undefined
+      })
+      expect(noteStart).toBeGreaterThan(0)
+      reopenedEditor.commands.insertContentAt(noteStart + 'ok-1'.length, '-edited')
+
+      const reExported = serializeTipTapDocToMarkdown(reopenedEditor.state.doc, reopened.context, {
+        docChanged: true,
+      })
+      expect(reExported).toContain('<code>a &#92;&#124; b</code>')
+      expect(reExported).toContain('<code>a &#92;&#124; &lt;script&gt; &amp; https&#58;//example.com</code>')
+      expect(reExported).toContain('<code>a &#92;&#124; user&#64;example.com &amp; www.example.com</code>')
+      expect(reExported).toContain('ok-1-edited')
+      expect(reExported).not.toContain('&#92;&#92;')
+    })
+
+    it('scans repeated dangling ![a] patterns in linear time (<150ms for 20,000 repeats)', () => {
+      const repeatedDangling = '![a] '.repeat(20000)
+      const started = performance.now()
+      const nodes = splitDanglingImageReferencesInText(repeatedDangling, schema, [])
+      const elapsedMs = performance.now() - started
+      expect(nodes).toHaveLength(1)
+      expect(nodes[0]?.text).toBe(repeatedDangling)
+      expect(elapsedMs).toBeLessThan(150)
+
+      const repeatedUnclosedSecondBracket = '![a][b '.repeat(20000)
+      const secondStarted = performance.now()
+      const secondNodes = splitDanglingImageReferencesInText(repeatedUnclosedSecondBracket, schema, [])
+      expect(secondNodes.length).toBeGreaterThan(0)
+      expect(performance.now() - secondStarted).toBeLessThan(150)
+
+      // Also exercise full parseMarkdownToTipTapDoc -> splitDanglingImageReferencesInText pipeline
+      const entityDangling = '![a&#93; '.repeat(8000)
+      const fullStarted = performance.now()
+      const parsed = parseMarkdownToTipTapDoc(entityDangling, schema)
+      const fullElapsedMs = performance.now() - fullStarted
+      parsed.doc.check()
+      expect(fullElapsedMs).toBeLessThan(150)
+    })
+
+    it('avoids false-positive escapes on division/comparisons/nested generics while still escaping unclosed HTML blocks and quoted autolinks', () => {
+      const editor = createEditor({
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: 'a<b/c and x<i/n and a<b && b<c' }] },
+          { type: 'paragraph', content: [{ type: 'text', text: 'List<Map <String, Object>>' }] },
+          { type: 'paragraph', content: [{ type: 'text', text: '<!-- todo' }] },
+          { type: 'paragraph', content: [{ type: 'text', text: '<script src=x' }] },
+          { type: 'paragraph', content: [{ type: 'text', text: '<div class=a' }] },
+          { type: 'paragraph', content: [{ type: 'text', text: "Literal <ssh://host/a'b> and <mailto:o'reilly@example.com>" }] },
+          { type: 'paragraph', content: [{ type: 'text', text: 'Trailing safe paragraph' }] },
+        ],
+      })
+
+      const emptyCtx = parseMarkdownToTipTapDoc('', schema).context
+      const exported = serializeTipTapDocToMarkdown(editor.state.doc, emptyCtx, { docChanged: true })
+      const lines = exported.split('\n\n')
+
+      expect(lines[0]).toBe('a<b/c and x<i/n and a<b && b<c')
+      expect(lines[1]).toBe('List<Map <String, Object>>')
+      expect(lines[2]).toBe('\\<!-- todo')
+      expect(lines[3]).toBe('\\<script src=x')
+      expect(lines[4]).toBe('\\<div class=a')
+      expect(lines[5]).toContain("\\<ssh://host/a'b>")
+      expect(lines[5]).toContain("\\<mailto:o'reilly\\@example.com>")
+      expect(lines[6]).toBe('Trailing safe paragraph')
+
+      const reopened = parseMarkdownToTipTapDoc(exported, schema)
+      reopened.doc.check()
+      expect(reopened.doc.childCount).toBe(7)
+      let hasLinkMark = false
+      let hasRawNode = false
+      reopened.doc.descendants((node) => {
+        if (node.marks.some((mark) => mark.type.name === 'link')) hasLinkMark = true
+        if (node.type.name === 'rawMarkdownInline' || node.type.name === 'rawMarkdownBlock') {
+          hasRawNode = true
+        }
+      })
+      expect(hasLinkMark).toBe(false)
+      expect(hasRawNode).toBe(false)
+      expect(reopened.doc.child(5).textContent).toBe(
+        "Literal <ssh://host/a'b> and <mailto:o'reilly@example.com>",
+      )
+      expect(reopened.doc.child(6).textContent).toBe('Trailing safe paragraph')
     })
   })
 })

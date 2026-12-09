@@ -206,6 +206,18 @@ export function DriveMessageRichComposer({
     }
   }, [])
 
+  useEffect(() => {
+    if (
+      !busy &&
+      activeRef.current &&
+      imageUploadContextRef.current &&
+      uploadQueueRef.current.length > 0 &&
+      !drainingRef.current
+    ) {
+      void drainUploadQueueRef.current(uploadSessionRef.current)
+    }
+  }, [busy, imageUploadContext])
+
   const enqueueImages = useCallback(
     (
       files: readonly (File | null)[],

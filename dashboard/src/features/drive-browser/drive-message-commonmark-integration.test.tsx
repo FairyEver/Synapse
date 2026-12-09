@@ -1052,6 +1052,105 @@ describe('Drive message CommonMark editing with TipTap', () => {
     expect(submitted.indexOf('/object/img_queued_2')).toBeLessThan(submitted.indexOf('/object/img_queued_3'))
   })
 
+  it('resumes queued FIFO uploads automatically when busy toggles true mid-drain and flips back to false', async () => {
+    let resolveFirst!: (dto: DriveHostedDocumentImageDto) => void
+    let resolveSecond!: (dto: DriveHostedDocumentImageDto) => void
+    const uploadSpy = vi
+      .spyOn(driveBrowserApi, 'uploadHostedDocumentImage')
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve
+          }),
+      )
+
+    let setBusyExternal!: (nextBusy: boolean) => void
+    const onSubmit = vi.fn()
+
+    function ComposerWithBusyToggle() {
+      const [value, setValue] = useState('')
+      const [busy, setBusy] = useState(false)
+      setBusyExternal = setBusy
+      return (
+        <DriveMessageRichComposer
+          value={value}
+          onChange={setValue}
+          onSubmit={() => onSubmit(value)}
+          busy={busy}
+          label='留言正文'
+          submitLabel='发布留言'
+          imageUploadContext={{ kind: 'owner', itemId: 'doc-1', purpose: 'message' }}
+        />
+      )
+    }
+
+    await act(async () => {
+      root.render(<ComposerWithBusyToggle />)
+      await Promise.resolve()
+    })
+
+    const dropEvent = new Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(dropEvent, 'dataTransfer', {
+      value: {
+        files: [createImageFile('busy-1.png'), createImageFile('busy-2.png')],
+      },
+    })
+    await act(async () => {
+      host.querySelector('[data-drive-tiptap-message-editor]')!.parentElement!.dispatchEvent(dropEvent)
+      await Promise.resolve()
+    })
+
+    expect(uploadSpy).toHaveBeenCalledTimes(1)
+    expect(buttonWithLabel('发布留言').disabled).toBe(true)
+
+    await act(async () => {
+      setBusyExternal(true)
+      await Promise.resolve()
+    })
+
+    await act(async () => {
+      resolveFirst(createHostedImage('/object/img_busy_1'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(host.querySelector('.drive-tiptap-content img[src="/object/img_busy_1"]')).not.toBeNull()
+    expect(uploadSpy).toHaveBeenCalledTimes(1)
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('上传中')
+    expect(buttonWithLabel('提交中').disabled).toBe(true)
+
+    await act(async () => {
+      setBusyExternal(false)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(uploadSpy).toHaveBeenCalledTimes(2)
+    expect(buttonWithLabel('发布留言').disabled).toBe(true)
+
+    await act(async () => {
+      resolveSecond(createHostedImage('/object/img_busy_2'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(host.querySelector('.drive-tiptap-content img[src="/object/img_busy_2"]')).not.toBeNull()
+    expect(host.querySelector('[role="status"]')).toBeNull()
+    expect(buttonWithLabel('发布留言').disabled).toBe(false)
+
+    await click(buttonWithLabel('发布留言'))
+    const submitted = onSubmit.mock.calls[0]?.[0] as string
+    expect(submitted).toContain('/object/img_busy_1')
+    expect(submitted).toContain('/object/img_busy_2')
+    expect(submitted.indexOf('/object/img_busy_1')).toBeLessThan(submitted.indexOf('/object/img_busy_2'))
+  })
+
   it('Batch B #5: validates link URL schemes strictly against TipTap Link allowlist, preserves modal on rejection, and auto-focuses href input', async () => {
     const onSubmit = vi.fn()
     function Composer() {
