@@ -22,23 +22,10 @@ import {
 } from './renderers/tiptap/tiptap-message-editor'
 import {
   DRIVE_PENDING_IMAGE_UPLOAD_PREFIX,
+  extractClipboardImageFiles,
   removePlaceholderTokenFromMarkdown,
   type DriveTipTapPastePlaceholderSettlement,
 } from './renderers/tiptap/tiptap-paste-handler'
-
-function extractClipboardImages(
-  clipboardData: DataTransfer,
-): readonly (File | null)[] {
-  const imageItems = Array.from(clipboardData.items ?? []).filter((item) =>
-    item.type.startsWith('image/'),
-  )
-  if (imageItems.length > 0) {
-    return imageItems.map((item) => item.getAsFile())
-  }
-  return Array.from(clipboardData.files ?? []).filter((file) =>
-    file.type.startsWith('image/'),
-  )
-}
 
 export function DriveMessageRichComposer({
   value,
@@ -204,7 +191,7 @@ export function DriveMessageRichComposer({
     ) {
       return
     }
-    const images = extractClipboardImages(event.clipboardData)
+    const images = extractClipboardImageFiles(event.clipboardData)
     if (!images.length) return
     event.preventDefault()
     event.stopPropagation()

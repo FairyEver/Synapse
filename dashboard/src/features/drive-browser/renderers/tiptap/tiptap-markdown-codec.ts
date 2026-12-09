@@ -542,7 +542,8 @@ function convertInlineHtmlNode(
   const raw = node.value ?? ''
   const classification = classifyHtmlFragment(raw)
   if (classification === 'comment') {
-    return [schema.nodes.htmlCommentInline.create({ raw })]
+    const commentMarks = marks.filter((mark) => mark.type.name !== 'code')
+    return [schema.nodes.htmlCommentInline.create({ raw }, undefined, commentMarks)]
   }
   if (classification === 'break') {
     return [schema.nodes.hardBreak.create()]
@@ -901,6 +902,26 @@ function extractContainerSafeBlockRaw(
   }
 }
 
+function isPlainTextBlockHtml(value: string): boolean {
+  const trimmed = value.trim()
+  if (trimmed.length === 0) return false
+  if (OPEN_HTML_TAG_RE.test(trimmed)) {
+    return classifyHtmlFragment(trimmed) === 'text'
+  }
+  const firstBreak = trimmed.indexOf('\n')
+  if (firstBreak < 0) return false
+  const firstLine = trimmed.slice(0, firstBreak).trim()
+  if (!OPEN_HTML_TAG_RE.test(firstLine) || classifyHtmlFragment(firstLine) !== 'text') {
+    return false
+  }
+  for (let i = 0; i < trimmed.length; i++) {
+    if (trimmed.charCodeAt(i) === 60 && shouldEscapeAngleBracketAt(trimmed, i)) {
+      return false
+    }
+  }
+  return true
+}
+
 function convertBlockHtmlNode(
   node: MdastNode,
   normalizedMarkdown: string,
@@ -917,6 +938,13 @@ function convertBlockHtmlNode(
     if (inlineNodes.length > 0) {
       return schema.nodes.paragraph.create(null, inlineNodes)
     }
+  }
+
+  if (isPlainTextBlockHtml(value)) {
+    return schema.nodes.paragraph.create(
+      null,
+      value.length > 0 ? [schema.text(value)] : [],
+    )
   }
 
   return makeRawBlockNode(schema, value, 'html', 'HTML')
@@ -1074,32 +1102,52 @@ function buildTopLevelBlocksWithMeta(
         }
 
         if (allRunsHaveOffsets && typeof blockStart === 'number' && typeof blockEnd === 'number') {
-          for (let r = 0; r < runs.length; r++) {
-            const run = runs[r]
-            const pmRun = convertListRun(
-              run.items,
-              ordered,
-              baseStart + run.startIndex,
-              run.isTask,
-              normalizedMarkdown,
-              definitions,
-              schema,
-            )
-            const runStart = r === 0 ? blockStart : (run.items[0]?.position?.start?.offset as number)
-            const runEnd = r === runs.length - 1 ? blockEnd : (run.items[run.items.length - 1]?.position?.end?.offset as number)
-            const id = `b${i}#${r}`
+          try {
+            const runNodes: ProseMirrorNode[] = []
+            const runIds: string[] = []
+            for (let r = 0; r < runs.length; r++) {
+              const run = runs[r]
+              const pmRun = convertListRun(
+                run.items,
+                ordered,
+                baseStart + run.startIndex,
+                run.isTask,
+                normalizedMarkdown,
+                definitions,
+                schema,
+              )
+              const runStart = r === 0 ? blockStart : (run.items[0]?.position?.start?.offset as number)
+              const runEnd = r === runs.length - 1 ? blockEnd : (run.items[run.items.length - 1]?.position?.end?.offset as number)
+              const id = `b${i}#${r}`
+              const meta: DriveSourceMeta = {
+                id,
+                sourceSlice: normalizedMarkdown.slice(runStart, runEnd),
+                leadingSeparator: normalizedMarkdown.slice(runPrevEnd, runStart),
+                initialFingerprint: computeTipTapBlockFingerprint(pmRun),
+              }
+              runNodes.push(attachSourceMeta(pmRun, meta))
+              runIds.push(id)
+              runPrevEnd = runEnd
+            }
+            nodes.push(...runNodes)
+            originalTopLevelIds.push(...runIds)
+            prevEnd = blockEnd
+            continue
+          } catch {
+            const raw = extractNodeSourceSlice(block, normalizedMarkdown)
+            const pmFallback = makeRawBlockNode(schema, raw, 'markdown', 'list')
+            const id = `b${i}`
             const meta: DriveSourceMeta = {
               id,
-              sourceSlice: normalizedMarkdown.slice(runStart, runEnd),
-              leadingSeparator: normalizedMarkdown.slice(runPrevEnd, runStart),
-              initialFingerprint: computeTipTapBlockFingerprint(pmRun),
+              sourceSlice: normalizedMarkdown.slice(blockStart, blockEnd),
+              leadingSeparator: normalizedMarkdown.slice(prevEnd, blockStart),
+              initialFingerprint: computeTipTapBlockFingerprint(pmFallback),
             }
-            nodes.push(attachSourceMeta(pmRun, meta))
+            nodes.push(attachSourceMeta(pmFallback, meta))
             originalTopLevelIds.push(id)
-            runPrevEnd = runEnd
+            prevEnd = blockEnd
+            continue
           }
-          prevEnd = blockEnd
-          continue
         }
       }
     }
@@ -1634,16 +1682,12 @@ function containsExplicitMarkdownSyntax(
   const astBlocks = ast.children ?? []
   if (astBlocks.length === 0) return false
 
-  // Any non-paragraph top-level block is explicit Markdown syntax
-  if (astBlocks.some((block) => block.type !== 'paragraph')) {
-    return true
-  }
-
-  // Check if all converted ProseMirror paragraphs consist solely of unmarked plain text
+  // Any non-paragraph converted block or marked/non-text inline node indicates explicit markup
+  let hasNonPlainBlock = false
   let hasExplicitInlineMarkup = false
   pmDoc.forEach((block) => {
     if (block.type.name !== 'paragraph') {
-      hasExplicitInlineMarkup = true
+      hasNonPlainBlock = true
       return
     }
     block.forEach((inline) => {
@@ -1653,6 +1697,7 @@ function containsExplicitMarkdownSyntax(
     })
   })
 
+  if (hasNonPlainBlock) return true
   if (!hasExplicitInlineMarkup) return false
 
   // If the only markup detected came from GFM bare URL/email autolink literals, treat as plain text
@@ -1714,7 +1759,7 @@ export function parsePastedMarkdownFragment(text: string, schema: Schema): Slice
     const singleInlineParagraph =
       doc.childCount === 1
       && doc.child(0).type.name === 'paragraph'
-      && !normalized.includes('\n')
+      && !normalized.replace(/\n+$/u, '').includes('\n')
     if (singleInlineParagraph) {
       return new Slice(Fragment.from(doc.child(0)), 1, 1)
     }

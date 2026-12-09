@@ -512,6 +512,8 @@ describe('tiptap-node-views', () => {
     expect(css).not.toMatch(/\bhsla?\s*\(/iu)
     expect(css).not.toMatch(/\boklch\s*\(/iu)
     expect(css).not.toMatch(/reader\.css|mdxeditor/iu)
+    expect(css).not.toMatch(/\[data-selected=['"]true['"]\]/iu)
+    expect(css).not.toMatch(/ProseMirror-selectednode/iu)
   })
 
   it('renders rawMarkdownBlock and rawMarkdownInline safely without script execution, supports editing/deleting, and hides html comments', async () => {

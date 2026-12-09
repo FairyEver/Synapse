@@ -1,12 +1,18 @@
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { EditorState, Plugin, PluginKey } from '@tiptap/pm/state'
+import { Mapping } from '@tiptap/pm/transform'
+import { StarterKit } from '@tiptap/starter-kit'
 import {
   Extension,
   Mark,
   Node,
   mergeAttributes,
   resolveExtensions,
+  type Editor,
   type Extensions,
   type NodeViewRenderer,
 } from '@tiptap/react'
+
 import { Image, type ImageOptions } from '@tiptap/extension-image'
 import { Link } from '@tiptap/extension-link'
 import { Placeholder } from '@tiptap/extension-placeholder'
@@ -20,10 +26,30 @@ import {
 } from '@tiptap/extension-table'
 import { TaskItem } from '@tiptap/extension-task-item'
 import { TaskList } from '@tiptap/extension-task-list'
-import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
-import { Plugin, PluginKey } from '@tiptap/pm/state'
-import { Mapping } from '@tiptap/pm/transform'
-import { StarterKit } from '@tiptap/starter-kit'
+
+/**
+ * Replaces the editor document cleanly with a fresh ProseMirror `EditorState`
+ * so authoritative replacements (reload, document switch, source sync) wipe undo/redo history
+ * without firing `onUpdate`.
+ */
+export function replaceEditorDocWithResetHistory(
+  editor: Editor,
+  doc: ProseMirrorNode,
+): void {
+  if (editor.isDestroyed) return
+  const viewState = editor.view.state
+  const nextState = EditorState.create({
+    doc,
+    schema: viewState.schema,
+    plugins: viewState.plugins,
+  })
+  editor.view.updateState(nextState)
+  editor.emit('transaction', {
+    editor,
+    transaction: nextState.tr,
+    appendedTransactions: [],
+  })
+}
 
 /**
  * Original Markdown block metadata attached to top-level ProseMirror blocks

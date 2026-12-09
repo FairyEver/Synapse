@@ -2,6 +2,7 @@ import {
   Button,
   ButtonGroup,
   Dropdown,
+  FieldError,
   Input,
   Label,
   Modal,
@@ -23,6 +24,9 @@ import {
   Heading1,
   Heading2,
   Heading3,
+  Heading4,
+  Heading5,
+  Heading6,
   ImagePlus,
   Italic,
   Link2,
@@ -38,6 +42,7 @@ import {
   Table,
   Trash2,
   Undo2,
+  type LucideIcon,
 } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 
@@ -48,14 +53,15 @@ type ListTypeKey = 'bulletList' | 'orderedList' | 'taskList'
 const BLOCK_TYPE_OPTIONS: readonly {
   readonly id: BlockTypeKey
   readonly label: string
+  readonly icon: LucideIcon
 }[] = [
-  { id: 'paragraph', label: '正文' },
-  { id: 'h1', label: '标题 1' },
-  { id: 'h2', label: '标题 2' },
-  { id: 'h3', label: '标题 3' },
-  { id: 'h4', label: '标题 4' },
-  { id: 'h5', label: '标题 5' },
-  { id: 'h6', label: '标题 6' },
+  { id: 'paragraph', label: '正文', icon: Pilcrow },
+  { id: 'h1', label: '标题 1', icon: Heading1 },
+  { id: 'h2', label: '标题 2', icon: Heading2 },
+  { id: 'h3', label: '标题 3', icon: Heading3 },
+  { id: 'h4', label: '标题 4', icon: Heading4 },
+  { id: 'h5', label: '标题 5', icon: Heading5 },
+  { id: 'h6', label: '标题 6', icon: Heading6 },
 ]
 
 const UNSAFE_LINK_SCHEME_RE = /^(?:javascript|vbscript|data:text\/)/iu
@@ -351,11 +357,11 @@ export function DriveTipTapToolbar({
               size="sm"
               variant="outline"
               isDisabled={formatDisabled}
-              aria-label="段落与标题层级"
+              aria-label={`段落与标题层级：${getBlockTypeLabel(state.blockType)}`}
             >
-              <Pilcrow data-icon="inline-start" />
+              <Pilcrow data-icon="inline-start" aria-hidden="true" />
               {getBlockTypeLabel(state.blockType)}
-              <ChevronDown data-icon="inline-end" />
+              <ChevronDown data-icon="inline-end" aria-hidden="true" />
             </Button>
             <Dropdown.Popover data-drive-markdown-comment-excluded="true">
               <Dropdown.Menu
@@ -365,23 +371,23 @@ export function DriveTipTapToolbar({
                 onSelectionChange={handleBlockTypeSelection}
               >
                 <Dropdown.Section>
-                  {BLOCK_TYPE_OPTIONS.map((option) => (
-                    <Dropdown.Item
-                      key={option.id}
-                      id={option.id}
-                      textValue={option.label}
-                    >
-                      <Dropdown.ItemIndicator />
-                      {option.id === 'h1' ? (
-                        <Heading1 aria-hidden="true" className="size-4 shrink-0 text-muted" />
-                      ) : option.id === 'h2' ? (
-                        <Heading2 aria-hidden="true" className="size-4 shrink-0 text-muted" />
-                      ) : option.id === 'h3' ? (
-                        <Heading3 aria-hidden="true" className="size-4 shrink-0 text-muted" />
-                      ) : null}
-                      <Label>{option.label}</Label>
-                    </Dropdown.Item>
-                  ))}
+                  {BLOCK_TYPE_OPTIONS.map((option) => {
+                    const OptionIcon = option.icon
+                    return (
+                      <Dropdown.Item
+                        key={option.id}
+                        id={option.id}
+                        textValue={option.label}
+                      >
+                        <Dropdown.ItemIndicator />
+                        <OptionIcon
+                          aria-hidden="true"
+                          className="size-4 shrink-0 text-muted"
+                        />
+                        <Label>{option.label}</Label>
+                      </Dropdown.Item>
+                    )
+                  })}
                 </Dropdown.Section>
               </Dropdown.Menu>
             </Dropdown.Popover>
@@ -478,11 +484,11 @@ export function DriveTipTapToolbar({
             variant={state.isLink ? 'secondary' : 'ghost'}
             isIconOnly
             aria-label="链接"
-            aria-pressed={state.isLink}
+            aria-haspopup="dialog"
             isDisabled={formatDisabled}
             onPress={handleOpenLinkModal}
           >
-            <Link2 />
+            <Link2 aria-hidden="true" />
           </Button>
           <Button
             type="button"
@@ -626,7 +632,11 @@ export function DriveTipTapToolbar({
                 <Modal.Heading className="wrap-anywhere">编辑链接</Modal.Heading>
               </Modal.Header>
               <Modal.Body className="space-y-3">
-                <TextField className="w-full" name="href">
+                <TextField
+                  className="w-full"
+                  name="href"
+                  isInvalid={Boolean(linkError)}
+                >
                   <Label>链接地址</Label>
                   <Input
                     variant="secondary"
@@ -638,6 +648,7 @@ export function DriveTipTapToolbar({
                       setLinkError(null)
                     }}
                   />
+                  {linkError ? <FieldError>{linkError}</FieldError> : null}
                 </TextField>
                 <TextField className="w-full" name="text">
                   <Label>显示文本</Label>
@@ -649,11 +660,6 @@ export function DriveTipTapToolbar({
                     onChange={(event) => setLinkText(event.currentTarget.value)}
                   />
                 </TextField>
-                {linkError ? (
-                  <p role="alert" className="m-0 text-xs text-danger">
-                    {linkError}
-                  </p>
-                ) : null}
               </Modal.Body>
               <Modal.Footer className="flex-wrap justify-between gap-2">
                 {hasActiveLink ? (

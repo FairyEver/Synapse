@@ -59,7 +59,10 @@ import {
   createDriveTipTapPasteHandler,
   type DriveTipTapPastePlaceholderSettlement,
 } from './tiptap-paste-handler'
-import { createDriveTipTapExtensions } from './tiptap-schema-extensions'
+import {
+  createDriveTipTapExtensions,
+  replaceEditorDocWithResetHistory,
+} from './tiptap-schema-extensions'
 
 type MessageInlineMarkKey = 'bold' | 'italic'
 type MessageListTypeKey = 'bulletList' | 'orderedList' | 'taskList'
@@ -260,7 +263,7 @@ export function TipTapMessageEditor({
     richTextSyncedMarkdownRef.current = value
     applyingProgrammaticSyncRef.current = true
     try {
-      editor.commands.setContent(parsed.doc.toJSON(), { emitUpdate: false })
+      replaceEditorDocWithResetHistory(editor, parsed.doc)
     } finally {
       applyingProgrammaticSyncRef.current = false
     }
@@ -370,7 +373,7 @@ export function TipTapMessageEditor({
           richTextSyncedMarkdownRef.current = currentDraft
           applyingProgrammaticSyncRef.current = true
           try {
-            editor.commands.setContent(parsed.doc.toJSON(), { emitUpdate: false })
+            replaceEditorDocWithResetHistory(editor, parsed.doc)
           } finally {
             applyingProgrammaticSyncRef.current = false
           }
@@ -577,7 +580,6 @@ export function TipTapMessageEditor({
             isIconOnly
             aria-label="链接"
             aria-haspopup="dialog"
-            aria-pressed={state.isLink}
             isDisabled={formatDisabled}
             onPress={handleOpenLinkModal}
           >

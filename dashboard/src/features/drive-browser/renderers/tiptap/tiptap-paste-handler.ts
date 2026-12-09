@@ -158,7 +158,11 @@ function hasMeaningfulBodyContent(body: HTMLElement): boolean {
   return children === null || children.length > 0
 }
 
-function extractClipboardImageFiles(
+/**
+ * Extracts image files from a clipboard `DataTransfer`, preferring `image/*` items and
+ * falling back to `files` with extension-based MIME inference when `file.type` is empty.
+ */
+export function extractClipboardImageFiles(
   clipboardData: DataTransfer,
 ): readonly (File | null)[] {
   const imageItems = Array.from(clipboardData.items ?? []).filter((item) =>
@@ -308,10 +312,12 @@ function updatePlaceholderImageSrc(
   if (view.isDestroyed) return
   const match = findDriveImagePosBySrc(view.state.doc, placeholderSrc)
   if (!match) return
-  const tr = view.state.tr.setNodeMarkup(match.pos, undefined, {
-    ...match.node.attrs,
-    src: uploadedUrl,
-  })
+  const tr = view.state.tr
+    .setNodeMarkup(match.pos, undefined, {
+      ...match.node.attrs,
+      src: uploadedUrl,
+    })
+    .setMeta('addToHistory', false)
   view.dispatch(tr)
 }
 
@@ -330,7 +336,7 @@ function removePlaceholderImage(view: EditorView, placeholderSrc: string): void 
   const to = shouldRemoveEmptyParentParagraph
     ? $pos.after(1)
     : match.pos + match.node.nodeSize
-  view.dispatch(view.state.tr.delete(from, to))
+  view.dispatch(view.state.tr.delete(from, to).setMeta('addToHistory', false))
 }
 
 function insertDriveImageNode(
@@ -401,6 +407,10 @@ function uploadAndInsertImageFiles(
 
 const UNSAFE_HTML_IMAGE_SCHEME_RE = /^(?:javascript:|vbscript:|data:text\/)/iu
 
+function normalizeSchemeSrc(rawSrc: string): string {
+  return rawSrc.trim().replace(/[\u0000-\u0020]+/gu, '')
+}
+
 function pasteStructuredHtmlWithImages(
   view: EditorView,
   html: string,
@@ -417,18 +427,19 @@ function pasteStructuredHtmlWithImages(
 
   for (const img of Array.from(parsedHtml.body.querySelectorAll('img'))) {
     const rawSrc = (img.getAttribute('src') ?? '').trim()
-    if (/^blob:/iu.test(rawSrc)) {
+    const normalizedScheme = normalizeSchemeSrc(rawSrc)
+    if (/^blob:/iu.test(normalizedScheme)) {
       firstError ??= '不支持直接粘贴本地 blob 图片，请重新复制图片或通过上传插入。'
       img.remove()
       continue
     }
-    const normalizedScheme = rawSrc.replace(/[\u0000-\u0020]+/gu, '')
     if (UNSAFE_HTML_IMAGE_SCHEME_RE.test(normalizedScheme)) {
       img.remove()
       continue
     }
-    if (!/^data:/iu.test(rawSrc)) continue
-    const converted = dataImageUriToFile(rawSrc, imageIndex++)
+    if (!/^data:/iu.test(normalizedScheme)) continue
+    const dataSource = /^data:/iu.test(rawSrc) ? rawSrc : normalizedScheme
+    const converted = dataImageUriToFile(dataSource, imageIndex++)
     if ('error' in converted) {
       firstError ??= converted.error
       img.remove()
@@ -437,10 +448,6 @@ function pasteStructuredHtmlWithImages(
     const placeholderSrc = createPendingImageSrc()
     img.setAttribute('src', placeholderSrc)
     pendingUploads.push({ placeholderSrc, file: converted.file })
-  }
-
-  if (firstError) {
-    deps.onError(firstError)
   }
 
   const pmParser = ProseMirrorDOMParser.fromSchema(view.state.schema)
@@ -483,6 +490,12 @@ function pasteStructuredHtmlWithImages(
         })
         deps.onError(error instanceof Error ? error.message : '图片上传失败。')
       })
+  }
+
+  // Report mixed-paste validation errors after starting valid uploads so synchronous
+  // `onError(null)` inside `uploadDocumentImage` does not wipe `firstError`.
+  if (firstError) {
+    deps.onError(firstError)
   }
 
   return true
@@ -535,7 +548,9 @@ export function createDriveTipTapPasteHandler(
       if (bodyHasContent) {
         const containsDataOrBlobImages = Array.from(
           parsedDoc.body.querySelectorAll('img'),
-        ).some((img) => /^(?:data|blob):/iu.test((img.getAttribute('src') ?? '').trim()))
+        ).some((img) =>
+          /^(?:data|blob):/iu.test(normalizeSchemeSrc(img.getAttribute('src') ?? '')),
+        )
 
         if (containsDataOrBlobImages) {
           return pasteStructuredHtmlWithImages(view, html, deps)

@@ -578,4 +578,100 @@ describe('Drive message CommonMark editing with TipTap', () => {
     expect(uploadSpy).toHaveBeenCalledTimes(1)
     expect(host.querySelectorAll('.drive-tiptap-content img[src="/object/img_after_reexpand"]')).toHaveLength(1)
   })
+
+  it('resets undo history after source-to-rich-text re-parse and external reset, removes aria-pressed on Link button, and falls back to filename MIME on empty clipboard file.type', async () => {
+    const uploadSpy = vi
+      .spyOn(driveBrowserApi, 'uploadHostedDocumentImage')
+      .mockResolvedValue(createHostedImage('/object/img_mime_fallback'))
+
+    function Composer() {
+      const [value, setValue] = useState('初始留言')
+      return (
+        <div>
+          <button type='button' onClick={() => setValue('')}>
+            重置留言
+          </button>
+          <DriveMessageRichComposer
+            value={value}
+            onChange={setValue}
+            onSubmit={() => undefined}
+            busy={false}
+            label='留言正文'
+            submitLabel='发布留言'
+            imageUploadContext={{ kind: 'owner', itemId: 'doc-1', purpose: 'message' }}
+          />
+        </div>
+      )
+    }
+
+    await act(async () => {
+      root.render(<Composer />)
+      await Promise.resolve()
+    })
+
+    const linkBtn = buttonWithLabel('链接')
+    expect(linkBtn.getAttribute('aria-haspopup')).toBe('dialog')
+    expect(linkBtn.hasAttribute('aria-pressed')).toBe(false)
+
+    // Apply formatting in rich-text so canUndo is true
+    const editable = host.querySelector<HTMLElement>('.drive-tiptap-content[contenteditable="true"]')!
+    const paragraph = editable.querySelector('p')!
+    await act(async () => {
+      editable.focus()
+      const range = document.createRange()
+      range.selectNodeContents(paragraph)
+      const selection = window.getSelection()
+      selection?.removeAllRanges()
+      selection?.addRange(range)
+      document.dispatchEvent(new Event('selectionchange'))
+      await Promise.resolve()
+    })
+    await click(buttonWithLabel('加粗'))
+    expect(buttonWithLabel('撤销').disabled).toBe(false)
+
+    // Source edit -> back to rich-text -> undo must be disabled
+    await click(buttonWithLabel('源码模式'))
+    const sourceArea = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="留言正文"]')!
+    await inputTextarea(sourceArea, '源码改写留言')
+    await click(buttonWithLabel('富文本'))
+    expect(buttonWithLabel('撤销').disabled).toBe(true)
+
+    // Rich-text edit -> external reset to empty -> undo must be disabled
+    const nextPara = host.querySelector('.drive-tiptap-content p')!
+    await act(async () => {
+      const editableAfter = host.querySelector<HTMLElement>('.drive-tiptap-content')!
+      editableAfter.focus()
+      const range = document.createRange()
+      range.selectNodeContents(nextPara)
+      const selection = window.getSelection()
+      selection?.removeAllRanges()
+      selection?.addRange(range)
+      document.dispatchEvent(new Event('selectionchange'))
+      await Promise.resolve()
+    })
+    await click(buttonWithLabel('斜体'))
+    expect(buttonWithLabel('撤销').disabled).toBe(false)
+
+    await click(buttonWithLabel('重置留言'))
+    expect(buttonWithLabel('撤销').disabled).toBe(true)
+
+    // Paste image file with empty file.type on outer composer (no items, only files with .png name)
+    const emptyTypeFile = new File([new Uint8Array(8)], 'clipboard-fallback.png', { type: '' })
+    const pasteEvent = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(pasteEvent, 'clipboardData', {
+      value: {
+        items: [],
+        files: [emptyTypeFile],
+        types: ['Files'],
+        getData: () => '',
+      },
+    })
+    await act(async () => {
+      host.firstElementChild!.lastElementChild!.dispatchEvent(pasteEvent)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(uploadSpy).toHaveBeenCalledTimes(1)
+    expect(host.querySelector('.drive-tiptap-content img[src="/object/img_mime_fallback"]')).not.toBeNull()
+  })
 })

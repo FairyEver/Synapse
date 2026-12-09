@@ -850,7 +850,166 @@ describe('DriveTipTapRenderer', () => {
     expect(sourceTextarea().value).not.toContain('urn:drive-image-upload:')
     expect(sourceTextarea().value).not.toContain('失败图')
   })
+
+  it('resets ProseMirror undo history on reload, document switch, source-mode save sync, and source-to-rich-text re-parse', async () => {
+    const reload = vi.fn(async () =>
+      baseSnapshot({ preview: { ...basePreview(), text: '# Reloaded Fresh' } }),
+    )
+    const saveText = vi.fn(async () => ({} as never))
+    const editContext = createEditContext({ reload, saveText })
+    const { rerender } = renderRenderer({
+      preview: { ...basePreview(), text: '初始段落' },
+      edit: editable(),
+      editContext,
+    })
+    await flushOutlineFrame()
+
+    // 1. Make rich-text edit -> canUndo becomes true, then reload -> undo must be cleared
+    await selectParagraphText('初始段落')
+    await click(buttonWithText('加粗'))
+    expect(buttonWithText('撤销').disabled).toBe(false)
+
+    await click(buttonWithText('重新加载'))
+    await click(buttonWithText('放弃并重新加载'))
+    await flushOutlineFrame()
+
+    expect(buttonWithText('撤销').disabled).toBe(true)
+    await pressUndoKeys(document.querySelector('.drive-tiptap-content')!)
+    expect(document.querySelector('.drive-tiptap-content h1')?.textContent).toBe('Reloaded Fresh')
+    expect(toolbarHost()?.dataset.unsaved).toBe('false')
+
+    // 2. Make rich-text edit, then switch documents -> undo must be cleared
+    await selectParagraphText('Reloaded Fresh', 'h1')
+    await click(buttonWithText('斜体'))
+    expect(buttonWithText('撤销').disabled).toBe(false)
+
+    rerender({
+      current: { ...baseCurrent(), id: 'file-next', name: 'next.md' },
+      preview: { ...basePreview(), text: '# Next Document' },
+      edit: { ...editable(), currentVersionId: 'version-2' },
+    })
+    await flushOutlineFrame()
+
+    expect(buttonWithText('撤销').disabled).toBe(true)
+    await pressUndoKeys(document.querySelector('.drive-tiptap-content')!)
+    expect(document.querySelector('.drive-tiptap-content h1')?.textContent).toBe('Next Document')
+    expect(toolbarHost()?.dataset.unsaved).toBe('false')
+
+    // 3. Rich-text edit -> source edit -> save in source mode -> back to rich-text -> undo must be cleared
+    await selectParagraphText('Next Document', 'h1')
+    await click(buttonWithText('加粗'))
+    expect(buttonWithText('撤销').disabled).toBe(false)
+
+    await click(buttonWithText('源码'))
+    await inputSourceValue('# Saved Source Content')
+    await click(buttonWithText('保存'))
+    await click(buttonWithText('富文本'))
+    await flushOutlineFrame()
+
+    expect(buttonWithText('撤销').disabled).toBe(true)
+    await pressUndoKeys(document.querySelector('.drive-tiptap-content')!)
+    expect(document.querySelector('.drive-tiptap-content h1')?.textContent).toBe('Saved Source Content')
+
+    // 4. Rich-text edit -> source edit -> toggle back to rich-text (re-parse) -> undo must be cleared
+    await selectParagraphText('Saved Source Content', 'h1')
+    await click(buttonWithText('斜体'))
+    expect(buttonWithText('撤销').disabled).toBe(false)
+
+    await click(buttonWithText('源码'))
+    await inputSourceValue('# Reparsed From Source')
+    await click(buttonWithText('富文本'))
+    await flushOutlineFrame()
+
+    expect(buttonWithText('撤销').disabled).toBe(true)
+    await pressUndoKeys(document.querySelector('.drive-tiptap-content')!)
+    expect(document.querySelector('.drive-tiptap-content h1')?.textContent).toBe('Reparsed From Source')
+  })
+
+  it('exposes accessible block-type dropdown label/icons and HeroUI Link FieldError without aria-pressed on dialog triggers', async () => {
+    renderRenderer({
+      preview: { ...basePreview(), text: '# Heading\n\n[链接文本](https://example.com)' },
+      edit: editable(),
+    })
+    await flushOutlineFrame()
+
+    const linkBtn = buttonWithText('链接')
+    expect(linkBtn.getAttribute('aria-haspopup')).toBe('dialog')
+    expect(linkBtn.hasAttribute('aria-pressed')).toBe(false)
+
+    // Move selection onto Heading 1 and check dynamic accessible name
+    await selectParagraphText('Heading', 'h1')
+    const blockTrigger = document.querySelector<HTMLButtonElement>(
+      'button[aria-label^="段落与标题层级："]',
+    )
+    expect(blockTrigger).not.toBeNull()
+    expect(blockTrigger?.getAttribute('aria-label')).toBe('段落与标题层级：标题 1')
+
+    await click(blockTrigger!)
+    const menuItems = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]'))
+    expect(menuItems).toHaveLength(7)
+    for (const item of menuItems) {
+      const optionIcon = Array.from(
+        item.querySelectorAll('svg[aria-hidden="true"]'),
+      ).find((svg) => svg.classList.contains('size-4'))
+      expect(optionIcon).toBeDefined()
+      expect(optionIcon?.classList.contains('shrink-0')).toBe(true)
+      expect(optionIcon?.classList.contains('text-muted')).toBe(true)
+    }
+
+    // Close dropdown before opening Link modal
+    await pressKey(document.activeElement as HTMLElement, { key: 'Escape' })
+
+    // Move selection onto link and verify Link button still has no aria-pressed and Link modal uses FieldError
+    await selectParagraphText('链接文本', 'a')
+    expect(buttonWithText('链接').hasAttribute('aria-pressed')).toBe(false)
+
+    await click(buttonWithText('链接'))
+    const dialog = document.querySelector('[role="dialog"]')!
+    const hrefInput = dialog.querySelector<HTMLInputElement>('input[name="href"]')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(hrefInput, 'javascript:alert(1)')
+      hrefInput.dispatchEvent(new Event('input', { bubbles: true }))
+      hrefInput.dispatchEvent(new Event('change', { bubbles: true }))
+      await Promise.resolve()
+    })
+    await click(buttonWithText('确定'))
+
+    const hrefField = hrefInput.parentElement?.closest('[data-invalid="true"]')
+    expect(hrefField).not.toBeNull()
+    expect(hrefField?.querySelector('.field-error')?.textContent).toBe('不支持该链接协议。')
+  })
 })
+
+async function selectParagraphText(needle: string, tagName: 'p' | 'h1' | 'a' = 'p') {
+  const contentRoot = document.querySelector<HTMLElement>('.drive-tiptap-content')!
+  const target = Array.from(contentRoot.querySelectorAll(tagName)).find((el) =>
+    el.textContent?.includes(needle),
+  )
+  expect(target).toBeDefined()
+  await act(async () => {
+    contentRoot.focus()
+    const range = document.createRange()
+    range.selectNodeContents(target!)
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    document.dispatchEvent(new Event('selectionchange'))
+    await Promise.resolve()
+  })
+}
+
+async function pressUndoKeys(target: Element) {
+  await act(async () => {
+    target.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }),
+    )
+    target.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'z', metaKey: true, bubbles: true, cancelable: true }),
+    )
+    await Promise.resolve()
+  })
+}
 
 function renderRenderer(
   input: {

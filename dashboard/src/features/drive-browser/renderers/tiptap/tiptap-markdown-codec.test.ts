@@ -152,21 +152,6 @@ describe('tiptap-markdown-codec', () => {
         docChanged: true,
       })
 
-      const expected = [
-        frontmatter,
-        '\n\n',
-        starList,
-        '\n\n',
-        '请先阅读 [接口规范][spec] 后再评审。补充说明',
-        '\n\n',
-        mermaidBlock,
-        '\n\n\n',
-        complexTable,
-        '\n\n',
-        definition,
-        '\n',
-      ].join('')
-
       // Blocks 1 & 2 keep their original \n\n\n separator; blocks 4, 5, 6 keep \n\n\n and \n\n verbatim
       expect(exported).toContain(`${frontmatter}\n\n\n${starList}`)
       expect(exported).toContain(`${mermaidBlock}\n\n\n${complexTable}\n\n${definition}\n`)
@@ -175,7 +160,6 @@ describe('tiptap-markdown-codec', () => {
       // Verify untouched blocks match exact byte substrings
       expect(exported.startsWith(`${frontmatter}\n\n\n${starList}\n\n`)).toBe(true)
       expect(exported.endsWith(`\n\n${mermaidBlock}\n\n\n${complexTable}\n\n${definition}\n`)).toBe(true)
-      void expected
     })
 
     it('preserves untouched parts when editing only one item group in a mixed plain/task list', () => {
@@ -664,6 +648,57 @@ describe('tiptap-markdown-codec', () => {
         ['code', 'italic'],
         ['code', 'strike'],
       ])
+    })
+
+    it('keeps standalone <OrderDTO> / <Callout> lines as editable paragraphs, keeps real HTML blocks as raw cards, and pastes trailing-newline inline Markdown without splitting', () => {
+      for (const sample of ['<OrderDTO>', '<Callout>']) {
+        const parsed = parseMarkdownToTipTapDoc(sample, schema)
+        parsed.doc.check()
+        expect(parsed.doc.childCount).toBe(1)
+        expect(parsed.doc.child(0).type.name).toBe('paragraph')
+        expect(parsed.doc.child(0).textContent).toBe(sample)
+
+        const editor = createEditor(parsed.doc.toJSON())
+        editor.commands.insertContentAt(editor.state.doc.child(0).nodeSize - 1, ' 说明')
+        const exported = serializeTipTapDocToMarkdown(editor.state.doc, parsed.context, {
+          docChanged: true,
+        })
+        expect(exported).toBe(`${sample} 说明`)
+        expect(exported).not.toContain('\\<')
+        expect(parsePastedMarkdownFragment(sample, schema)).toBeNull()
+      }
+
+      // Real multi-line HTML blocks must still map to rawMarkdownBlock
+      const htmlBlockDoc = parseMarkdownToTipTapDoc('<div>\n原始 HTML\n</div>', schema)
+      expect(htmlBlockDoc.doc.child(0).type.name).toBe('rawMarkdownBlock')
+
+      // Trailing newlines on single-paragraph inline Markdown must keep openStart/openEnd = 1
+      for (const inlineMd of ['**加粗**\n', '**加粗**\r\n', '`code`\n\n']) {
+        const slice = parsePastedMarkdownFragment(inlineMd, schema)
+        expect(slice).not.toBeNull()
+        expect(slice?.openStart).toBe(1)
+        expect(slice?.openEnd).toBe(1)
+
+        const targetEditor = createEditor(parseMarkdownToTipTapDoc('前缀后缀', schema).doc.toJSON())
+        targetEditor.commands.setTextSelection(1 + '前缀'.length)
+        targetEditor.view.dispatch(targetEditor.state.tr.replaceSelection(slice!))
+        expect(targetEditor.state.doc.childCount).toBe(1)
+        expect(targetEditor.state.doc.child(0).type.name).toBe('paragraph')
+      }
+    })
+
+    it('preserves surrounding marks on htmlCommentInline so dirty export does not split bold or italic spans', () => {
+      const input = '**hello <!-- note --> world** 和 *alpha <!-- tip --> beta* 尾'
+      const parsed = parseMarkdownToTipTapDoc(input, schema)
+      parsed.doc.check()
+
+      const editor = createEditor(parsed.doc.toJSON())
+      editor.commands.insertContentAt(editor.state.doc.child(0).nodeSize - 1, '。')
+
+      const exported = serializeTipTapDocToMarkdown(editor.state.doc, parsed.context, {
+        docChanged: true,
+      })
+      expect(exported).toBe(`${input}。`)
     })
   })
 })

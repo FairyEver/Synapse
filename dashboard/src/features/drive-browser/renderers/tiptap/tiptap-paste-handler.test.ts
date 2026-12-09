@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { closeHistory } from '@tiptap/pm/history'
 import { Editor } from '@tiptap/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createDriveTipTapExtensions } from './tiptap-schema-extensions'
@@ -502,6 +503,140 @@ describe('tiptap-paste-handler', () => {
       await flushAsync()
 
       expect(onError).not.toHaveBeenCalled()
+    })
+
+    it('never resurrects urn:drive-image-upload: when executing undo after data:image upload resolves or fails', async () => {
+      let resolveUpload!: (url: string) => void
+      let resolveDirect!: (url: string) => void
+      let rejectSecondUpload!: (err: Error) => void
+      const uploadImage = vi
+        .fn<((file: File) => Promise<string>)>()
+        .mockImplementationOnce(
+          () =>
+            new Promise<string>((resolve) => {
+              resolveUpload = resolve
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise<string>((resolve) => {
+              resolveDirect = resolve
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise<string>((_resolve, reject) => {
+              rejectSecondUpload = reject
+            }),
+        )
+      const { editor } = createEditorHarness({ uploadImage })
+      const base64Png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+
+      dispatchPaste(editor, {
+        html: `<p>前文</p><p><img src="data:image/png;base64,${base64Png}" alt="上传图"></p>`,
+        items: [createClipboardItem('text/html', null)],
+      })
+
+      resolveUpload('/object/img_undo_safe')
+      await flushAsync()
+
+      // Separate history group before subsequent typing so first undo reverts only typing
+      // (preserving /object/img_undo_safe) and second undo removes the paste cleanly without urn:drive-image-upload:
+      editor.view.dispatch(closeHistory(editor.state.tr))
+      editor.commands.insertContentAt(editor.state.doc.content.size - 1, '追加')
+      expect(editor.commands.undo()).toBe(true)
+      const afterFirstUndo = serializeTipTapDocToMarkdown(
+        editor.state.doc,
+        parseMarkdownToTipTapDoc('', editor.schema).context,
+        { docChanged: true },
+      )
+      expect(afterFirstUndo).toContain('/object/img_undo_safe')
+      expect(afterFirstUndo).not.toContain('urn:drive-image-upload:')
+
+      expect(editor.commands.undo()).toBe(true)
+      const afterSecondUndo = serializeTipTapDocToMarkdown(
+        editor.state.doc,
+        parseMarkdownToTipTapDoc('', editor.schema).context,
+        { docChanged: true },
+      )
+      expect(afterSecondUndo).not.toContain('urn:drive-image-upload:')
+      expect(afterSecondUndo).not.toContain('/object/img_undo_safe')
+
+      // Direct undo immediately after resolved upload (no extra typing) must also never restore urn:
+      dispatchPaste(editor, {
+        html: `<p>直撤</p><p><img src="data:image/png;base64,${base64Png}" alt="直撤图"></p>`,
+        items: [createClipboardItem('text/html', null)],
+      })
+      resolveDirect('/object/img_direct_undo')
+      await flushAsync()
+      expect(editor.commands.undo()).toBe(true)
+      const afterDirectUndo = serializeTipTapDocToMarkdown(
+        editor.state.doc,
+        parseMarkdownToTipTapDoc('', editor.schema).context,
+        { docChanged: true },
+      )
+      expect(afterDirectUndo).not.toContain('urn:drive-image-upload:')
+      expect(afterDirectUndo).not.toContain('/object/img_direct_undo')
+
+      // Failed upload removal must also stay out of history so undo cannot resurrect placeholder URIs
+      dispatchPaste(editor, {
+        html: `<p>失败前文</p><p><img src="data:image/png;base64,${base64Png}" alt="失败占位"></p>`,
+        items: [createClipboardItem('text/html', null)],
+      })
+      rejectSecondUpload(new Error('上传失败'))
+      await flushAsync()
+
+      editor.commands.undo()
+      const afterFailedUndo = serializeTipTapDocToMarkdown(
+        editor.state.doc,
+        parseMarkdownToTipTapDoc('', editor.schema).context,
+        { docChanged: true },
+      )
+      expect(afterFailedUndo).not.toContain('urn:drive-image-upload:')
+    })
+
+    it('preserves firstError when mixed HTML paste contains blob:/control-char images alongside valid data:image uploads', async () => {
+      const errors: (string | null)[] = []
+      let resolveValid!: (url: string) => void
+      const onError = vi.fn((message: string | null) => {
+        errors.push(message)
+      })
+      const uploadImage = vi.fn(
+        () =>
+          new Promise<string>((resolve) => {
+            // Mirrors useDriveDocumentImageUpload calling onError(null) synchronously at upload start
+            onError(null)
+            resolveValid = resolve
+          }),
+      )
+      const { editor } = createEditorHarness({
+        uploadImage,
+        onError: onError as (message: string) => void,
+      })
+      const base64Png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+
+      dispatchPaste(editor, {
+        html: [
+          '<p>混合粘贴</p>',
+          '<p><img src="b\u000alob:https://example.com/obfuscated" alt="混淆blob"></p>',
+          `<p><img src="da\u0009ta:image/png;base64,${base64Png}" alt="混淆valid"></p>`,
+        ].join(''),
+        items: [createClipboardItem('text/html', null)],
+      })
+
+      // Final synchronous error call must still carry the blob error (not wiped by onError(null))
+      expect(errors.at(-1)).toBe('不支持直接粘贴本地 blob 图片，请重新复制图片或通过上传插入。')
+
+      resolveValid('/object/img_mixed_valid')
+      await flushAsync()
+
+      const srcs: string[] = []
+      editor.state.doc.descendants((node) => {
+        if (node.type.name === 'driveImage') srcs.push(String(node.attrs.src ?? ''))
+      })
+      expect(srcs).toEqual(['/object/img_mixed_valid'])
+      expect(editor.getHTML()).not.toContain('blob:')
+      expect(editor.getHTML()).not.toContain('data:')
     })
   })
 })

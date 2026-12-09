@@ -75,7 +75,10 @@ import {
   removePlaceholderTokenFromMarkdown,
   type DriveTipTapPastePlaceholderSettlement,
 } from './tiptap-paste-handler'
-import { createDriveTipTapExtensions } from './tiptap-schema-extensions'
+import {
+  createDriveTipTapExtensions,
+  replaceEditorDocWithResetHistory,
+} from './tiptap-schema-extensions'
 import { DriveTipTapToolbar } from './tiptap-toolbar'
 
 export const TIPTAP_CONTENT_ROOT_SELECTOR = '.drive-tiptap-content'
@@ -178,9 +181,7 @@ export function DriveTipTapRenderer({
       if (activeEditor && !activeEditor.isDestroyed) {
         applyingProgrammaticSyncRef.current = true
         try {
-          activeEditor.commands.setContent(parsed.doc.toJSON(), {
-            emitUpdate: false,
-          })
+          replaceEditorDocWithResetHistory(activeEditor, parsed.doc)
         } finally {
           applyingProgrammaticSyncRef.current = false
         }
@@ -472,9 +473,7 @@ export function DriveTipTapRenderer({
           richTextSyncedMarkdownRef.current = currentDraft
           applyingProgrammaticSyncRef.current = true
           try {
-            activeEditor.commands.setContent(parsed.doc.toJSON(), {
-              emitUpdate: false,
-            })
+            replaceEditorDocWithResetHistory(activeEditor, parsed.doc)
           } finally {
             applyingProgrammaticSyncRef.current = false
           }
@@ -550,9 +549,7 @@ export function DriveTipTapRenderer({
       if (needsContentSync) {
         applyingProgrammaticSyncRef.current = true
         try {
-          activeEditor.commands.setContent(freshParsed.doc.toJSON(), {
-            emitUpdate: false,
-          })
+          replaceEditorDocWithResetHistory(activeEditor, freshParsed.doc)
         } finally {
           applyingProgrammaticSyncRef.current = false
         }
