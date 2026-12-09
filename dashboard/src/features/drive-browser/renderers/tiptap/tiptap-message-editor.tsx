@@ -44,10 +44,7 @@ import {
   type FormEvent,
   type Ref,
 } from 'react'
-import {
-  DRIVE_HIERARCHICAL_LIST_MARKER_CLASSNAME,
-  observeDriveHierarchicalListMarkers,
-} from '../drive-hierarchical-list-markers'
+import { DRIVE_HIERARCHICAL_LIST_MARKER_CLASSNAME } from '../drive-hierarchical-list-markers'
 import {
   createDriveTipTapNodeViews,
   DriveTipTapEditorContextProvider,
@@ -198,7 +195,6 @@ export function TipTapMessageEditor({
   const [hasActiveLink, setHasActiveLink] = useState(false)
   const [linkError, setLinkError] = useState<string | null>(null)
 
-  const listMarkerObserverCleanupRef = useRef<(() => void) | null>(null)
   const applyingProgrammaticSyncRef = useRef(false)
   const hasAutoFocusedRef = useRef(false)
   const mountedRef = useRef(true)
@@ -384,23 +380,6 @@ export function TipTapMessageEditor({
     hasAutoFocusedRef.current = true
     focusEditorAtEnd(editor)
   }, [autoFocus, disabled, editor, sourceMode])
-
-  useEffect(
-    () => () => {
-      listMarkerObserverCleanupRef.current?.()
-      listMarkerObserverCleanupRef.current = null
-    },
-    [],
-  )
-
-  const handleEditorHostRef = useCallback((element: HTMLDivElement | null) => {
-    listMarkerObserverCleanupRef.current?.()
-    listMarkerObserverCleanupRef.current = null
-    if (element) {
-      listMarkerObserverCleanupRef.current =
-        observeDriveHierarchicalListMarkers(element)
-    }
-  }, [])
 
   useImperativeHandle(
     imperativeRef,
@@ -754,7 +733,7 @@ export function TipTapMessageEditor({
           />
         </div>
       ) : (
-        <div ref={handleEditorHostRef}>
+        <div>
           <DriveTipTapEditorContextProvider readOnly={disabled}>
             <EditorContent editor={editor} className="min-h-24" />
           </DriveTipTapEditorContextProvider>

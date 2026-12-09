@@ -1,5 +1,6 @@
 import type { Node as ProseMirrorNode, Slice } from '@tiptap/pm/model'
 import { EditorState, Plugin, PluginKey, type Transaction } from '@tiptap/pm/state'
+import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import {
   AddMarkStep,
   AddNodeMarkStep,
@@ -20,6 +21,7 @@ import {
   type Extensions,
   type NodeViewRenderer,
 } from '@tiptap/react'
+import { DRIVE_HIERARCHICAL_LIST_MARKER_ATTRIBUTE } from '../drive-hierarchical-list-markers'
 
 import { Image, type ImageOptions } from '@tiptap/extension-image'
 import { Link } from '@tiptap/extension-link'
@@ -133,6 +135,9 @@ export const DRIVE_TOP_LEVEL_SOURCE_META_TYPES = [
 
 const COMMENT_EXCLUDED_ATTR = 'data-drive-markdown-comment-excluded'
 const SOURCE_META_PLUGIN_KEY = new PluginKey('driveSourceMetaAntiCloning')
+const HIERARCHICAL_LIST_MARKERS_PLUGIN_KEY = new PluginKey<DecorationSet>(
+  'driveHierarchicalListMarkers',
+)
 
 const RAW_MARKDOWN_BLOCK_KINDS = new Set<RawMarkdownBlockKind>([
   'frontmatter',
@@ -777,6 +782,90 @@ const SourceMetaExtension = Extension.create({
   },
 })
 
+function isNestedListOnlyItem(node: ProseMirrorNode): boolean {
+  if (node.childCount === 0) return false
+  let containsNestedList = false
+  for (let i = 0; i < node.childCount; i++) {
+    const child = node.child(i)
+    const name = child.type.name
+    if (name === 'orderedList' || name === 'bulletList' || name === 'taskList') {
+      containsNestedList = true
+      continue
+    }
+    return false
+  }
+  return containsNestedList
+}
+
+function buildHierarchicalListMarkerDecorations(doc: ProseMirrorNode): DecorationSet {
+  const decorations: Decoration[] = []
+
+  const walk = (node: ProseMirrorNode, contentStartPos: number, ancestorPath: readonly number[]) => {
+    if (node.type.name === 'orderedList') {
+      const startAttr = typeof node.attrs.start === 'number' && Number.isFinite(node.attrs.start)
+        ? node.attrs.start
+        : 1
+      let current = startAttr
+      let renderedItemCount = 0
+      let previousPath: readonly number[] | undefined
+
+      node.forEach((child, offset) => {
+        const childPos = contentStartPos + offset
+        if (child.type.name !== 'listItem') {
+          walk(child, childPos + 1, ancestorPath)
+          return
+        }
+        if (isNestedListOnlyItem(child)) {
+          walk(child, childPos + 1, previousPath ?? ancestorPath)
+          return
+        }
+        if (renderedItemCount > 0) {
+          current += 1
+        }
+        const path = [...ancestorPath, current]
+        previousPath = path
+        renderedItemCount += 1
+        const marker = path.length === 1 ? `${current}.` : path.join('.')
+        decorations.push(
+          Decoration.node(childPos, childPos + child.nodeSize, {
+            [DRIVE_HIERARCHICAL_LIST_MARKER_ATTRIBUTE]: marker,
+          }),
+        )
+        walk(child, childPos + 1, path)
+      })
+      return
+    }
+
+    if (node.isLeaf || node.isTextblock) return
+    node.forEach((child, offset) => {
+      walk(child, contentStartPos + offset + 1, ancestorPath)
+    })
+  }
+
+  walk(doc, 0, [])
+  return decorations.length > 0 ? DecorationSet.create(doc, decorations) : DecorationSet.empty
+}
+
+const DriveHierarchicalListMarkersExtension = Extension.create({
+  name: 'driveHierarchicalListMarkers',
+  addProseMirrorPlugins() {
+    return [
+      new Plugin<DecorationSet>({
+        key: HIERARCHICAL_LIST_MARKERS_PLUGIN_KEY,
+        state: {
+          init: (_config, state) => buildHierarchicalListMarkerDecorations(state.doc),
+          apply: (tr, value, _oldState, newState) =>
+            tr.docChanged ? buildHierarchicalListMarkerDecorations(newState.doc) : value,
+        },
+        props: {
+          decorations: (state) =>
+            HIERARCHICAL_LIST_MARKERS_PLUGIN_KEY.getState(state) ?? DecorationSet.empty,
+        },
+      }),
+    ]
+  },
+})
+
 /**
  * Builds the shared TipTap v3 extension list for Drive Markdown document and message editors.
  * Both modes share the exact same block/table schema so Markdown serialization stays uniform.
@@ -837,6 +926,7 @@ export function createDriveTipTapExtensions(options?: {
     HtmlCommentInlineExtension.configure({
       nodeView: nodeViews?.htmlCommentInline ?? null,
     }),
+    DriveHierarchicalListMarkersExtension,
     SourceMetaExtension,
   ]
 

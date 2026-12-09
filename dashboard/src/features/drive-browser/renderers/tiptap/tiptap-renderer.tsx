@@ -32,10 +32,7 @@ import { startDriveOperation, trackDriveEvent } from '../../shared/drive-telemet
 import type { DriveAnnotationContext } from '../../use-drive-annotations'
 import { useDriveMessages } from '../../use-drive-messages'
 import { DriveMessagesSection } from '../../drive-messages-section'
-import {
-  DRIVE_HIERARCHICAL_LIST_MARKER_CLASSNAME,
-  observeDriveHierarchicalListMarkers,
-} from '../drive-hierarchical-list-markers'
+import { DRIVE_HIERARCHICAL_LIST_MARKER_CLASSNAME } from '../drive-hierarchical-list-markers'
 import {
   DRIVE_DOCUMENT_IMAGE_ACCEPT,
   driveDocumentImageAltText,
@@ -127,7 +124,6 @@ export function DriveTipTapRenderer({
   const loginRequired = edit?.reason === 'login_required'
   const loginUrl = buildDriveDocumentEditorLoginUrl()
 
-  const listMarkerObserverCleanupRef = useRef<(() => void) | null>(null)
   const imageInputRef = useRef<HTMLInputElement | null>(null)
   const messagesSectionRef = useRef<HTMLElement | null>(null)
   const invalidateImageUploadsRef = useRef<() => void>(() => undefined)
@@ -513,24 +509,10 @@ export function DriveTipTapRenderer({
   }, [comments.notifyEditorUpdate, outline.notifyEditorUpdate])
 
   const handleEditorContainerChange = useCallback(
-    (root: HTMLDivElement | null) => {
-      listMarkerObserverCleanupRef.current?.()
-      listMarkerObserverCleanupRef.current = null
-      if (root) {
-        listMarkerObserverCleanupRef.current =
-          observeDriveHierarchicalListMarkers(root)
-      }
+    () => {
       outline.notifyEditorUpdate()
     },
     [outline.notifyEditorUpdate],
-  )
-
-  useEffect(
-    () => () => {
-      listMarkerObserverCleanupRef.current?.()
-      listMarkerObserverCleanupRef.current = null
-    },
-    [],
   )
 
   const handleSourceModeChange = useCallback(
