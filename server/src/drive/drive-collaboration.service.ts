@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, OnApplicationShutdown } from "@nestjs/common"
-import { codePointCount, DRIVE_MAX_FILE_BYTES, DRIVE_MAX_FILE_SIZE_LABEL, type DriveAnnotationCrdtRangeSelector, type DriveAnnotationTextPositionSelector, type DriveCollaborationControlMessage, type DriveFileContentUpdateResult, type DriveMarkdownOutlineItemDto, type DriveMarkdownProjectionDto } from "@synapse/shared"
+import { codePointCount, DRIVE_MAX_FILE_BYTES, DRIVE_MAX_FILE_SIZE_LABEL, isPlainDriveMarkdownItem, type DriveAnnotationCrdtRangeSelector, type DriveAnnotationTextPositionSelector, type DriveCollaborationControlMessage, type DriveFileContentUpdateResult, type DriveMarkdownOutlineItemDto, type DriveMarkdownProjectionDto } from "@synapse/shared"
 import { createHash, randomUUID } from "node:crypto"
 import * as Y from "yjs"
 import { Awareness } from "y-protocols/awareness"
@@ -8,7 +8,6 @@ import { loadEnv } from "../config/env"
 import { PrismaService } from "../prisma/prisma.service"
 import { DriveChangeLogService } from "./drive-change-log"
 import { renderDriveMarkdownFragment } from "./drive-markdown-renderer"
-import { isPlainDriveMarkdownName } from "./drive-markdown-relative-images"
 import { DriveMarkdownProjectionService } from "./drive-markdown-projection.service"
 import type { DriveStoragePort } from "./drive-storage"
 import { DRIVE_ITEM_LIFECYCLE_STATUS, DRIVE_ITEM_TYPE, DRIVE_STORAGE_STATUS, DRIVE_UPLOAD_STATUS } from "./drive.constants"
@@ -384,7 +383,11 @@ export class DriveCollaborationService implements OnApplicationShutdown {
     this.resetCheckpointTimers(room)
     const rendered = await renderDriveMarkdownFragment(body.toString("utf8"), {
       projection: room.projectionState.projection,
-      allowStandaloneRawImages: isPlainDriveMarkdownName(room.itemName),
+      allowStandaloneRawImages: isPlainDriveMarkdownItem({
+        name: room.itemName,
+        type: DRIVE_ITEM_TYPE.file,
+        mimeType: room.mimeType,
+      }),
       imageLoading: "browser",
     })
     await this.projections.persist({ itemId, versionId, projection: rendered.projection })
@@ -542,7 +545,11 @@ export class DriveCollaborationService implements OnApplicationShutdown {
     const currentSource = doc.getText("content").toString()
     const checkpointProjection = await this.projections.load(version.id)
     const currentProjection = await renderDriveMarkdownFragment(currentSource, {
-      allowStandaloneRawImages: isPlainDriveMarkdownName(item.name),
+      allowStandaloneRawImages: isPlainDriveMarkdownItem({
+        name: item.name,
+        type: DRIVE_ITEM_TYPE.file,
+        mimeType: item.mimeType,
+      }),
       imageLoading: "browser",
       previousProjection: checkpointProjection
         ? { source: checkpointSource.toString("utf8"), projection: checkpointProjection }
@@ -709,7 +716,11 @@ export class DriveCollaborationService implements OnApplicationShutdown {
       room.previewTimer = null
       const source = room.text.toString()
       void renderDriveMarkdownFragment(source, {
-        allowStandaloneRawImages: isPlainDriveMarkdownName(room.itemName),
+        allowStandaloneRawImages: isPlainDriveMarkdownItem({
+          name: room.itemName,
+          type: DRIVE_ITEM_TYPE.file,
+          mimeType: room.mimeType,
+        }),
         imageLoading: "browser",
         previousProjection: room.projectionState,
       }).then((rendered) => {

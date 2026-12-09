@@ -67,6 +67,7 @@ export function useDriveEditorCommentGeometry(input: DriveEditorCommentGeometryI
   const resetKeyRef = useRef(input.resetKey)
   const codeBlockReaderReadyRef = useRef(false)
   const resizeObserverRef = useRef<ResizeObserver | null>(null)
+  const observedImagesRef = useRef(new WeakSet<HTMLImageElement>())
   const [geometry, setGeometry] = useState<DriveEditorCommentGeometry>(EMPTY_GEOMETRY)
 
   const measure = useCallback(() => {
@@ -95,7 +96,7 @@ export function useDriveEditorCommentGeometry(input: DriveEditorCommentGeometryI
     if (modelDirtyRef.current || !modelRef.current) {
       const codeBlockTextByElement = codeBlockReader?.() ?? null
       const nextModel = createDriveEditorTextModel(contentRoot, codeBlockTextByElement)
-      contentRoot.querySelectorAll('img').forEach((image) => resizeObserverRef.current?.observe(image))
+      observeContentImages(contentRoot, resizeObserverRef.current, observedImagesRef.current)
       const previousText = previousTextRef.current
       if (previousText === null) {
         workingRangesRef.current = initialWorkingRanges(current.threads, nextModel.text)
@@ -154,7 +155,9 @@ export function useDriveEditorCommentGeometry(input: DriveEditorCommentGeometryI
     const resizeObserver = typeof ResizeObserver === 'undefined'
       ? null
       : new ResizeObserver(() => schedule(false))
+    const observedImages = new WeakSet<HTMLImageElement>()
     resizeObserverRef.current = resizeObserver
+    observedImagesRef.current = observedImages
     resizeObserver?.observe(scroller)
     resizeObserver?.observe(contentHost)
 
@@ -162,34 +165,44 @@ export function useDriveEditorCommentGeometry(input: DriveEditorCommentGeometryI
     const updateObservedContentRoot = () => {
       const nextContentRoot = contentHost.querySelector<HTMLElement>('.drive-mdxeditor-content')
       if (nextContentRoot === observedContentRoot) {
-        nextContentRoot?.querySelectorAll('img').forEach((image) => resizeObserver?.observe(image))
+        if (nextContentRoot) observeContentImages(nextContentRoot, resizeObserver, observedImages)
         return false
       }
       if (observedContentRoot) {
         resizeObserver?.unobserve(observedContentRoot)
-        observedContentRoot.querySelectorAll('img').forEach((image) => resizeObserver?.unobserve(image))
+        observedContentRoot.querySelectorAll('img').forEach((image) => {
+          observedImages.delete(image)
+          resizeObserver?.unobserve(image)
+        })
       }
       observedContentRoot = nextContentRoot
       if (nextContentRoot) {
         resizeObserver?.observe(nextContentRoot)
-        nextContentRoot.querySelectorAll('img').forEach((image) => resizeObserver?.observe(image))
+        observeContentImages(nextContentRoot, resizeObserver, observedImages)
       }
       return true
     }
     const mutationObserver = new MutationObserver((records) => {
+      const hasCodeBlockReader = Boolean(inputRef.current.codeBlockTextReaderRef?.current)
+      // CodeMirror virtualizes .cm-line DOM nodes on scroll; skip all DOM scanning
+      // when every mutation is confined inside .cm-editor and the root is still connected.
+      if (
+        hasCodeBlockReader
+        && observedContentRoot?.isConnected
+        && records.every((record) => isInsideCodeMirror(record.target))
+      ) {
+        return
+      }
       const rootChanged = updateObservedContentRoot()
       if (rootChanged) {
         schedule(true)
         return
       }
       if (!observedContentRoot) return
-      const hasCodeBlockReader = Boolean(inputRef.current.codeBlockTextReaderRef?.current)
       const contentChanged = records.some((record) => {
         if (record.target !== observedContentRoot && !observedContentRoot?.contains(record.target)) {
           return false
         }
-        // CodeMirror virtualizes .cm-line DOM nodes on scroll; authoritative code text
-        // comes from Lexical CodeBlockNode updates, and ResizeObserver handles height changes.
         if (hasCodeBlockReader && isInsideCodeMirror(record.target)) return false
         return true
       })
@@ -246,7 +259,7 @@ export function createDriveEditorTextModel(
   }
   const appendSynthetic = (value: string) => {
     if (!value) return
-    const length = Array.from(value).length
+    const length = codePointLength(value)
     segments.push({ start: cursor, end: cursor + length, node: null, utf16Offsets: [] })
     values.push(value)
     cursor += length
@@ -265,9 +278,10 @@ export function createDriveEditorTextModel(
     if (
       node.hidden
       || node.getAttribute('aria-hidden') === 'true'
-      || node.matches('.cm-gutters, textarea')
+      || node.tagName === 'TEXTAREA'
+      || node.classList.contains('cm-gutters')
+      || isIgnoredEditorCommentElement(node)
     ) return
-    if (node.matches(DRIVE_EDITOR_COMMENT_IGNORED_SELECTOR)) return
     if (node instanceof HTMLImageElement) {
       appendSynthetic(node.alt)
       return
@@ -303,6 +317,24 @@ const PLACEHOLDER_BREAK_BLOCK_TAGS = new Set([
   'TH',
 ])
 
+function observeContentImages(
+  root: HTMLElement,
+  resizeObserver: ResizeObserver | null,
+  observedImages: WeakSet<HTMLImageElement>,
+): void {
+  if (!resizeObserver) return
+  root.querySelectorAll('img').forEach((image) => {
+    if (observedImages.has(image)) return
+    observedImages.add(image)
+    resizeObserver.observe(image)
+  })
+}
+
+function isIgnoredEditorCommentElement(element: HTMLElement): boolean {
+  return element.getAttribute('data-toolbar-item') === 'true'
+    || element.getAttribute('data-drive-markdown-comment-excluded') === 'true'
+}
+
 function isInsideCodeMirror(target: Node): boolean {
   const element = target instanceof HTMLElement ? target : target.parentElement
   return Boolean(element?.closest('.cm-editor'))
@@ -318,10 +350,61 @@ function isEditorPlaceholderBreak(node: HTMLElement): boolean {
   return siblings.every((sibling) => (
     sibling instanceof HTMLElement
     && (
-      sibling.matches('[data-lexical-decorator="true"]')
-      || sibling.matches(DRIVE_EDITOR_COMMENT_IGNORED_SELECTOR)
+      sibling.getAttribute('data-lexical-decorator') === 'true'
+      || isIgnoredEditorCommentElement(sibling)
+      || (parent.tagName === 'LI' && (sibling.tagName === 'UL' || sibling.tagName === 'OL'))
     )
   ))
+}
+
+type TextChangeWindow = {
+  readonly prefix: number
+  readonly previousChangeEnd: number
+  readonly delta: number
+}
+
+function computeTextChangeWindow(previousText: string, nextText: string): TextChangeWindow {
+  let prevUtf16 = 0
+  let nextUtf16 = 0
+  let prefix = 0
+  while (prevUtf16 < previousText.length && nextUtf16 < nextText.length) {
+    const prevCp = previousText.codePointAt(prevUtf16)!
+    const nextCp = nextText.codePointAt(nextUtf16)!
+    if (prevCp !== nextCp) break
+    const width = prevCp > 0xffff ? 2 : 1
+    prevUtf16 += width
+    nextUtf16 += width
+    prefix += 1
+  }
+
+  let prevEndUtf16 = previousText.length
+  let nextEndUtf16 = nextText.length
+  while (prevEndUtf16 > prevUtf16 && nextEndUtf16 > nextUtf16) {
+    const prevWidth = trailingCodePointWidth(previousText, prevEndUtf16, prevUtf16)
+    const nextWidth = trailingCodePointWidth(nextText, nextEndUtf16, nextUtf16)
+    if (prevWidth !== nextWidth) break
+    const prevCp = previousText.codePointAt(prevEndUtf16 - prevWidth)!
+    const nextCp = nextText.codePointAt(nextEndUtf16 - nextWidth)!
+    if (prevCp !== nextCp) break
+    prevEndUtf16 -= prevWidth
+    nextEndUtf16 -= nextWidth
+  }
+
+  const previousMiddle = codePointLengthSlice(previousText, prevUtf16, prevEndUtf16)
+  const nextMiddle = codePointLengthSlice(nextText, nextUtf16, nextEndUtf16)
+  return {
+    prefix,
+    previousChangeEnd: prefix + previousMiddle,
+    delta: nextMiddle - previousMiddle,
+  }
+}
+
+function applyTextChangeWindow(change: TextChangeWindow, range: TextRange): TextRange | null {
+  if (range.end <= change.prefix) return range
+  if (range.start >= change.previousChangeEnd) {
+    return { start: range.start + change.delta, end: range.end + change.delta }
+  }
+  return null
 }
 
 export function mapWorkingRange(
@@ -329,26 +412,7 @@ export function mapWorkingRange(
   nextText: string,
   range: TextRange,
 ): TextRange | null {
-  const previous = Array.from(previousText)
-  const next = Array.from(nextText)
-  let prefix = 0
-  const sharedLimit = Math.min(previous.length, next.length)
-  while (prefix < sharedLimit && previous[prefix] === next[prefix]) prefix += 1
-
-  let suffix = 0
-  while (
-    suffix < previous.length - prefix
-    && suffix < next.length - prefix
-    && previous[previous.length - suffix - 1] === next[next.length - suffix - 1]
-  ) suffix += 1
-
-  const previousChangeEnd = previous.length - suffix
-  if (range.end <= prefix) return range
-  if (range.start >= previousChangeEnd) {
-    const delta = next.length - previous.length
-    return { start: range.start + delta, end: range.end + delta }
-  }
-  return null
+  return applyTextChangeWindow(computeTextChangeWindow(previousText, nextText), range)
 }
 
 function mapWorkingRanges(
@@ -356,9 +420,10 @@ function mapWorkingRanges(
   nextText: string,
   ranges: ReadonlyMap<string, TextRange | null>,
 ): Map<string, TextRange | null> {
+  const change = computeTextChangeWindow(previousText, nextText)
   return new Map([...ranges].map(([threadId, range]) => [
     threadId,
-    range ? mapWorkingRange(previousText, nextText, range) : null,
+    range ? applyTextChangeWindow(change, range) : null,
   ]))
 }
 
@@ -416,7 +481,6 @@ export function initialWorkingRanges(
         utf16Offsets,
         getCodePointByUtf16(),
         quote,
-        range ?? { start: 0, end: 0 },
       ),
     )
   }
@@ -443,7 +507,6 @@ function relocateWorkingRange(
   utf16Offsets: readonly number[],
   codePointByUtf16: readonly number[],
   quote: DriveAnnotationTextQuoteSelector,
-  previousRange: TextRange,
 ): TextRange | null {
   const exact = normalizeAnnotationText(quote.exact)
   if (!exact) return null
@@ -458,7 +521,7 @@ function relocateWorkingRange(
       start: codePointByUtf16[index]!,
       end: codePointByUtf16[index + exact.length]!,
     })
-    cursor = index + Math.max(1, exact.length)
+    cursor = index + 1
   }
   if (matches.length === 0) return null
   if (matches.length === 1) return matches[0]!
@@ -473,13 +536,13 @@ function relocateWorkingRange(
       if (suffix && renderedText.slice(endUtf16, endUtf16 + suffix.length) === suffix) {
         context += 1
       }
-      return { match, context, distance: Math.abs(match.start - previousRange.start) }
+      return { match, context }
     })
-    .sort((left, right) => right.context - left.context || left.distance - right.distance)
+    .sort((left, right) => right.context - left.context)
   const best = scored[0]
   const second = scored[1]
   if (!best || best.context === 0) return null
-  if (second && second.context === best.context && second.distance === best.distance) return null
+  if (second && second.context === best.context) return null
   return best.match
 }
 
@@ -545,6 +608,7 @@ function relocateModifiedRangeByContext(
   if (!prefixProbe || !suffixProbe) return null
   const exactLength = Math.max(1, exact.length)
   const maxSpan = Math.max(exactLength * 4, exactLength + 256)
+  const strongContext = codePointLength(prefixProbe) >= 8 && codePointLength(suffixProbe) >= 8
   const matches: TextRange[] = []
   let cursor = 0
   while (cursor <= renderedText.length) {
@@ -552,29 +616,37 @@ function relocateModifiedRangeByContext(
     if (prefixIndex === -1) break
     const spanStart = prefixIndex + prefixProbe.length
     const searchLimit = Math.min(renderedText.length, spanStart + maxSpan + suffixProbe.length)
-    const suffixIndex = renderedText.indexOf(suffixProbe, spanStart)
-    if (suffixIndex > spanStart && suffixIndex <= searchLimit - suffixProbe.length) {
-      matches.push({
-        start: codePointByUtf16[spanStart]!,
-        end: codePointByUtf16[suffixIndex]!,
-      })
+    const windowText = renderedText.slice(spanStart, searchLimit)
+    const relativeSuffixIndex = windowText.indexOf(suffixProbe)
+    if (relativeSuffixIndex > 0) {
+      if (windowText.indexOf(suffixProbe, relativeSuffixIndex + 1) !== -1) return null
+      const candidate = windowText.slice(0, relativeSuffixIndex)
+      if (strongContext || bigramOverlap(candidate, exact) >= 0.2) {
+        matches.push({
+          start: codePointByUtf16[spanStart]!,
+          end: codePointByUtf16[spanStart + relativeSuffixIndex]!,
+        })
+        if (matches.length > 1) return null
+      }
     }
-    cursor = prefixIndex + Math.max(1, prefixProbe.length)
+    cursor = prefixIndex + 1
   }
   return matches.length === 1 ? matches[0]! : null
 }
 
+const MIN_MODIFIED_CONTEXT_PROBE_POINTS = 4
+
 function tailProbe(value: string, maxChars = 8): string {
   if (!value) return ''
   const points = Array.from(value)
-  if (points.length < 4) return value
+  if (points.length < MIN_MODIFIED_CONTEXT_PROBE_POINTS) return ''
   return points.slice(-Math.min(maxChars, points.length)).join('')
 }
 
 function headProbe(value: string, maxChars = 8): string {
   if (!value) return ''
   const points = Array.from(value)
-  if (points.length < 4) return value
+  if (points.length < MIN_MODIFIED_CONTEXT_PROBE_POINTS) return ''
   return points.slice(0, Math.min(maxChars, points.length)).join('')
 }
 
@@ -608,8 +680,11 @@ function codePointOffsetsByUtf16(value: string): readonly number[] {
     offsets[index] = codePointOffset
     const code = value.charCodeAt(index)
     if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
-      offsets[index + 1] = codePointOffset
-      index += 1
+      const next = value.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        offsets[index + 1] = codePointOffset
+        index += 1
+      }
     }
     codePointOffset += 1
   }
@@ -690,7 +765,10 @@ function measureTextRange(model: DriveEditorTextModel, range: TextRange): readon
   const start = findBoundary(model.segments, range.start, 'start')
   const end = findBoundary(model.segments, range.end, 'end')
   if (!start || !end || !start.segment.node || !end.segment.node) return []
-  if (model.segments.some((segment) => segment.node === null && segment.start < range.end && segment.end > range.start)) return []
+  for (let index = start.index; index <= end.index; index += 1) {
+    const segment = model.segments[index]!
+    if (segment.node === null && segment.start < range.end && segment.end > range.start) return []
+  }
 
   const domRange = document.createRange()
   domRange.setStart(start.segment.node, start.segment.utf16Offsets[start.offset] ?? 0)
@@ -702,7 +780,7 @@ function findBoundary(
   segments: readonly DriveEditorTextSegment[],
   offset: number,
   bias: 'start' | 'end',
-): { readonly segment: DriveEditorTextSegment; readonly offset: number } | null {
+): { readonly index: number; readonly segment: DriveEditorTextSegment; readonly offset: number } | null {
   let low = 0
   let high = segments.length - 1
   while (low <= high) {
@@ -714,7 +792,7 @@ function findBoundary(
     } else if (offset < segment.start) {
       high = middle - 1
     } else {
-      return { segment, offset: Math.max(0, Math.min(offset - segment.start, segment.end - segment.start)) }
+      return { index: middle, segment, offset: Math.max(0, Math.min(offset - segment.start, segment.end - segment.start)) }
     }
   }
   return null
@@ -827,13 +905,42 @@ function toOverlayRect(
 }
 
 function codePointUtf16Offsets(value: string): readonly number[] {
-  const offsets = [0]
-  let utf16Offset = 0
-  for (const codePoint of Array.from(value)) {
-    utf16Offset += codePoint.length
-    offsets.push(utf16Offset)
+  const offsets: number[] = [0]
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index)
+    if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
+      const next = value.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) index += 1
+    }
+    offsets.push(index + 1)
   }
   return offsets
+}
+
+function codePointLength(value: string): number {
+  return codePointLengthSlice(value, 0, value.length)
+}
+
+function codePointLengthSlice(value: string, start: number, end: number): number {
+  let count = 0
+  for (let index = start; index < end; index += 1) {
+    const code = value.charCodeAt(index)
+    if (code >= 0xd800 && code <= 0xdbff && index + 1 < end) {
+      const next = value.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) index += 1
+    }
+    count += 1
+  }
+  return count
+}
+
+function trailingCodePointWidth(value: string, end: number, minStart: number): number {
+  if (end - 2 >= minStart) {
+    const low = value.charCodeAt(end - 1)
+    const high = value.charCodeAt(end - 2)
+    if (low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff) return 2
+  }
+  return 1
 }
 
 function sameGeometry(left: DriveEditorCommentGeometry, right: DriveEditorCommentGeometry): boolean {

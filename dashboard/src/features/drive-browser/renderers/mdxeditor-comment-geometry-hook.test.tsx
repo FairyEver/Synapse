@@ -194,6 +194,10 @@ describe('useDriveEditorCommentGeometry', () => {
     expect(resultElement().dataset.anchors).toBe('thread-after-code:110')
     expect(getClientRects).toHaveBeenCalledTimes(1)
 
+    const observer = TestResizeObserver.instances[0]
+    if (!observer) throw new Error('Missing ResizeObserver')
+    const observedTargetCount = observer.observedTargets.length
+
     const cmContent = document.querySelector<HTMLElement>('.cm-content')!
     await act(async () => {
       const virtualizedLine = document.createElement('div')
@@ -206,6 +210,7 @@ describe('useDriveEditorCommentGeometry', () => {
     expect(frames.size).toBe(0)
     expect(readerCalls).toBe(1)
     expect(getClientRects).toHaveBeenCalledTimes(1)
+    expect(observer.observedTargets.length).toBe(observedTargetCount)
     expect(resultElement().dataset.anchors).toBe('thread-after-code:110')
   })
 })
@@ -244,13 +249,16 @@ function GeometryHarness({
       <div ref={contentHostRef} data-test-host='true'>
         <div className='drive-mdxeditor-content'>
           {withCodeMirror ? (
-            <div data-test-codeblock='true'>
-              <div className='cm-editor'>
-                <div className='cm-content'>
-                  <div className='cm-line'>line-1</div>
+            <>
+              <img src='/asset.png' alt='' />
+              <div data-test-codeblock='true'>
+                <div className='cm-editor'>
+                  <div className='cm-content'>
+                    <div className='cm-line'>line-1</div>
+                  </div>
                 </div>
               </div>
-            </div>
+            </>
           ) : null}
           Notes
         </div>

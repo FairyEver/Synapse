@@ -249,6 +249,16 @@ describe("DriveCollaborationService", () => {
       vi.useRealTimers()
     }
   })
+
+  it("excludes standalone raw img markup from live collaboration projection rendered offsets", async () => {
+    const source = '# Notes\n\n<img width="200" src="/object/img_live" />\n\nBody'
+    const { service, connection } = createService(source)
+    await service.join(access, connection, null)
+
+    const live = service.getLiveDocument("item-1")
+    expect(live?.projection.images).toHaveLength(1)
+    expect(live?.projection.segments.at(-1)?.renderedEnd).toBe("NotesBody".length)
+  })
 })
 
 const access: DriveCollaborationAccess = {
@@ -352,7 +362,7 @@ function createService(source = "# Notes") {
     new LocalDriveCollaborationBus(),
     { append: vi.fn() } as unknown as DriveChangeLogService,
   )
-  return { service, connection, storage, transaction }
+  return { service, connection, storage, transaction, prisma }
 }
 
 function restoreEnv(name: string, value: string | undefined): void {

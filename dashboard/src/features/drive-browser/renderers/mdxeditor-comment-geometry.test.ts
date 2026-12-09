@@ -152,6 +152,55 @@ describe('MDXEditor comment geometry', () => {
     expect(model.text).toBe('前文第一行\n第二行后文')
   })
 
+  it('leaves overlapping or context-tied repeated quotes unlocated instead of guessing by drifted offset', () => {
+    expect(
+      initialWorkingRanges(
+        [commentThread({ exact: 'aa', cached: { start: 10, end: 12 } })],
+        'aaa',
+      ).get('thread-drift'),
+    ).toBeNull()
+
+    expect(
+      initialWorkingRanges(
+        [commentThread({
+          exact: '字段名',
+          prefix: '已被改写的旧前文',
+          suffix: '展示规则',
+          cached: { start: 0, end: 3 },
+        })],
+        '表一字段名展示规则中间内容表二字段名展示规则',
+      ).get('thread-drift'),
+    ).toBeNull()
+  })
+
+  it('ignores short single-char context probes and ambiguous modified brackets after drift', () => {
+    expect(
+      initialWorkingRanges(
+        [commentThread({
+          exact: '原文已经被改写',
+          prefix: '：',
+          suffix: '。',
+          cached: { start: 3, end: 10 },
+          quoteStatus: 'modified',
+        })],
+        '无关：完全不相关的另一段文字。结尾',
+      ).get('thread-drift'),
+    ).toBeNull()
+
+    expect(
+      initialWorkingRanges(
+        [commentThread({
+          exact: '目标原文内容',
+          prefix: '固定前置上下文甲',
+          suffix: '重复后置',
+          cached: { start: 0, end: 6 },
+          quoteStatus: 'modified',
+        })],
+        '前言固定前置上下文甲第一段重复后置第二段重复后置结束',
+      ).get('thread-drift'),
+    ).toBeNull()
+  })
+
   it('does not relocate an orphaned thread', () => {
     const ranges = initialWorkingRanges(
       [commentThread({ exact: '目标', cached: { start: 0, end: 2 }, anchorStatus: 'orphaned' })],
