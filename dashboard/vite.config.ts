@@ -19,12 +19,32 @@ function webEntrypoints(): Plugin {
   return { name: 'synapse-dashboard-web-entrypoints', configureServer: install, configurePreviewServer: install }
 }
 
+function prismComponentOrderFix(): Plugin {
+  return {
+    name: 'synapse-prism-component-order-fix',
+    enforce: 'pre',
+    transform(code, id) {
+      const cleanId = id.split('?')[0] ?? id
+      if (
+        /prismjs[/\\]components[/\\]prism-(?!core\b)[^/\\]+\.js$/u.test(cleanId) &&
+        !/\bimport\s+Prism\b/u.test(code)
+      ) {
+        return {
+          code: `import Prism from '../prism.js';\n${code}`,
+          map: null,
+        }
+      }
+      return null
+    },
+  }
+}
+
 const target = `http://localhost:${process.env.SYNAPSE_SERVER_API_PORT || '19701'}`
 const dashboardPort = Number(process.env.SYNAPSE_DASHBOARD_PORT || 19700)
 export default defineConfig({
   ...(dashboardPort !== 19700 ? { cacheDir: `node_modules/.vite-${dashboardPort}` } : {}),
   base: '/console/',
-  plugins: [webEntrypoints(), tanstackRouter({ target: 'react', autoCodeSplitting: true }), react(), tailwindcss()],
+  plugins: [prismComponentOrderFix(), webEntrypoints(), tanstackRouter({ target: 'react', autoCodeSplitting: true }), react(), tailwindcss()],
   resolve: { alias: { '@': path.resolve(__dirname, 'src') } },
   server: {
     host: '::', port: dashboardPort, strictPort: true,

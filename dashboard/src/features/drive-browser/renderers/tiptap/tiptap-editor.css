@@ -259,12 +259,14 @@
 
 .drive-tiptap-content.drive-tiptap-content .node-driveImage {
   display: inline-block;
+  margin: 0.25rem;
   max-width: 100%;
   vertical-align: middle;
 }
 
 .drive-tiptap-content.drive-tiptap-content .node-driveImage:has(> [data-drive-image-wrapper='true'][data-standalone='true']) {
   display: block;
+  margin-block: 0.5rem;
   margin-inline: auto;
   width: fit-content;
 }
