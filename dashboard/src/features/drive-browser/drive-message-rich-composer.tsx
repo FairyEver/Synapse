@@ -1,42 +1,14 @@
 import { Button, TextArea } from '@heroui/react'
+import { DRIVE_MESSAGE_BODY_MAX_LENGTH } from '@synapse/shared'
+import { ImagePlus } from 'lucide-react'
 import {
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
   type ClipboardEvent,
   type DragEvent,
 } from 'react'
-import {
-  BoldItalicUnderlineToggles,
-  codeBlockPlugin,
-  codeMirrorPlugin,
-  CreateLink,
-  DiffSourceToggleWrapper,
-  diffSourcePlugin,
-  headingsPlugin,
-  imagePlugin,
-  InsertCodeBlock,
-  linkDialogPlugin,
-  linkPlugin,
-  ListsToggle,
-  listsPlugin,
-  markdownShortcutPlugin,
-  MDXEditor,
-  quotePlugin,
-  realmPlugin,
-  tablePlugin,
-  thematicBreakPlugin,
-  toolbarPlugin,
-  UndoRedo,
-  viewMode$,
-  type MDXEditorMethods,
-  type ViewMode,
-} from '@mdxeditor/editor'
-import '@mdxeditor/editor/style.css'
-import { DRIVE_MESSAGE_BODY_MAX_LENGTH } from '@synapse/shared'
-import { ImagePlus } from 'lucide-react'
 import type { DriveDocumentImageUploadContext } from '@/lib/api'
 import {
   DRIVE_DOCUMENT_IMAGE_ACCEPT,
@@ -45,17 +17,29 @@ import {
   useDriveDocumentImageUpload,
 } from './renderers/drive-document-image-upload'
 import {
-  prepareCommonMarkForMdxEditor,
-} from './renderers/mdxeditor-commonmark-compatibility-plugin'
-import { commonMarkEditorPlugins, commonMarkEditorProps } from './renderers/mdxeditor-commonmark-config'
-import { mdxEditorZhCnTranslation } from './renderers/mdxeditor-zh-cn'
-const observeViewMode = realmPlugin<{
-  readonly onChange: (mode: ViewMode) => void
-}>({
-  init(realm, params) {
-    if (params) realm.sub(viewMode$, params.onChange)
-  },
-})
+  TipTapMessageEditor,
+  type TipTapMessageEditorHandle,
+} from './renderers/tiptap/tiptap-message-editor'
+import {
+  DRIVE_PENDING_IMAGE_UPLOAD_PREFIX,
+  removePlaceholderTokenFromMarkdown,
+  type DriveTipTapPastePlaceholderSettlement,
+} from './renderers/tiptap/tiptap-paste-handler'
+
+function extractClipboardImages(
+  clipboardData: DataTransfer,
+): readonly (File | null)[] {
+  const imageItems = Array.from(clipboardData.items ?? []).filter((item) =>
+    item.type.startsWith('image/'),
+  )
+  if (imageItems.length > 0) {
+    return imageItems.map((item) => item.getAsFile())
+  }
+  return Array.from(clipboardData.files ?? []).filter((file) =>
+    file.type.startsWith('image/'),
+  )
+}
+
 export function DriveMessageRichComposer({
   value,
   onChange,
@@ -85,18 +69,17 @@ export function DriveMessageRichComposer({
   readonly onExpand?: () => void
   readonly fieldVariant?: 'primary' | 'secondary'
 }) {
-  const editorRef = useRef<MDXEditorMethods | null>(null)
+  const editorHandleRef = useRef<TipTapMessageEditorHandle | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const activeRef = useRef(true)
   const pendingRef = useRef(false)
-  const modeRef = useRef<ViewMode>('rich-text')
+  const sourceModeRef = useRef(false)
+  const uploadSessionRef = useRef(0)
   const valueRef = useRef(value)
   valueRef.current = value
+
   const [error, setError] = useState<string | null>(null)
-  const [initialDocument] = useState(() => prepareCommonMarkForMdxEditor(value))
-  const [sourceFallback, setSourceFallback] = useState(
-    initialDocument.requiresSourceMode
-  )
+
   const { uploadDocumentImage, uploadingImage, invalidatePendingUploads } =
     useDriveDocumentImageUpload({
       canEdit: !busy,
@@ -105,18 +88,29 @@ export function DriveMessageRichComposer({
       telemetryComponent: 'drive-message-editor',
       onError: setError,
     })
+
+  const invalidateAllUploads = useCallback(() => {
+    uploadSessionRef.current += 1
+    invalidatePendingUploads()
+  }, [invalidatePendingUploads])
+
   useEffect(() => {
     activeRef.current = true
     return () => {
       activeRef.current = false
+      uploadSessionRef.current += 1
     }
   }, [])
+
   useEffect(() => {
-    if (value !== editorRef.current?.getMarkdown())
-      editorRef.current?.setMarkdown(
-        prepareCommonMarkForMdxEditor(value).markdown
-      )
-  }, [value])
+    uploadSessionRef.current += 1
+  }, [
+    imageUploadContext?.itemId,
+    imageUploadContext?.kind,
+    imageUploadContext?.purpose,
+    imageUploadContext?.kind === 'share' ? imageUploadContext.shareId : null,
+  ])
+
   const insertImages = useCallback(
     async (files: readonly (File | null)[]) => {
       if (
@@ -134,113 +128,116 @@ export function DriveMessageRichComposer({
         return
       }
       pendingRef.current = true
+      const sessionAtStart = uploadSessionRef.current
       try {
         for (const file of files) {
           if (!file) continue
           const url = await uploadDocumentImage(file)
-          if (!activeRef.current) return
+          if (!activeRef.current || uploadSessionRef.current !== sessionAtStart)
+            return
           const alt = driveDocumentImageAltText(file.name).replace(
             /[\\[\]]/gu,
-            '\\$&'
+            '\\$&',
           )
-          const markdown = `![${alt}](${url})`
-          if (!editorRef.current || modeRef.current === 'source') {
+          const inserted = editorHandleRef.current?.insertImage(url, alt) ?? false
+          if (!inserted) {
+            const markdown = `![${alt}](${url})`
             const next = `${valueRef.current}\n\n${markdown}`.trim()
             valueRef.current = next
             onChange(next)
-            editorRef.current?.setMarkdown(
-              prepareCommonMarkForMdxEditor(next).markdown
-            )
-          } else {
-            editorRef.current?.focus(
-              () => editorRef.current?.insertMarkdown(markdown),
-              { defaultSelection: 'rootEnd' }
-            )
           }
         }
       } catch (cause) {
-        if (activeRef.current)
+        if (activeRef.current && uploadSessionRef.current === sessionAtStart)
           setError(cause instanceof Error ? cause.message : '图片上传失败。')
       } finally {
         pendingRef.current = false
       }
     },
-    [busy, imageUploadContext, onChange, uploadDocumentImage]
+    [busy, imageUploadContext, onChange, uploadDocumentImage],
   )
+
   const consumedImagesRef = useRef<readonly File[] | null>(null)
   useEffect(() => {
-    if (expanded) editorRef.current?.focus()
+    if (expanded) editorHandleRef.current?.focus()
   }, [expanded])
+
   useEffect(() => {
-    if (!pendingImages.length || consumedImagesRef.current === pendingImages) return
+    if (!pendingImages.length || consumedImagesRef.current === pendingImages)
+      return
     consumedImagesRef.current = pendingImages
     onPendingImagesConsumed?.()
     void insertImages([...pendingImages])
   }, [insertImages, onPendingImagesConsumed, pendingImages])
+
+  const handlePlaceholderImageSettled = useCallback(
+    (settlement: DriveTipTapPastePlaceholderSettlement) => {
+      if (!sourceModeRef.current) return
+      const currentValue = valueRef.current
+      if (!currentValue.includes(settlement.placeholderSrc)) return
+      const nextValue =
+        settlement.kind === 'resolved'
+          ? currentValue.split(settlement.placeholderSrc).join(settlement.url)
+          : removePlaceholderTokenFromMarkdown(
+              currentValue,
+              settlement.placeholderSrc,
+            )
+      if (nextValue !== currentValue) {
+        valueRef.current = nextValue
+        onChange(nextValue)
+      }
+    },
+    [onChange],
+  )
+
+  const handleSourceModeChange = useCallback((nextSourceMode: boolean) => {
+    sourceModeRef.current = nextSourceMode
+  }, [])
+
   const handlePaste = (event: ClipboardEvent<HTMLDivElement>) => {
-    const images = Array.from(event.clipboardData.items).filter((item) =>
-      item.type.startsWith('image/')
-    )
+    if (
+      expanded &&
+      !sourceModeRef.current &&
+      event.target instanceof Element &&
+      event.target.closest('.drive-tiptap-content')
+    ) {
+      return
+    }
+    const images = extractClipboardImages(event.clipboardData)
     if (!images.length) return
     event.preventDefault()
     event.stopPropagation()
     if (!expanded) onExpand?.()
-    void insertImages(images.map((item) => item.getAsFile()))
+    void insertImages(images)
   }
+
   const handleDrop = (event: DragEvent<HTMLDivElement>) => {
-    const files = Array.from(event.dataTransfer.files)
+    if (
+      expanded &&
+      !sourceModeRef.current &&
+      event.target instanceof Element &&
+      event.target.closest('.drive-tiptap-content')
+    ) {
+      return
+    }
+    const files = Array.from(event.dataTransfer.files ?? [])
     if (!files.length) return
     event.preventDefault()
     event.stopPropagation()
     if (!expanded) onExpand?.()
     void insertImages(files)
   }
-  const handleModeChange = useCallback((mode: ViewMode) => {
-    modeRef.current = mode
-  }, [])
-  const plugins = useMemo(
-    () => [
-      toolbarPlugin({
-        toolbarContents: () => (
-          <>
-            <UndoRedo />
-            <DiffSourceToggleWrapper options={['rich-text', 'source']}>
-              <BoldItalicUnderlineToggles options={['Bold', 'Italic']} />
-              <ListsToggle />
-              <CreateLink />
-              <InsertCodeBlock />
-            </DiffSourceToggleWrapper>
-          </>
-        ),
-      }),
-      headingsPlugin(),
-      listsPlugin(),
-      quotePlugin(),
-      thematicBreakPlugin(),
-      linkPlugin({ disableAutoLink: true }),
-      linkDialogPlugin(),
-      imagePlugin({
-        disableImageResize: true,
-        disableImageSettingsButton: true,
-      }),
-      tablePlugin(),
-      codeBlockPlugin(),
-      codeMirrorPlugin(),
-      ...commonMarkEditorPlugins(),
-      diffSourcePlugin({ viewMode: 'rich-text', diffMarkdown: '' }),
-      observeViewMode({ onChange: handleModeChange }),
-      markdownShortcutPlugin(),
-    ],
-    [handleModeChange]
-  )
+
   const tooLong = value.trim().length > DRIVE_MESSAGE_BODY_MAX_LENGTH
+  const hasPendingUploadToken = value.includes(DRIVE_PENDING_IMAGE_UPLOAD_PREFIX)
+
   return (
     <div
       className='w-full min-w-0 space-y-3'
       onPasteCapture={handlePaste}
       onDropCapture={handleDrop}
       onDragOverCapture={(event) => {
-        if (Array.from(event.dataTransfer.types).includes('Files'))
+        if (Array.from(event.dataTransfer.types ?? []).includes('Files'))
           event.preventDefault()
       }}
       onKeyDown={(event) => {
@@ -263,38 +260,21 @@ export function DriveMessageRichComposer({
         />
       ) : (
         <>
-          {sourceFallback ? (
-            <TextArea
-              fullWidth
-              variant={fieldVariant}
-              autoFocus
-              aria-label={label}
-              value={value}
-              disabled={busy}
-              onChange={(event) => onChange(event.target.value)}
-            />
-          ) : (
-            <div className='rounded-md border'>
-              <MDXEditor
-                {...commonMarkEditorProps}
-                ref={editorRef}
-                autoFocus
-                placeholder='写下留言…'
-                markdown={initialDocument.markdown}
-                plugins={plugins}
-                readOnly={busy}
-                translation={mdxEditorZhCnTranslation}
-                contentEditableClassName='drive-mdxeditor-content min-h-24 max-h-72 overflow-y-auto px-3 py-2'
-                onChange={(markdown, initialNormalize) => {
-                  if (!initialNormalize) onChange(markdown)
-                }}
-                onError={() => {
-                  setSourceFallback(true)
-                  setError('格式无法编辑，请修改 Markdown 源码。')
-                }}
-              />
-            </div>
-          )}
+          <TipTapMessageEditor
+            editorRef={editorHandleRef}
+            value={value}
+            onChange={onChange}
+            label={label}
+            placeholder='写下留言…'
+            disabled={busy}
+            autoFocus={expanded}
+            fieldVariant={fieldVariant}
+            onUploadImage={uploadDocumentImage}
+            onError={setError}
+            getUploadSession={() => uploadSessionRef.current}
+            onPlaceholderImageSettled={handlePlaceholderImageSettled}
+            onSourceModeChange={handleSourceModeChange}
+          />
           <input
             ref={fileInputRef}
             type='file'
@@ -313,9 +293,21 @@ export function DriveMessageRichComposer({
       <div className='flex flex-wrap items-center gap-2'>
         <Button
           type='button'
-          isDisabled={busy || uploadingImage || !value.trim() || tooLong}
+          isDisabled={
+            busy ||
+            uploadingImage ||
+            hasPendingUploadToken ||
+            !value.trim() ||
+            tooLong
+          }
           onPress={() => {
-            if (!pendingRef.current) onSubmit()
+            if (
+              !pendingRef.current &&
+              !uploadingImage &&
+              !valueRef.current.includes(DRIVE_PENDING_IMAGE_UPLOAD_PREFIX)
+            ) {
+              onSubmit()
+            }
           }}
         >
           {busy ? '提交中' : submitLabel}
@@ -337,7 +329,7 @@ export function DriveMessageRichComposer({
             variant='ghost'
             isDisabled={busy}
             onPress={() => {
-              invalidatePendingUploads()
+              invalidateAllUploads()
               onCancel()
             }}
           >

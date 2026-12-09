@@ -52,6 +52,14 @@ const message: DriveMessageDto = {
 let root: Root | null = null
 let host: HTMLDivElement | null = null
 beforeEach(() => {
+  Object.defineProperty(Range.prototype, 'getClientRects', {
+    value: () => [] as unknown as DOMRectList,
+    configurable: true,
+  })
+  Object.defineProperty(Range.prototype, 'getBoundingClientRect', {
+    value: () => new DOMRect(),
+    configurable: true,
+  })
   Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
     value: vi.fn(),
     configurable: true,
@@ -241,11 +249,14 @@ describe('DriveMessagesSection', () => {
       document
         .querySelector('textarea[aria-label="新建留言"]')!
         .dispatchEvent(drop)
+      await vi.dynamicImportSettled()
+      await Promise.resolve()
+      await Promise.resolve()
     })
     expect(drop.defaultPrevented).toBe(true)
     expect(
       document
-        .querySelector('[data-drive-message-editor] img')
+        .querySelector('[data-drive-message-editor] img:not(.ProseMirror-separator)')
         ?.getAttribute('src')
     ).toBe('/object/img_drop')
     expect(button('发布留言').disabled).toBe(false)
@@ -261,7 +272,7 @@ describe('DriveMessagesSection', () => {
     await act(async () => button('取消').click())
     expect(
       document
-        .querySelector('[data-drive-message-editor] img')
+        .querySelector('[data-drive-message-editor] img:not(.ProseMirror-separator)')
         ?.getAttribute('src')
     ).toBe('/object/img_draft')
     await act(async () => button('发布留言').click())
@@ -269,7 +280,7 @@ describe('DriveMessagesSection', () => {
       expect.stringContaining('/object/img_draft')
     )
     await expandComposer()
-    expect(document.querySelector('[data-drive-message-editor] img')).toBeNull()
+    expect(document.querySelector('[data-drive-message-editor] img:not(.ProseMirror-separator)')).toBeNull()
     expect(button('发布留言').disabled).toBe(true)
   })
 
@@ -339,7 +350,7 @@ describe('DriveMessagesSection', () => {
     })
     expect(
       document
-        .querySelector('[data-drive-message-editor] img')
+        .querySelector('[data-drive-message-editor] img:not(.ProseMirror-separator)')
         ?.getAttribute('src')
     ).toBe('/object/img_test')
     expect(button('发布留言').disabled).toBe(false)
@@ -361,7 +372,7 @@ describe('DriveMessagesSection', () => {
       body.indexOf('/object/img_2')
     )
     expect(
-      document.querySelectorAll('[data-drive-message-editor] img')
+      document.querySelectorAll('[data-drive-message-editor] img:not(.ProseMirror-separator)')
     ).toHaveLength(2)
     expect(document.body.textContent).toContain('保存失败')
   })
@@ -384,7 +395,7 @@ describe('DriveMessagesSection', () => {
     expect(
       document.querySelector('textarea[aria-label="新建留言"]')
     ).not.toBeNull()
-    expect(document.querySelector('[data-drive-message-editor] img')).toBeNull()
+    expect(document.querySelector('[data-drive-message-editor] img:not(.ProseMirror-separator)')).toBeNull()
     expect(button('发布留言').disabled).toBe(true)
   })
 
@@ -476,12 +487,12 @@ describe('DriveMessagesSection', () => {
       input.dispatchEvent(new Event('change', { bubbles: true }))
     })
     expect(
-      document.querySelectorAll('[data-drive-message-editor] img')
+      document.querySelectorAll('[data-drive-message-editor] img:not(.ProseMirror-separator)')
     ).toHaveLength(2)
     expect(button('发布留言').disabled).toBe(false)
   })
 
-  it('preserves historical mixed task and plain lists through source editing', async () => {
+  it('preserves historical mixed task and plain lists in rich text and through source editing', async () => {
     const body = '- plain\n- [x] task'
     const methods = await renderSection({
       messages: [
@@ -499,6 +510,17 @@ describe('DriveMessagesSection', () => {
     })
     await openActions('[data-drive-message-comment-id="one"]')
     await selectAction('编辑')
+    expect(
+      document.querySelector('[data-drive-message-editor] .drive-tiptap-content')
+    ).not.toBeNull()
+    expect(
+      document.querySelector('textarea[aria-label="编辑回复"]')
+    ).toBeNull()
+    await act(async () => {
+      ;(
+        document.querySelector('[aria-label="源码模式"]') as HTMLButtonElement
+      ).click()
+    })
     const source = document.querySelector(
       'textarea[aria-label="编辑回复"]'
     ) as HTMLTextAreaElement
