@@ -661,6 +661,10 @@ describe('DriveMDXeditorRenderer', () => {
     expect(buttonWithText('留言 0')).not.toBeNull()
     expect(
       document.querySelector('[data-mdxeditor-sheet="comments"]')
+    ).toBeNull()
+    await click(buttonWithText('批注 1'))
+    expect(
+      document.querySelector('[data-mdxeditor-sheet="comments"]')
     ).not.toBeNull()
     await click(buttonWithText('目录'))
 
@@ -1716,7 +1720,7 @@ describe('DriveMDXeditorRenderer', () => {
     expect(document.body.textContent).not.toContain('未定位评论')
   })
 
-  it('uses a compact comment sheet without mounting the desktop split rail', () => {
+  it('uses a compact comment sheet without mounting the desktop split rail', async () => {
     layoutModeMock.value = 'compact'
     annotationsMock.threads = [commentThread()]
     renderRenderer({ annotationContext: { context: 'owner', itemId: 'file' } })
@@ -1724,6 +1728,10 @@ describe('DriveMDXeditorRenderer', () => {
     expect(
       document.querySelector('[data-mdxeditor-resizable-panel="comments"]')
     ).toBeNull()
+    expect(
+      document.querySelector('[data-mdxeditor-sheet="comments"]')
+    ).toBeNull()
+    await click(buttonWithText('批注 1'))
     expect(
       document.querySelector('[data-mdxeditor-sheet="comments"]')
     ).not.toBeNull()

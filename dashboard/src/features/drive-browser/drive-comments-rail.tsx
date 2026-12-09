@@ -1171,7 +1171,12 @@ function CommentView({
           </Avatar.Fallback>
         </Avatar>
         <div className='min-w-0 flex-1'>
-          <div className='flex min-h-6 items-center gap-1.5'>
+          <div
+            className={cn(
+              'flex min-h-6 items-center gap-x-1.5',
+              compact && 'flex-wrap gap-y-0.5'
+            )}
+          >
             <span
               className='min-w-0 truncate text-sm font-medium'
               title={authorName}

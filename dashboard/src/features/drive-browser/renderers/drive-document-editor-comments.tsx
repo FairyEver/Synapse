@@ -270,9 +270,13 @@ export function useDriveDocumentEditorComments({
     commentsTouchedRef.current = false
   }, [current.id, currentVersionId, stateResetKey])
   useEffect(() => {
-    if (commentsTouchedRef.current || annotationThreads.length === 0) return
-    if (isCompact) setCompactCommentsOpen(true)
-    else setCommentsOpen(true)
+    if (
+      isCompact ||
+      commentsTouchedRef.current ||
+      annotationThreads.length === 0
+    )
+      return
+    setCommentsOpen(true)
   }, [annotationThreads.length, isCompact])
   useEffect(() => {
     if (
