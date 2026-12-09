@@ -705,5 +705,41 @@ describe('tiptap-schema-extensions', () => {
       expect(editor.state.doc.child(1).attrs.__sourceMeta).toBeNull()
       expect(editor.state.doc.child(2).attrs.__sourceMeta).toEqual(tailMeta)
     })
+
+    it('allows code mark to coexist with link, bold, italic, and strike marks', () => {
+      const editor = createTestEditor({
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              {
+                type: 'text',
+                text: 'OrderDTO',
+                marks: [
+                  { type: 'link', attrs: { href: 'https://example.com' } },
+                  { type: 'code' },
+                ],
+              },
+              {
+                type: 'text',
+                text: 'boldCode',
+                marks: [{ type: 'bold' }, { type: 'italic' }, { type: 'strike' }, { type: 'code' }],
+              },
+            ],
+          },
+        ],
+      })
+
+      editor.state.doc.check()
+      const paragraph = editor.state.doc.child(0)
+      expect(paragraph.child(0).marks.map((mark) => mark.type.name).sort()).toEqual(['code', 'link'])
+      expect(paragraph.child(1).marks.map((mark) => mark.type.name).sort()).toEqual([
+        'bold',
+        'code',
+        'italic',
+        'strike',
+      ])
+    })
   })
 })

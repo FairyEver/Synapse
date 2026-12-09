@@ -1,5 +1,6 @@
 import {
   Extension,
+  Mark,
   Node,
   mergeAttributes,
   resolveExtensions,
@@ -194,9 +195,22 @@ function requireStarterKitNode(name: 'blockquote' | 'listItem' | 'codeBlock'): N
   return found as Node<any, any>
 }
 
+function requireStarterKitMark(name: 'code'): Mark<any, any> {
+  const found = STARTER_KIT_EXTENSIONS.find((extension) => extension.name === name && extension.type === 'mark')
+  if (!found) {
+    throw new Error(`StarterKit mark "${name}" is not available`)
+  }
+  return found as Mark<any, any>
+}
+
 const BaseBlockquote = requireStarterKitNode('blockquote')
 const BaseListItem = requireStarterKitNode('listItem')
 const BaseCodeBlock = requireStarterKitNode('codeBlock')
+const BaseCode = requireStarterKitMark('code')
+
+const DriveCodeMarkExtension = BaseCode.extend({
+  excludes: '',
+})
 
 const DriveBlockquoteExtension = BaseBlockquote.extend({
   content: 'block+',
@@ -658,12 +672,14 @@ export function createDriveTipTapExtensions(options?: {
   const extensions: Extensions = [
     StarterKit.configure({
       blockquote: false,
+      code: false,
       codeBlock: false,
       link: false,
       listItem: false,
       trailingNode: false,
       underline: false,
     }),
+    DriveCodeMarkExtension,
     DriveBlockquoteExtension,
     DriveListItemExtension,
     Link.configure({

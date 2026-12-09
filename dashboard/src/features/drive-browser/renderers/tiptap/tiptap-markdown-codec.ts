@@ -97,8 +97,11 @@ const IMG_ATTR_STEP_RE = /^([a-zA-Z][a-zA-Z0-9:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'
 const POSITIVE_INT_RE = /^[1-9]\d*$/u
 const UNSAFE_URI_SCHEME_RE = /^(?:javascript|vbscript|data:text\/)/iu
 const CLOSING_HTML_TAG_RE = /^<\/[a-zA-Z][a-zA-Z0-9-]*\s*>$/u
-const HTML_SPECIAL_TAG_RE = /^<(?:!(?:[a-zA-Z]|\[CDATA\[)|[?])/u
-const OPEN_HTML_TAG_RE = /^<([a-zA-Z][a-zA-Z0-9-]*)([\s\S]*?)\/?>\s*$/u
+const HTML_PI_TAG_RE = /^<\?(?:(?!\?>)[\s\S])*\?>$/u
+const HTML_CDATA_TAG_RE = /^<!\[CDATA\[(?:(?!\]\]>)[\s\S])*\]\]>$/u
+const HTML_DECLARATION_TAG_RE = /^<![a-zA-Z][\s\S]*>$/u
+const OPEN_HTML_TAG_RE =
+  /^<([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[a-zA-Z_:][a-zA-Z0-9_.:-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*)\s*\/?>$/u
 const AUTOLINK_URL_RE = /^<[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s<>]*>$/u
 const AUTOLINK_EMAIL_RE = /^<[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*>$/u
 
@@ -295,14 +298,20 @@ function classifyHtmlFragment(value: string): 'comment' | 'break' | 'raw-html' |
   if (SINGLE_HTML_COMMENT_RE.test(value)) return 'comment'
   const trimmed = value.trim()
   if (LINE_BREAK_HTML_RE.test(trimmed)) return 'break'
-  if (CLOSING_HTML_TAG_RE.test(trimmed) || HTML_SPECIAL_TAG_RE.test(trimmed)) return 'raw-html'
+  if (
+    CLOSING_HTML_TAG_RE.test(trimmed)
+    || HTML_PI_TAG_RE.test(trimmed)
+    || HTML_CDATA_TAG_RE.test(trimmed)
+    || HTML_DECLARATION_TAG_RE.test(trimmed)
+  ) {
+    return 'raw-html'
+  }
 
   const openMatch = OPEN_HTML_TAG_RE.exec(trimmed)
   if (!openMatch) return 'text'
 
   const tagName = openMatch[1].toLowerCase()
-  const rest = openMatch[2].trim()
-  const hasAttributes = rest.length > 0 && rest !== '/'
+  const hasAttributes = openMatch[2].trim().length > 0
   if (hasAttributes || STANDARD_HTML_AND_SVG_TAGS.has(tagName)) {
     return 'raw-html'
   }
@@ -334,7 +343,14 @@ function findNextClosingAngleBracket(text: string, fromIndex: number): number {
 function shouldEscapeAngleBracketAt(text: string, index: number): boolean {
   if (isEscapedAt(text, index)) return false
   const sliceFrom = text.slice(index)
-  if (/^<!--/u.test(sliceFrom) || HTML_SPECIAL_TAG_RE.test(sliceFrom)) return true
+  if (
+    /^<!--(?:(?!-->)[\s\S])*-->/u.test(sliceFrom)
+    || /^<\?(?:(?!\?>)[\s\S])*\?>/u.test(sliceFrom)
+    || /^<!\[CDATA\[(?:(?!\]\]>)[\s\S])*\]\]>/u.test(sliceFrom)
+    || /^<![a-zA-Z][^>\r\n]*>/u.test(sliceFrom)
+  ) {
+    return true
+  }
 
   const end = findNextClosingAngleBracket(text, index)
   if (end < 0) return false
@@ -820,7 +836,7 @@ function convertContainerChildren(
 ): ProseMirrorNode[] {
   const blocks: ProseMirrorNode[] = []
   for (const child of children ?? []) {
-    blocks.push(...convertBlockNode(child, normalizedMarkdown, definitions, schema))
+    blocks.push(...convertBlockNode(child, normalizedMarkdown, definitions, schema, true))
   }
   return blocks.length > 0 ? blocks : [schema.nodes.paragraph.create()]
 }
@@ -867,16 +883,33 @@ function convertTableBlock(
   return schema.nodes.table.create(null, pmRows)
 }
 
+function extractContainerSafeBlockRaw(
+  node: MdastNode,
+  normalizedMarkdown: string,
+  inContainer: boolean,
+): string {
+  if (!inContainer) {
+    return extractNodeSourceSlice(node, normalizedMarkdown)
+  }
+  if (typeof node.value === 'string') {
+    return node.value
+  }
+  try {
+    return String(remarkStringifier.stringify({ type: 'root', children: [node] } as never)).replace(/\n$/u, '')
+  } catch {
+    return extractNodeSourceSlice(node, normalizedMarkdown)
+  }
+}
+
 function convertBlockHtmlNode(
   node: MdastNode,
   normalizedMarkdown: string,
   schema: Schema,
 ): ProseMirrorNode {
-  const raw = extractNodeSourceSlice(node, normalizedMarkdown)
-  const value = node.value ?? raw
+  const value = node.value ?? extractNodeSourceSlice(node, normalizedMarkdown)
 
   if (SINGLE_HTML_COMMENT_RE.test(value)) {
-    return schema.nodes.htmlCommentBlock.create({ raw })
+    return schema.nodes.htmlCommentBlock.create({ raw: value })
   }
 
   if (SINGLE_IMG_TAG_SHAPE_RE.test(value)) {
@@ -886,7 +919,7 @@ function convertBlockHtmlNode(
     }
   }
 
-  return makeRawBlockNode(schema, raw, 'html', 'HTML')
+  return makeRawBlockNode(schema, value, 'html', 'HTML')
 }
 
 function convertBlockNode(
@@ -894,6 +927,7 @@ function convertBlockNode(
   normalizedMarkdown: string,
   definitions: ReadonlyMap<string, ResolvedDefinition>,
   schema: Schema,
+  inContainer = false,
 ): ProseMirrorNode[] {
   try {
     switch (node.type) {
@@ -924,7 +958,14 @@ function convertBlockNode(
       case 'list': {
         const items = node.children ?? []
         if (items.length === 0) {
-          return [makeRawBlockNode(schema, extractNodeSourceSlice(node, normalizedMarkdown), 'markdown', 'list')]
+          return [
+            makeRawBlockNode(
+              schema,
+              extractContainerSafeBlockRaw(node, normalizedMarkdown, inContainer),
+              'markdown',
+              'list',
+            ),
+          ]
         }
         const ordered = Boolean(node.ordered)
         const baseStart = typeof node.start === 'number' && Number.isInteger(node.start) && node.start >= 0
@@ -948,7 +989,7 @@ function convertBlockNode(
       }
       case 'yaml':
       case 'toml': {
-        const raw = extractNodeSourceSlice(node, normalizedMarkdown)
+        const raw = extractContainerSafeBlockRaw(node, normalizedMarkdown, inContainer)
         const label = node.type === 'toml' ? 'TOML Frontmatter' : 'Frontmatter'
         return [makeRawBlockNode(schema, raw, 'frontmatter', label)]
       }
@@ -956,26 +997,26 @@ function convertBlockNode(
         return [convertBlockHtmlNode(node, normalizedMarkdown, schema)]
       }
       case 'footnoteDefinition': {
-        const raw = extractNodeSourceSlice(node, normalizedMarkdown)
+        const raw = extractContainerSafeBlockRaw(node, normalizedMarkdown, inContainer)
         const label = typeof node.label === 'string' && node.label.length > 0
           ? node.label
           : (node.identifier ?? null)
         return [makeRawBlockNode(schema, raw, 'footnote-definition', label)]
       }
       case 'definition': {
-        const raw = extractNodeSourceSlice(node, normalizedMarkdown)
+        const raw = extractContainerSafeBlockRaw(node, normalizedMarkdown, inContainer)
         const label = typeof node.label === 'string' && node.label.length > 0
           ? node.label
           : (node.identifier ?? null)
         return [makeRawBlockNode(schema, raw, 'definition', label)]
       }
       default: {
-        const raw = extractNodeSourceSlice(node, normalizedMarkdown)
+        const raw = extractContainerSafeBlockRaw(node, normalizedMarkdown, inContainer)
         return [makeRawBlockNode(schema, raw, 'markdown', node.type)]
       }
     }
   } catch {
-    const raw = extractNodeSourceSlice(node, normalizedMarkdown)
+    const raw = extractContainerSafeBlockRaw(node, normalizedMarkdown, inContainer)
     return [makeRawBlockNode(schema, raw, 'markdown', node.type)]
   }
 }

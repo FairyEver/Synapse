@@ -541,4 +541,129 @@ describe('tiptap-markdown-codec', () => {
       }
     })
   })
+
+  describe('fix round 1 regressions', () => {
+    it('does not escape multi-parameter generics or math/path angle-bracket expressions on dirty export', () => {
+      const input = '返回 Map<String, Object> 和 Record<string, unknown> 以及 List<T, E> 与 a<b/c>'
+      const parsed = parseMarkdownToTipTapDoc(input, schema)
+      parsed.doc.check()
+
+      const editor = createEditor(parsed.doc.toJSON())
+      editor.commands.insertContentAt(editor.state.doc.child(0).nodeSize - 1, '。')
+
+      const exported = serializeTipTapDocToMarkdown(editor.state.doc, parsed.context, {
+        docChanged: true,
+      })
+      expect(exported).toBe(`${input}。`)
+      expect(exported).not.toContain('\\<')
+    })
+
+    it('does not duplicate blockquote or list prefixes for nested multi-line html, comments, or footnotes when container is edited', () => {
+      const quoted = [
+        '> 原文',
+        '>',
+        '> <details>',
+        '> <summary>标题</summary>',
+        '> 内容',
+        '> </details>',
+        '>',
+        '> <!-- comment 1',
+        '> comment 2 -->',
+        '>',
+        '> [^1]: fn 1',
+        '>     fn 2',
+      ].join('\n')
+
+      const parsedQuote = parseMarkdownToTipTapDoc(quoted, schema)
+      parsedQuote.doc.check()
+      const quoteEditor = createEditor(parsedQuote.doc.toJSON())
+
+      let quoteTextEnd = -1
+      quoteEditor.state.doc.descendants((node, pos) => {
+        if (node.isText && node.text === '原文') {
+          quoteTextEnd = pos + node.text.length
+          return false
+        }
+        return undefined
+      })
+      expect(quoteTextEnd).toBeGreaterThan(0)
+      quoteEditor.commands.insertContentAt(quoteTextEnd, '已修改')
+
+      const exportedQuote = serializeTipTapDocToMarkdown(quoteEditor.state.doc, parsedQuote.context, {
+        docChanged: true,
+      })
+      expect(exportedQuote).toContain('> 原文已修改')
+      expect(exportedQuote).toContain('> <details>\n> <summary>标题</summary>\n> 内容\n> </details>')
+      expect(exportedQuote).toContain('> <!-- comment 1\n> comment 2 -->')
+      expect(exportedQuote).toContain('> [^1]: fn 1\n>     fn 2')
+      expect(exportedQuote).not.toContain('> >')
+
+      const listed = [
+        '- 列表项',
+        '',
+        '  <div>',
+        '  内部文本',
+        '  </div>',
+        '',
+        '  <!-- list comment 1',
+        '  list comment 2 -->',
+        '',
+        '  [^2]: list fn 1',
+        '      list fn 2',
+      ].join('\n')
+
+      const parsedList = parseMarkdownToTipTapDoc(listed, schema)
+      parsedList.doc.check()
+      const listEditor = createEditor(parsedList.doc.toJSON())
+
+      let listTextEnd = -1
+      listEditor.state.doc.descendants((node, pos) => {
+        if (node.isText && node.text === '列表项') {
+          listTextEnd = pos + node.text.length
+          return false
+        }
+        return undefined
+      })
+      expect(listTextEnd).toBeGreaterThan(0)
+      listEditor.commands.insertContentAt(listTextEnd, '已修改')
+
+      const exportedList = serializeTipTapDocToMarkdown(listEditor.state.doc, parsedList.context, {
+        docChanged: true,
+      })
+      expect(exportedList).toContain('- 列表项已修改')
+      expect(exportedList).toContain('  <div>\n  内部文本\n  </div>')
+      expect(exportedList).toContain('  <!-- list comment 1\n  list comment 2 -->')
+      expect(exportedList).toContain('  [^2]: list fn 1\n      list fn 2')
+      expect(exportedList).not.toContain('    <div>')
+    })
+
+    it('preserves outer link, bold, italic, and strike marks around inlineCode across dirty export and reopen', () => {
+      const input = 'See [`OrderDTO`](https://example.com) and **`boldCode`** and *`italicCode`* and ~~`strikeCode`~~.'
+      const parsed = parseMarkdownToTipTapDoc(input, schema)
+      parsed.doc.check()
+
+      const editor = createEditor(parsed.doc.toJSON())
+      editor.commands.insertContentAt(editor.state.doc.child(0).nodeSize - 1, '!')
+
+      const exported = serializeTipTapDocToMarkdown(editor.state.doc, parsed.context, {
+        docChanged: true,
+      })
+      expect(exported).toBe(`${input}!`)
+
+      const reopened = parseMarkdownToTipTapDoc(exported, schema)
+      reopened.doc.check()
+      const inlineMarks: string[][] = []
+      reopened.doc.child(0).forEach((child) => {
+        if (child.isText && child.marks.some((mark) => mark.type.name === 'code')) {
+          inlineMarks.push(child.marks.map((mark) => mark.type.name).sort())
+        }
+      })
+      expect(inlineMarks).toEqual([
+        ['code', 'link'],
+        ['bold', 'code'],
+        ['code', 'italic'],
+        ['code', 'strike'],
+      ])
+    })
+  })
 })
