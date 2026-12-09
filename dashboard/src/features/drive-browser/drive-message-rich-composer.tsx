@@ -160,6 +160,7 @@ export function DriveMessageRichComposer({
   const consumedImagesRef = useRef<readonly File[] | null>(null)
   useEffect(() => {
     if (expanded) editorHandleRef.current?.focus()
+    else sourceModeRef.current = false
   }, [expanded])
 
   useEffect(() => {

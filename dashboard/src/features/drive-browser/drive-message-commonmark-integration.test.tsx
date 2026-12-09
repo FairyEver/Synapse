@@ -246,7 +246,7 @@ describe('Drive message CommonMark editing with TipTap', () => {
     expect(submitted).toContain('[doc]: https://example.com/guide')
     expect(submitted).toContain('<script>alert(1)</script>')
     expect(submitted).toContain('const x = 1')
-    expect(submitted).toContain('*补充结果*')
+    expect(submitted).toContain('**补充结果**')
   })
 
   it('provides compact HeroUI formatting toolbar controls including undo/redo, lists, code block, and link modal', async () => {
@@ -506,5 +506,76 @@ describe('Drive message CommonMark editing with TipTap', () => {
     } finally {
       document.removeEventListener('keydown', outerKeydown)
     }
+  })
+
+  it('resets source mode tracking when expanded toggles true (source) -> false -> true without remounting', async () => {
+    const uploadSpy = vi
+      .spyOn(driveBrowserApi, 'uploadHostedDocumentImage')
+      .mockResolvedValue(createHostedImage('/object/img_after_reexpand'))
+
+    function Composer() {
+      const [value, setValue] = useState('')
+      const [expanded, setExpanded] = useState(true)
+      return (
+        <div>
+          <button type='button' onClick={() => setExpanded((prev) => !prev)}>
+            切换展开
+          </button>
+          <DriveMessageRichComposer
+            value={value}
+            onChange={setValue}
+            onSubmit={() => undefined}
+            busy={false}
+            label='留言正文'
+            submitLabel='发布留言'
+            expanded={expanded}
+            onExpand={() => setExpanded(true)}
+            imageUploadContext={{ kind: 'owner', itemId: 'doc-1', purpose: 'message' }}
+          />
+        </div>
+      )
+    }
+
+    await act(async () => {
+      root.render(<Composer />)
+      await Promise.resolve()
+    })
+
+    // Enter source mode, then collapse (expanded=false), then re-expand (expanded=true) on the same mounted instance
+    await click(buttonWithLabel('源码模式'))
+    expect(host.querySelector('textarea[aria-label="留言正文"]')).not.toBeNull()
+
+    await click(buttonWithLabel('切换展开'))
+    expect(host.querySelector('[data-drive-tiptap-message-editor="true"]')).toBeNull()
+
+    await click(buttonWithLabel('切换展开'))
+    const editable = host.querySelector<HTMLElement>('.drive-tiptap-content[contenteditable="true"]')!
+    expect(editable).not.toBeNull()
+
+    // Structured HTML + image clipboard on .drive-tiptap-content must be routed to TipTap's smart paste handler
+    // (preferring table HTML and NOT intercepting image/* as a screenshot upload via stale sourceModeRef)
+    const htmlWithImage = createClipboardEvent({
+      html: '<table><thead><tr><th>列</th></tr></thead><tbody><tr><td>单元格</td></tr></tbody></table>',
+      files: [createImageFile('excel-preview.png')],
+    })
+    await act(async () => {
+      editable.dispatchEvent(htmlWithImage)
+      await Promise.resolve()
+    })
+    expect(uploadSpy).not.toHaveBeenCalled()
+    expect(editable.querySelector('table')).not.toBeNull()
+    expect(editable.textContent).toContain('单元格')
+
+    // Pure image paste inside .drive-tiptap-content uploads once via TipTap without duplicate interception
+    const pureImagePaste = createClipboardEvent({
+      files: [createImageFile('clip.png')],
+    })
+    await act(async () => {
+      editable.dispatchEvent(pureImagePaste)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(uploadSpy).toHaveBeenCalledTimes(1)
+    expect(host.querySelectorAll('.drive-tiptap-content img[src="/object/img_after_reexpand"]')).toHaveLength(1)
   })
 })
