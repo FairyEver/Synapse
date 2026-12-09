@@ -608,6 +608,248 @@ describe('DriveTipTapRenderer', () => {
     expect(savedPayload.text).toContain('* 保持星号列表')
     expect(savedPayload.text).toContain('**首段文字**')
   })
+
+  it('syncs rich-text view and __sourceMeta when saving directly in source mode before toggling back', async () => {
+    const saveText = vi.fn(async () => ({} as never))
+    const editContext = createEditContext({ saveText })
+    renderRenderer({
+      preview: {
+        ...basePreview(),
+        text: '# 原标题\n\n* 原星号项\n\n原段落',
+      },
+      edit: editable(),
+      editContext,
+    })
+    await flushOutlineFrame()
+
+    await click(buttonWithText('源码'))
+    await inputSourceValue('# 源码保存标题\n\n* 原星号项\n\n源码保存段落')
+    await click(buttonWithText('保存'))
+
+    expect(saveText).toHaveBeenCalledWith({
+      text: '# 源码保存标题\n\n* 原星号项\n\n源码保存段落',
+      baseVersionId: 'version-1',
+    })
+    expect(toolbarHost()?.dataset.unsaved).toBe('false')
+    expect(document.body.textContent).toContain('已同步')
+
+    // Switch back to rich-text: MUST display the saved content, keep dirty === false, and preserve untouched blocks on later edits
+    await click(buttonWithText('富文本'))
+    await flushOutlineFrame()
+
+    expect(document.querySelector('.drive-tiptap-content h1')?.textContent).toBe('源码保存标题')
+    expect(document.querySelector('.drive-tiptap-content')?.textContent).toContain('源码保存段落')
+    expect(toolbarHost()?.dataset.unsaved).toBe('false')
+    expect(buttonWithText('保存').disabled).toBe(true)
+
+    const contentRoot = document.querySelector<HTMLElement>('.drive-tiptap-content')!
+    const paragraph = Array.from(contentRoot.querySelectorAll('p')).find((el) =>
+      el.textContent?.includes('源码保存段落'),
+    )
+    expect(paragraph).toBeDefined()
+    await act(async () => {
+      contentRoot.focus()
+      const range = document.createRange()
+      range.selectNodeContents(paragraph!)
+      const selection = window.getSelection()
+      selection?.removeAllRanges()
+      selection?.addRange(range)
+      document.dispatchEvent(new Event('selectionchange'))
+      await Promise.resolve()
+    })
+    await click(buttonWithText('加粗'))
+    await click(buttonWithText('保存'))
+
+    expect(saveText).toHaveBeenCalledTimes(2)
+    const secondSaved = saveText.mock.calls[1]?.[0] as { readonly text: string }
+    expect(secondSaved.text).toContain('# 源码保存标题')
+    expect(secondSaved.text).toContain('* 原星号项')
+    expect(secondSaved.text).toContain('**源码保存段落**')
+  })
+
+  it('does not leak stale paste upload errors or images after switching documents', async () => {
+    let resolveUpload!: (dto: DriveHostedDocumentImageDto) => void
+    let rejectUpload!: (err: Error) => void
+    const firstPromise = new Promise<DriveHostedDocumentImageDto>((resolve) => {
+      resolveUpload = resolve
+    })
+    const secondPromise = new Promise<DriveHostedDocumentImageDto>((_resolve, reject) => {
+      rejectUpload = reject
+    })
+    const uploadSpy = vi
+      .spyOn(driveBrowserApi, 'uploadHostedDocumentImage')
+      .mockReturnValueOnce(firstPromise)
+      .mockReturnValueOnce(secondPromise)
+
+    const { rerender } = renderRenderer({
+      current: { ...baseCurrent(), id: 'doc-1', name: 'doc1.md' },
+      preview: { ...basePreview(), text: '# Doc 1' },
+      edit: { ...editable(), currentVersionId: 'v1' },
+    })
+    await flushOutlineFrame()
+
+    // Paste image on doc-1 (pure image paste)
+    const imageFile = new File(['png'], 'stale.png', { type: 'image/png' })
+    await act(async () => {
+      const event = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'clipboardData', {
+        configurable: true,
+        value: {
+          getData: () => '',
+          items: [{ type: 'image/png', kind: 'file', getAsFile: () => imageFile }],
+          files: [imageFile],
+        },
+      })
+      document.querySelector('.drive-tiptap-content')?.dispatchEvent(event)
+      await Promise.resolve()
+    })
+    expect(uploadSpy).toHaveBeenCalledTimes(1)
+
+    // Switch to doc-2 before first upload resolves
+    rerender({
+      current: { ...baseCurrent(), id: 'doc-2', name: 'doc2.md' },
+      preview: { ...basePreview(), text: '# Doc 2' },
+      edit: { ...editable(), currentVersionId: 'v2' },
+      imageUploadContext: { kind: 'owner', itemId: 'doc-2' },
+    })
+    await flushOutlineFrame()
+
+    await act(async () => {
+      resolveUpload(createHostedImage({ url: '/object/stale_doc1_img' }))
+      await firstPromise.catch(() => undefined)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // No error banner ('图片上传已失效。') and no stale image on doc-2
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+    expect(document.querySelector('.drive-tiptap-content img[src="/object/stale_doc1_img"]')).toBeNull()
+
+    // Also verify stale rejection on doc-2 after switching to doc-3
+    const imageFile2 = new File(['png2'], 'stale2.png', { type: 'image/png' })
+    await act(async () => {
+      const event = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'clipboardData', {
+        configurable: true,
+        value: {
+          getData: () => '',
+          items: [{ type: 'image/png', kind: 'file', getAsFile: () => imageFile2 }],
+          files: [imageFile2],
+        },
+      })
+      document.querySelector('.drive-tiptap-content')?.dispatchEvent(event)
+      await Promise.resolve()
+    })
+    expect(uploadSpy).toHaveBeenCalledTimes(2)
+
+    rerender({
+      current: { ...baseCurrent(), id: 'doc-3', name: 'doc3.md' },
+      preview: { ...basePreview(), text: '# Doc 3' },
+      edit: { ...editable(), currentVersionId: 'v3' },
+      imageUploadContext: { kind: 'owner', itemId: 'doc-3' },
+    })
+    await flushOutlineFrame()
+
+    await act(async () => {
+      rejectUpload(new Error('旧文档网络失败'))
+      await secondPromise.catch(() => undefined)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it('updates or removes in-flight data:image placeholder tokens in source mode even after manual source edits', async () => {
+    let resolveUpload!: (dto: DriveHostedDocumentImageDto) => void
+    let rejectUpload!: (err: Error) => void
+    const firstPromise = new Promise<DriveHostedDocumentImageDto>((resolve) => {
+      resolveUpload = resolve
+    })
+    const secondPromise = new Promise<DriveHostedDocumentImageDto>((_resolve, reject) => {
+      rejectUpload = reject
+    })
+    vi.spyOn(driveBrowserApi, 'uploadHostedDocumentImage')
+      .mockReturnValueOnce(firstPromise)
+      .mockReturnValueOnce(secondPromise)
+
+    const saveText = vi.fn(async () => ({} as never))
+    const editContext = createEditContext({ saveText })
+    renderRenderer({
+      preview: { ...basePreview(), text: '# 标题' },
+      edit: editable(),
+      editContext,
+    })
+    await flushOutlineFrame()
+
+    const base64Png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+    await act(async () => {
+      const event = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'clipboardData', {
+        configurable: true,
+        value: {
+          getData: (type: string) =>
+            type === 'text/html'
+              ? `<p>原文</p><p><img src="data:image/png;base64,${base64Png}" alt="内嵌图"></p>`
+              : '',
+          items: [{ type: 'text/html', kind: 'string', getAsFile: () => null }],
+          files: [],
+        },
+      })
+      document.querySelector('.drive-tiptap-content')?.dispatchEvent(event)
+      await Promise.resolve()
+    })
+
+    // Switch to source mode and edit text BEFORE upload resolves
+    await click(buttonWithText('源码'))
+    expect(sourceTextarea().value).toContain('urn:drive-image-upload:')
+    await inputSourceValue(sourceTextarea().value.replace('原文', '源码手动改写'))
+
+    await act(async () => {
+      resolveUpload(createHostedImage({ url: '/object/img_in_source_ok' }))
+      await firstPromise
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(sourceTextarea().value).toContain('源码手动改写')
+    expect(sourceTextarea().value).toContain('/object/img_in_source_ok')
+    expect(sourceTextarea().value).not.toContain('urn:drive-image-upload:')
+
+    // Now test failure while editing in source mode
+    await click(buttonWithText('富文本'))
+    await act(async () => {
+      const event = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'clipboardData', {
+        configurable: true,
+        value: {
+          getData: (type: string) =>
+            type === 'text/html'
+              ? `<p>待失败</p><p><img src="data:image/png;base64,${base64Png}" alt="失败图"></p>`
+              : '',
+          items: [{ type: 'text/html', kind: 'string', getAsFile: () => null }],
+          files: [],
+        },
+      })
+      document.querySelector('.drive-tiptap-content')?.dispatchEvent(event)
+      await Promise.resolve()
+    })
+
+    await click(buttonWithText('源码'))
+    expect(sourceTextarea().value).toContain('urn:drive-image-upload:')
+    await inputSourceValue(sourceTextarea().value.replace('待失败', '失败时保留手动修改'))
+
+    await act(async () => {
+      rejectUpload(new Error('上传超时'))
+      await secondPromise.catch(() => undefined)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(sourceTextarea().value).toContain('失败时保留手动修改')
+    expect(sourceTextarea().value).not.toContain('urn:drive-image-upload:')
+    expect(sourceTextarea().value).not.toContain('失败图')
+  })
 })
 
 function renderRenderer(

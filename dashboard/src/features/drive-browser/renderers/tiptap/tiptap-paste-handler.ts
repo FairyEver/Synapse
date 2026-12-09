@@ -17,7 +17,7 @@ import {
 } from '../drive-document-image-upload'
 import { parsePastedMarkdownFragment } from './tiptap-markdown-codec'
 
-const PENDING_IMAGE_UPLOAD_PREFIX = 'urn:drive-image-upload:'
+export const DRIVE_PENDING_IMAGE_UPLOAD_PREFIX = 'urn:drive-image-upload:'
 const IGNORED_WRAPPER_METADATA_TAGS = new Set([
   'BASE',
   'LINK',
@@ -44,10 +44,25 @@ const EXTENSION_BY_MIME = new Map<string, string>(
   ),
 )
 
+export type DriveTipTapPastePlaceholderSettlement =
+  | {
+      readonly kind: 'resolved'
+      readonly placeholderSrc: string
+      readonly url: string
+    }
+  | {
+      readonly kind: 'rejected'
+      readonly placeholderSrc: string
+    }
+
 export type DriveTipTapPasteHandlerDeps = {
   readonly canEdit: () => boolean
   readonly uploadImage: (file: File) => Promise<string>
   readonly onError: (message: string) => void
+  readonly getUploadSession?: () => unknown
+  readonly onPlaceholderImageSettled?: (
+    settlement: DriveTipTapPastePlaceholderSettlement,
+  ) => void
 }
 
 type PendingDataImage = {
@@ -59,7 +74,37 @@ let pendingTokenCounter = 0
 
 function createPendingImageSrc(): string {
   pendingTokenCounter += 1
-  return `${PENDING_IMAGE_UPLOAD_PREFIX}${Date.now()}-${pendingTokenCounter}`
+  return `${DRIVE_PENDING_IMAGE_UPLOAD_PREFIX}${Date.now()}-${pendingTokenCounter}`
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+}
+
+/**
+ * Removes any Markdown or HTML image referencing a rejected temporary upload token
+ * from a Markdown draft string without disturbing surrounding edits.
+ */
+export function removePlaceholderTokenFromMarkdown(
+  markdown: string,
+  placeholderSrc: string,
+): string {
+  const escaped = escapeRegExp(placeholderSrc)
+  const markdownImageRe = new RegExp(
+    `!\\[[^\\]\\r\\n]*\\]\\(${escaped}(?:\\s+"[^"\\r\\n]*")?\\)`,
+    'gu',
+  )
+  const htmlImageRe = new RegExp(
+    `<img\\b[^>]*\\bsrc\\s*=\\s*(?:"${escaped}"|'${escaped}')[^>]*\\/?>`,
+    'giu',
+  )
+  const stripped = markdown
+    .replace(markdownImageRe, '')
+    .replace(htmlImageRe, '')
+    .replace(/\n{3,}/gu, '\n\n')
+    .replace(/^\n+/u, '')
+    .replace(/\n+$/u, (match) => (markdown.endsWith('\n') ? '\n' : match.length > 0 ? '' : ''))
+  return stripped
 }
 
 function getSignificantChildren(
@@ -324,13 +369,17 @@ function uploadAndInsertImageFiles(
   const validFiles = files.filter((file): file is File => file !== null)
   if (validFiles.length === 0) return false
 
+  const sessionAtStart = deps.getUploadSession?.()
+  const isStaleSession = () =>
+    deps.getUploadSession !== undefined && deps.getUploadSession() !== sessionAtStart
+
   void (async () => {
     let nextPos = insertPos
     for (const file of validFiles) {
-      if (view.isDestroyed || !deps.canEdit()) return
+      if (isStaleSession() || view.isDestroyed || !deps.canEdit()) return
       try {
         const url = await deps.uploadImage(file)
-        if (view.isDestroyed || !deps.canEdit()) return
+        if (isStaleSession() || view.isDestroyed || !deps.canEdit()) return
         insertDriveImageNode(
           view,
           view.state.schema,
@@ -340,6 +389,7 @@ function uploadAndInsertImageFiles(
         )
         nextPos = undefined
       } catch (error) {
+        if (isStaleSession() || view.isDestroyed) return
         deps.onError(error instanceof Error ? error.message : '图片上传失败。')
         return
       }
@@ -348,6 +398,8 @@ function uploadAndInsertImageFiles(
 
   return true
 }
+
+const UNSAFE_HTML_IMAGE_SCHEME_RE = /^(?:javascript:|vbscript:|data:text\/)/iu
 
 function pasteStructuredHtmlWithImages(
   view: EditorView,
@@ -365,6 +417,16 @@ function pasteStructuredHtmlWithImages(
 
   for (const img of Array.from(parsedHtml.body.querySelectorAll('img'))) {
     const rawSrc = (img.getAttribute('src') ?? '').trim()
+    if (/^blob:/iu.test(rawSrc)) {
+      firstError ??= '不支持直接粘贴本地 blob 图片，请重新复制图片或通过上传插入。'
+      img.remove()
+      continue
+    }
+    const normalizedScheme = rawSrc.replace(/[\u0000-\u0020]+/gu, '')
+    if (UNSAFE_HTML_IMAGE_SCHEME_RE.test(normalizedScheme)) {
+      img.remove()
+      continue
+    }
     if (!/^data:/iu.test(rawSrc)) continue
     const converted = dataImageUriToFile(rawSrc, imageIndex++)
     if ('error' in converted) {
@@ -396,14 +458,29 @@ function pasteStructuredHtmlWithImages(
     )
   }
 
+  const sessionAtStart = deps.getUploadSession?.()
+  const isStaleSession = () =>
+    deps.getUploadSession !== undefined && deps.getUploadSession() !== sessionAtStart
+
   for (const pending of pendingUploads) {
     void deps
       .uploadImage(pending.file)
       .then((uploadedUrl) => {
+        if (isStaleSession() || view.isDestroyed || !deps.canEdit()) return
         updatePlaceholderImageSrc(view, pending.placeholderSrc, uploadedUrl)
+        deps.onPlaceholderImageSettled?.({
+          kind: 'resolved',
+          placeholderSrc: pending.placeholderSrc,
+          url: uploadedUrl,
+        })
       })
       .catch((error: unknown) => {
+        if (isStaleSession() || view.isDestroyed) return
         removePlaceholderImage(view, pending.placeholderSrc)
+        deps.onPlaceholderImageSettled?.({
+          kind: 'rejected',
+          placeholderSrc: pending.placeholderSrc,
+        })
         deps.onError(error instanceof Error ? error.message : '图片上传失败。')
       })
   }
@@ -456,11 +533,11 @@ export function createDriveTipTapPasteHandler(
       }
 
       if (bodyHasContent) {
-        const containsDataUriImages = Array.from(
+        const containsDataOrBlobImages = Array.from(
           parsedDoc.body.querySelectorAll('img'),
-        ).some((img) => /^data:/iu.test((img.getAttribute('src') ?? '').trim()))
+        ).some((img) => /^(?:data|blob):/iu.test((img.getAttribute('src') ?? '').trim()))
 
-        if (containsDataUriImages) {
+        if (containsDataOrBlobImages) {
           return pasteStructuredHtmlWithImages(view, html, deps)
         }
 

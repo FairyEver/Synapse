@@ -69,8 +69,11 @@ import {
 } from './tiptap-markdown-codec'
 import { useDriveTipTapOutline } from './tiptap-outline'
 import {
+  DRIVE_PENDING_IMAGE_UPLOAD_PREFIX,
   createDriveTipTapDropHandler,
   createDriveTipTapPasteHandler,
+  removePlaceholderTokenFromMarkdown,
+  type DriveTipTapPastePlaceholderSettlement,
 } from './tiptap-paste-handler'
 import { createDriveTipTapExtensions } from './tiptap-schema-extensions'
 import { DriveTipTapToolbar } from './tiptap-toolbar'
@@ -122,6 +125,7 @@ export function DriveTipTapRenderer({
   const imageInputRef = useRef<HTMLInputElement | null>(null)
   const messagesSectionRef = useRef<HTMLElement | null>(null)
   const invalidateImageUploadsRef = useRef<() => void>(() => undefined)
+  const uploadSessionRef = useRef(0)
   const applyingProgrammaticSyncRef = useRef(false)
   const mermaidPreviewMapRef = useRef(new Map<HTMLElement, () => string>())
   const editorRef = useRef<Editor | null>(null)
@@ -158,9 +162,13 @@ export function DriveTipTapRenderer({
   const uploadImageRef = useRef<(file: File) => Promise<string>>(async () => {
     throw new Error('图片上传不可用。')
   })
+  const onPlaceholderSettledRef = useRef<
+    (settlement: DriveTipTapPastePlaceholderSettlement) => void
+  >(() => undefined)
 
   const handleReplaceValue = useCallback(
     (markdown: string, reason: 'external' | 'reload' | 'save') => {
+      uploadSessionRef.current += 1
       invalidateImageUploadsRef.current()
       if (reason !== 'save') setSourceMode(false)
       const parsed = parseMarkdownToTipTapDoc(markdown, schema)
@@ -230,6 +238,32 @@ export function DriveTipTapRenderer({
   invalidateImageUploadsRef.current = invalidatePendingUploads
   uploadImageRef.current = uploadDocumentImage
 
+  useEffect(() => {
+    uploadSessionRef.current += 1
+    return () => {
+      uploadSessionRef.current += 1
+    }
+  }, [
+    current.id,
+    edit?.currentVersionId,
+    imageUploadContext?.itemId,
+    imageUploadContext?.kind,
+    imageUploadContext?.purpose,
+    imageUploadContext?.kind === 'share' ? imageUploadContext.shareId : null,
+  ])
+
+  onPlaceholderSettledRef.current = (settlement) => {
+    const currentValue = valueRef.current
+    if (!currentValue.includes(settlement.placeholderSrc)) return
+    const nextValue =
+      settlement.kind === 'resolved'
+        ? currentValue.split(settlement.placeholderSrc).join(settlement.url)
+        : removePlaceholderTokenFromMarkdown(currentValue, settlement.placeholderSrc)
+    if (nextValue !== currentValue) {
+      updateValueRef.current(nextValue)
+    }
+  }
+
   const canSave = lifecycle.canSave && !uploadingImage
 
   useEffect(() => {
@@ -291,6 +325,9 @@ export function DriveTipTapRenderer({
         canEdit: () => canEditRef.current,
         uploadImage: (file) => uploadImageRef.current(file),
         onError: (message) => setErrorRef.current(message),
+        getUploadSession: () => uploadSessionRef.current,
+        onPlaceholderImageSettled: (settlement) =>
+          onPlaceholderSettledRef.current(settlement),
       }),
     [],
   )
@@ -301,6 +338,7 @@ export function DriveTipTapRenderer({
         canEdit: () => canEditRef.current,
         uploadImage: (file) => uploadImageRef.current(file),
         onError: (message) => setErrorRef.current(message),
+        getUploadSession: () => uploadSessionRef.current,
       }),
     [],
   )
@@ -333,10 +371,13 @@ export function DriveTipTapRenderer({
           { docChanged: true },
         )
         if (sourceModeRef.current) {
-          // If an async image upload resolves while user is viewing source without manual source edits, keep source text in sync.
+          // Keep richTextSyncedMarkdownRef synced to activeEditor's doc; if user has not
+          // manually edited source text, also keep source textarea synced.
           if (valueRef.current === richTextSyncedMarkdownRef.current) {
             richTextSyncedMarkdownRef.current = serialized
             updateValueRef.current(serialized)
+          } else {
+            richTextSyncedMarkdownRef.current = serialized
           }
           return
         }
@@ -501,8 +542,22 @@ export function DriveTipTapRenderer({
         activeEditor.schema,
       )
       docContextRef.current = freshParsed.context
+      const needsContentSync =
+        sourceModeRef.current ||
+        richTextSyncedMarkdownRef.current !== submittedMarkdown ||
+        activeEditor.state.doc.childCount !== freshParsed.doc.childCount
       richTextSyncedMarkdownRef.current = submittedMarkdown
-      if (activeEditor.state.doc.childCount !== freshParsed.doc.childCount) return
+      if (needsContentSync) {
+        applyingProgrammaticSyncRef.current = true
+        try {
+          activeEditor.commands.setContent(freshParsed.doc.toJSON(), {
+            emitUpdate: false,
+          })
+        } finally {
+          applyingProgrammaticSyncRef.current = false
+        }
+        return
+      }
       applyingProgrammaticSyncRef.current = true
       try {
         const tr = activeEditor.state.tr.setMeta('addToHistory', false)
@@ -528,6 +583,10 @@ export function DriveTipTapRenderer({
 
   const handleSave = useCallback(async () => {
     const submittedSnapshot = valueRef.current
+    if (submittedSnapshot.includes(DRIVE_PENDING_IMAGE_UPLOAD_PREFIX)) {
+      setError('图片仍在上传中，请稍后再保存。')
+      return
+    }
     await lifecycle.save({
       blocked: uploadingImage,
       prepare: (submittedValue) => ({
@@ -544,6 +603,7 @@ export function DriveTipTapRenderer({
     comments.refreshAfterSave,
     lifecycle.save,
     refreshSourceMetaAfterSave,
+    setError,
     uploadingImage,
     valueRef,
   ])

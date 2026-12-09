@@ -434,5 +434,74 @@ describe('tiptap-paste-handler', () => {
       })
       expect(srcs).toEqual(['/object/dropped_img_1'])
     })
+
+    it('strips unrecoverable blob: images from pasted HTML and reports an error without keeping blob: URLs', async () => {
+      const uploadImage = vi.fn(async () => '/object/unused')
+      const onError = vi.fn()
+      const { editor } = createEditorHarness({ uploadImage, onError })
+      const html = [
+        '<p>保留段落</p>',
+        '<p><img src="blob:https://example.com/1234-5678" alt="失效blob图"></p>',
+        '<p><img src="https://cdn.example.com/safe.png" alt="合法外链"></p>',
+      ].join('')
+
+      dispatchPaste(editor, {
+        html,
+        items: [createClipboardItem('text/html', null)],
+      })
+      await flushAsync()
+
+      expect(uploadImage).not.toHaveBeenCalled()
+      expect(onError).toHaveBeenCalled()
+      const srcs: string[] = []
+      editor.state.doc.descendants((node) => {
+        if (node.type.name === 'driveImage') srcs.push(String(node.attrs.src ?? ''))
+      })
+      expect(srcs).toEqual(['https://cdn.example.com/safe.png'])
+      expect(editor.state.doc.textContent).toContain('保留段落')
+      const serialized = serializeTipTapDocToMarkdown(
+        editor.state.doc,
+        parseMarkdownToTipTapDoc('', editor.schema).context,
+        { docChanged: true },
+      )
+      expect(serialized).not.toContain('blob:')
+    })
+
+    it('ignores stale upload rejections and completions once upload session changes', async () => {
+      let rejectPending!: (err: Error) => void
+      const uploadPromise = new Promise<string>((_resolve, reject) => {
+        rejectPending = reject
+      })
+      let session = 1
+      const onError = vi.fn()
+      const host = document.createElement('div')
+      document.body.appendChild(host)
+      const editor = new Editor({
+        element: host,
+        extensions: createDriveTipTapExtensions({ mode: 'document' }),
+        editorProps: {
+          handlePaste: createDriveTipTapPasteHandler({
+            canEdit: () => true,
+            uploadImage: () => uploadPromise,
+            onError,
+            getUploadSession: () => session,
+          }),
+        },
+      })
+      activeEditors.push(editor)
+
+      const base64Png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+      dispatchPaste(editor, {
+        html: `<p>正文</p><p><img src="data:image/png;base64,${base64Png}" alt="待失效图"></p>`,
+        items: [createClipboardItem('text/html', null)],
+      })
+
+      // Session advances (e.g. document switched / reloaded)
+      session = 2
+      rejectPending(new Error('图片上传已失效。'))
+      await flushAsync()
+
+      expect(onError).not.toHaveBeenCalled()
+    })
   })
 })
