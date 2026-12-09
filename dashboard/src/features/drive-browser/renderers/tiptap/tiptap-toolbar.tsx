@@ -1,0 +1,689 @@
+import {
+  Button,
+  ButtonGroup,
+  Dropdown,
+  Input,
+  Label,
+  Modal,
+  Separator,
+  TextField,
+  ToggleButton,
+  ToggleButtonGroup,
+  Toolbar,
+  type Key,
+  type Selection,
+} from '@heroui/react'
+import { useEditorState, type Editor } from '@tiptap/react'
+import {
+  Bold,
+  ChevronDown,
+  Code,
+  Code2,
+  Columns,
+  Heading1,
+  Heading2,
+  Heading3,
+  ImagePlus,
+  Italic,
+  Link2,
+  List,
+  ListOrdered,
+  ListTodo,
+  Minus,
+  Pilcrow,
+  Quote,
+  Redo2,
+  Rows,
+  Strikethrough,
+  Table,
+  Trash2,
+  Undo2,
+} from 'lucide-react'
+import { useState, type FormEvent } from 'react'
+
+type BlockTypeKey = 'paragraph' | 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6'
+type InlineMarkKey = 'bold' | 'italic' | 'strike' | 'code'
+type ListTypeKey = 'bulletList' | 'orderedList' | 'taskList'
+
+const BLOCK_TYPE_OPTIONS: readonly {
+  readonly id: BlockTypeKey
+  readonly label: string
+}[] = [
+  { id: 'paragraph', label: '正文' },
+  { id: 'h1', label: '标题 1' },
+  { id: 'h2', label: '标题 2' },
+  { id: 'h3', label: '标题 3' },
+  { id: 'h4', label: '标题 4' },
+  { id: 'h5', label: '标题 5' },
+  { id: 'h6', label: '标题 6' },
+]
+
+const UNSAFE_LINK_SCHEME_RE = /^(?:javascript|vbscript|data:text\/)/iu
+
+function isSafeLinkUrl(value: string): boolean {
+  const normalized = value.trim().replace(/[\u0000-\u0020]+/gu, '')
+  return normalized.length > 0 && !UNSAFE_LINK_SCHEME_RE.test(normalized)
+}
+
+function getBlockTypeLabel(key: BlockTypeKey): string {
+  return BLOCK_TYPE_OPTIONS.find((item) => item.id === key)?.label ?? '正文'
+}
+
+export type DriveTipTapToolbarProps = {
+  readonly editor: Editor | null
+  readonly canEdit: boolean
+  readonly sourceMode: boolean
+  readonly uploadingImage: boolean
+  readonly canInsertImage: boolean
+  readonly onSourceModeChange: (nextSourceMode: boolean) => void
+  readonly onInsertImageClick: () => void
+}
+
+/**
+ * HeroUI v3 editor formatting toolbar for `DriveTipTapRenderer`.
+ * Includes inline/block formatting, link editor modal, contextual table controls, and rich-text/source toggle.
+ */
+export function DriveTipTapToolbar({
+  editor,
+  canEdit,
+  sourceMode,
+  uploadingImage,
+  canInsertImage,
+  onSourceModeChange,
+  onInsertImageClick,
+}: DriveTipTapToolbarProps) {
+  const [linkModalOpen, setLinkModalOpen] = useState(false)
+  const [linkHref, setLinkHref] = useState('')
+  const [linkText, setLinkText] = useState('')
+  const [initialLinkText, setInitialLinkText] = useState('')
+  const [hasActiveLink, setHasActiveLink] = useState(false)
+  const [linkError, setLinkError] = useState<string | null>(null)
+
+  const editorState = useEditorState({
+    editor,
+    selector: ({ editor: activeEditor }) => {
+      if (!activeEditor || activeEditor.isDestroyed) {
+        return {
+          blockType: 'paragraph' as BlockTypeKey,
+          inlineKeys: new Set<Key>(),
+          listKeys: new Set<Key>(),
+          isBlockquote: false,
+          isCodeBlock: false,
+          isLink: false,
+          isInTable: false,
+          canUndo: false,
+          canRedo: false,
+          canAddRowBefore: false,
+          canAddRowAfter: false,
+          canDeleteRow: false,
+          canAddColumnBefore: false,
+          canAddColumnAfter: false,
+          canDeleteColumn: false,
+          canDeleteTable: false,
+        }
+      }
+
+      let blockType: BlockTypeKey = 'paragraph'
+      for (const level of [1, 2, 3, 4, 5, 6] as const) {
+        if (activeEditor.isActive('heading', { level })) {
+          blockType = `h${level}` as BlockTypeKey
+          break
+        }
+      }
+
+      const inlineKeys = new Set<Key>()
+      if (activeEditor.isActive('bold')) inlineKeys.add('bold')
+      if (activeEditor.isActive('italic')) inlineKeys.add('italic')
+      if (activeEditor.isActive('strike')) inlineKeys.add('strike')
+      if (activeEditor.isActive('code')) inlineKeys.add('code')
+
+      const listKeys = new Set<Key>()
+      if (activeEditor.isActive('bulletList')) listKeys.add('bulletList')
+      else if (activeEditor.isActive('orderedList')) listKeys.add('orderedList')
+      else if (activeEditor.isActive('taskList')) listKeys.add('taskList')
+
+      const isInTable =
+        activeEditor.isActive('table') ||
+        activeEditor.isActive('tableCell') ||
+        activeEditor.isActive('tableHeader')
+
+      return {
+        blockType,
+        inlineKeys,
+        listKeys,
+        isBlockquote: activeEditor.isActive('blockquote'),
+        isCodeBlock: activeEditor.isActive('codeBlock'),
+        isLink: activeEditor.isActive('link'),
+        isInTable,
+        canUndo: activeEditor.can().undo(),
+        canRedo: activeEditor.can().redo(),
+        canAddRowBefore: isInTable && activeEditor.can().addRowBefore(),
+        canAddRowAfter: isInTable && activeEditor.can().addRowAfter(),
+        canDeleteRow: isInTable && activeEditor.can().deleteRow(),
+        canAddColumnBefore: isInTable && activeEditor.can().addColumnBefore(),
+        canAddColumnAfter: isInTable && activeEditor.can().addColumnAfter(),
+        canDeleteColumn: isInTable && activeEditor.can().deleteColumn(),
+        canDeleteTable: isInTable && activeEditor.can().deleteTable(),
+      }
+    },
+  })
+
+  const state = editorState ?? {
+    blockType: 'paragraph' as BlockTypeKey,
+    inlineKeys: new Set<Key>(),
+    listKeys: new Set<Key>(),
+    isBlockquote: false,
+    isCodeBlock: false,
+    isLink: false,
+    isInTable: false,
+    canUndo: false,
+    canRedo: false,
+    canAddRowBefore: false,
+    canAddRowAfter: false,
+    canDeleteRow: false,
+    canAddColumnBefore: false,
+    canAddColumnAfter: false,
+    canDeleteColumn: false,
+    canDeleteTable: false,
+  }
+
+  const formatDisabled = !canEdit || sourceMode || !editor
+
+  const handleBlockTypeSelection = (keys: Selection) => {
+    if (formatDisabled || keys === 'all') return
+    const selectedKey = Array.from(keys)[0]
+    if (typeof selectedKey !== 'string') return
+    if (selectedKey === 'paragraph') {
+      editor.chain().focus().setParagraph().run()
+      return
+    }
+    const levelMatch = /^h([1-6])$/u.exec(selectedKey)
+    if (!levelMatch) return
+    const level = Number(levelMatch[1]) as 1 | 2 | 3 | 4 | 5 | 6
+    editor.chain().focus().setHeading({ level }).run()
+  }
+
+  const handleInlineSelectionChange = (nextKeys: Set<Key>) => {
+    if (formatDisabled) return
+    const inlineOrder: readonly InlineMarkKey[] = ['bold', 'italic', 'strike', 'code']
+    for (const key of inlineOrder) {
+      if (nextKeys.has(key) === state.inlineKeys.has(key)) continue
+      switch (key) {
+        case 'bold':
+          editor.chain().focus().toggleBold().run()
+          break
+        case 'italic':
+          editor.chain().focus().toggleItalic().run()
+          break
+        case 'strike':
+          editor.chain().focus().toggleStrike().run()
+          break
+        case 'code':
+          editor.chain().focus().toggleCode().run()
+          break
+      }
+    }
+  }
+
+  const handleListSelectionChange = (nextKeys: Set<Key>) => {
+    if (formatDisabled) return
+    const currentKey = Array.from(state.listKeys)[0] as ListTypeKey | undefined
+    const targetKey = Array.from(nextKeys).find(
+      (key) => key !== currentKey,
+    ) as ListTypeKey | undefined
+    const toggleKey = targetKey ?? currentKey
+    if (!toggleKey) return
+    switch (toggleKey) {
+      case 'bulletList':
+        editor.chain().focus().toggleBulletList().run()
+        break
+      case 'orderedList':
+        editor.chain().focus().toggleOrderedList().run()
+        break
+      case 'taskList':
+        editor.chain().focus().toggleTaskList().run()
+        break
+    }
+  }
+
+  const handleOpenLinkModal = () => {
+    if (formatDisabled) return
+    const existingHref =
+      typeof editor.getAttributes('link').href === 'string'
+        ? editor.getAttributes('link').href
+        : ''
+    const isLinkActive = editor.isActive('link')
+    if (isLinkActive) {
+      editor.chain().extendMarkRange('link').run()
+    }
+    const { from, to } = editor.state.selection
+    const selectedText =
+      from < to ? editor.state.doc.textBetween(from, to, ' ') : ''
+    setLinkHref(existingHref)
+    setLinkText(selectedText)
+    setInitialLinkText(selectedText)
+    setHasActiveLink(isLinkActive)
+    setLinkError(null)
+    setLinkModalOpen(true)
+  }
+
+  const handleLinkSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!editor || formatDisabled) return
+    const trimmedHref = linkHref.trim()
+    if (!trimmedHref) {
+      if (hasActiveLink) {
+        editor.chain().focus().unsetLink().run()
+        setLinkModalOpen(false)
+        return
+      }
+      setLinkError('请输入链接地址。')
+      return
+    }
+    if (!isSafeLinkUrl(trimmedHref)) {
+      setLinkError('不支持该链接协议。')
+      return
+    }
+
+    const { from, to } = editor.state.selection
+    const trimmedText = linkText.trim()
+    if (from < to && trimmedText === initialLinkText.trim()) {
+      editor.chain().focus().setLink({ href: trimmedHref }).run()
+    } else {
+      const displayText = trimmedText || trimmedHref
+      editor
+        .chain()
+        .focus()
+        .insertContent({
+          type: 'text',
+          text: displayText,
+          marks: [{ type: 'link', attrs: { href: trimmedHref } }],
+        })
+        .run()
+    }
+    setLinkModalOpen(false)
+  }
+
+  const handleRemoveLink = () => {
+    if (!editor || formatDisabled) return
+    editor.chain().focus().extendMarkRange('link').unsetLink().run()
+    setLinkModalOpen(false)
+  }
+
+  return (
+    <div
+      data-drive-tiptap-toolbar="true"
+      data-drive-markdown-comment-excluded="true"
+      className="shrink-0 border-b border-border bg-surface"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
+        <Toolbar
+          aria-label="文档格式工具栏"
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          <ButtonGroup size="sm" variant="tertiary" isDisabled={formatDisabled}>
+            <Button
+              type="button"
+              isIconOnly
+              aria-label="撤销"
+              isDisabled={formatDisabled || !state.canUndo}
+              onPress={() => editor?.chain().focus().undo().run()}
+            >
+              <Undo2 />
+            </Button>
+            <Button
+              type="button"
+              isIconOnly
+              aria-label="重做"
+              isDisabled={formatDisabled || !state.canRedo}
+              onPress={() => editor?.chain().focus().redo().run()}
+            >
+              <ButtonGroup.Separator />
+              <Redo2 />
+            </Button>
+          </ButtonGroup>
+
+          <Separator orientation="vertical" className="h-5" />
+
+          <Dropdown>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              isDisabled={formatDisabled}
+              aria-label="段落与标题层级"
+            >
+              <Pilcrow data-icon="inline-start" />
+              {getBlockTypeLabel(state.blockType)}
+              <ChevronDown data-icon="inline-end" />
+            </Button>
+            <Dropdown.Popover data-drive-markdown-comment-excluded="true">
+              <Dropdown.Menu
+                aria-label="段落与标题层级"
+                selectionMode="single"
+                selectedKeys={[state.blockType]}
+                onSelectionChange={handleBlockTypeSelection}
+              >
+                <Dropdown.Section>
+                  {BLOCK_TYPE_OPTIONS.map((option) => (
+                    <Dropdown.Item
+                      key={option.id}
+                      id={option.id}
+                      textValue={option.label}
+                    >
+                      <Dropdown.ItemIndicator />
+                      {option.id === 'h1' ? (
+                        <Heading1 aria-hidden="true" className="size-4 shrink-0 text-muted" />
+                      ) : option.id === 'h2' ? (
+                        <Heading2 aria-hidden="true" className="size-4 shrink-0 text-muted" />
+                      ) : option.id === 'h3' ? (
+                        <Heading3 aria-hidden="true" className="size-4 shrink-0 text-muted" />
+                      ) : null}
+                      <Label>{option.label}</Label>
+                    </Dropdown.Item>
+                  ))}
+                </Dropdown.Section>
+              </Dropdown.Menu>
+            </Dropdown.Popover>
+          </Dropdown>
+
+          <Separator orientation="vertical" className="h-5" />
+
+          <ToggleButtonGroup
+            aria-label="行内格式"
+            size="sm"
+            selectionMode="multiple"
+            selectedKeys={state.inlineKeys}
+            isDisabled={formatDisabled}
+            onSelectionChange={handleInlineSelectionChange}
+          >
+            <ToggleButton isIconOnly id="bold" aria-label="加粗">
+              <Bold />
+            </ToggleButton>
+            <ToggleButton isIconOnly id="italic" aria-label="斜体">
+              <ToggleButtonGroup.Separator />
+              <Italic />
+            </ToggleButton>
+            <ToggleButton isIconOnly id="strike" aria-label="删除线">
+              <ToggleButtonGroup.Separator />
+              <Strikethrough />
+            </ToggleButton>
+            <ToggleButton isIconOnly id="code" aria-label="行内代码">
+              <ToggleButtonGroup.Separator />
+              <Code />
+            </ToggleButton>
+          </ToggleButtonGroup>
+
+          <Separator orientation="vertical" className="h-5" />
+
+          <ToggleButtonGroup
+            aria-label="列表"
+            size="sm"
+            selectionMode="single"
+            selectedKeys={state.listKeys}
+            isDisabled={formatDisabled}
+            onSelectionChange={handleListSelectionChange}
+          >
+            <ToggleButton isIconOnly id="bulletList" aria-label="无序列表">
+              <List />
+            </ToggleButton>
+            <ToggleButton isIconOnly id="orderedList" aria-label="有序列表">
+              <ToggleButtonGroup.Separator />
+              <ListOrdered />
+            </ToggleButton>
+            <ToggleButton isIconOnly id="taskList" aria-label="任务列表">
+              <ToggleButtonGroup.Separator />
+              <ListTodo />
+            </ToggleButton>
+          </ToggleButtonGroup>
+
+          <Separator orientation="vertical" className="h-5" />
+
+          <ToggleButton
+            size="sm"
+            variant="ghost"
+            isIconOnly
+            aria-label="引用"
+            isSelected={state.isBlockquote}
+            isDisabled={formatDisabled}
+            onPress={() => editor?.chain().focus().toggleBlockquote().run()}
+          >
+            <Quote />
+          </ToggleButton>
+          <ToggleButton
+            size="sm"
+            variant="ghost"
+            isIconOnly
+            aria-label="代码块"
+            isSelected={state.isCodeBlock}
+            isDisabled={formatDisabled}
+            onPress={() => editor?.chain().focus().toggleCodeBlock().run()}
+          >
+            <Code2 />
+          </ToggleButton>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            isIconOnly
+            aria-label="分割线"
+            isDisabled={formatDisabled}
+            onPress={() => editor?.chain().focus().setHorizontalRule().run()}
+          >
+            <Minus />
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={state.isLink ? 'secondary' : 'ghost'}
+            isIconOnly
+            aria-label="链接"
+            aria-pressed={state.isLink}
+            isDisabled={formatDisabled}
+            onPress={handleOpenLinkModal}
+          >
+            <Link2 />
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            isDisabled={formatDisabled || uploadingImage || !canInsertImage}
+            onPress={onInsertImageClick}
+          >
+            <ImagePlus data-icon="inline-start" />
+            插入图片
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            isIconOnly
+            aria-label="插入表格"
+            isDisabled={formatDisabled}
+            onPress={() =>
+              editor
+                ?.chain()
+                .focus()
+                .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
+                .run()
+            }
+          >
+            <Table />
+          </Button>
+        </Toolbar>
+
+        <ButtonGroup size="sm" aria-label="编辑模式切换">
+          <Button
+            type="button"
+            variant={!sourceMode ? 'secondary' : 'tertiary'}
+            aria-pressed={!sourceMode}
+            onPress={() => {
+              if (sourceMode) onSourceModeChange(false)
+            }}
+          >
+            富文本
+          </Button>
+          <Button
+            type="button"
+            variant={sourceMode ? 'secondary' : 'tertiary'}
+            aria-pressed={sourceMode}
+            onPress={() => {
+              if (!sourceMode) onSourceModeChange(true)
+            }}
+          >
+            <ButtonGroup.Separator />
+            源码
+          </Button>
+        </ButtonGroup>
+      </div>
+
+      {!sourceMode && canEdit && state.isInTable ? (
+        <div
+          data-drive-tiptap-table-toolbar="true"
+          data-drive-markdown-comment-excluded="true"
+          className="border-t border-separator bg-surface-secondary/50 px-3 py-1"
+        >
+          <Toolbar aria-label="表格操作" className="flex flex-wrap items-center gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="tertiary"
+              isDisabled={!state.canAddRowBefore}
+              onPress={() => editor?.chain().focus().addRowBefore().run()}
+            >
+              <Rows data-icon="inline-start" />
+              上方插行
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="tertiary"
+              isDisabled={!state.canAddRowAfter}
+              onPress={() => editor?.chain().focus().addRowAfter().run()}
+            >
+              下方插行
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="tertiary"
+              isDisabled={!state.canDeleteRow}
+              onPress={() => editor?.chain().focus().deleteRow().run()}
+            >
+              删除行
+            </Button>
+            <Separator orientation="vertical" className="h-4" />
+            <Button
+              type="button"
+              size="sm"
+              variant="tertiary"
+              isDisabled={!state.canAddColumnBefore}
+              onPress={() => editor?.chain().focus().addColumnBefore().run()}
+            >
+              <Columns data-icon="inline-start" />
+              左侧插列
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="tertiary"
+              isDisabled={!state.canAddColumnAfter}
+              onPress={() => editor?.chain().focus().addColumnAfter().run()}
+            >
+              右侧插列
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="tertiary"
+              isDisabled={!state.canDeleteColumn}
+              onPress={() => editor?.chain().focus().deleteColumn().run()}
+            >
+              删除列
+            </Button>
+            <Separator orientation="vertical" className="h-4" />
+            <Button
+              type="button"
+              size="sm"
+              variant="danger-soft"
+              isDisabled={!state.canDeleteTable}
+              onPress={() => editor?.chain().focus().deleteTable().run()}
+            >
+              <Trash2 data-icon="inline-start" />
+              删除表格
+            </Button>
+          </Toolbar>
+        </div>
+      ) : null}
+
+      <Modal.Backdrop isOpen={linkModalOpen} onOpenChange={setLinkModalOpen}>
+        <Modal.Container size="md">
+          <Modal.Dialog data-drive-markdown-comment-excluded="true">
+            <Modal.CloseTrigger />
+            <form className="flex min-h-0 flex-1 flex-col" onSubmit={handleLinkSubmit}>
+              <Modal.Header className="gap-1 pe-8">
+                <Modal.Heading className="wrap-anywhere">编辑链接</Modal.Heading>
+              </Modal.Header>
+              <Modal.Body className="space-y-3">
+                <TextField className="w-full" name="href">
+                  <Label>链接地址</Label>
+                  <Input
+                    variant="secondary"
+                    fullWidth
+                    value={linkHref}
+                    placeholder="https://example.com"
+                    onChange={(event) => {
+                      setLinkHref(event.currentTarget.value)
+                      setLinkError(null)
+                    }}
+                  />
+                </TextField>
+                <TextField className="w-full" name="text">
+                  <Label>显示文本</Label>
+                  <Input
+                    variant="secondary"
+                    fullWidth
+                    value={linkText}
+                    placeholder="留空则使用链接地址"
+                    onChange={(event) => setLinkText(event.currentTarget.value)}
+                  />
+                </TextField>
+                {linkError ? (
+                  <p role="alert" className="m-0 text-xs text-danger">
+                    {linkError}
+                  </p>
+                ) : null}
+              </Modal.Body>
+              <Modal.Footer className="flex-wrap justify-between gap-2">
+                {hasActiveLink ? (
+                  <Button
+                    type="button"
+                    variant="danger-soft"
+                    onPress={handleRemoveLink}
+                  >
+                    移除链接
+                  </Button>
+                ) : (
+                  <span />
+                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onPress={() => setLinkModalOpen(false)}
+                  >
+                    取消
+                  </Button>
+                  <Button type="submit" variant="primary">
+                    确定
+                  </Button>
+                </div>
+              </Modal.Footer>
+            </form>
+          </Modal.Dialog>
+        </Modal.Container>
+      </Modal.Backdrop>
+    </div>
+  )
+}

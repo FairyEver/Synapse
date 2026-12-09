@@ -1,0 +1,925 @@
+// @vitest-environment jsdom
+
+import { act, StrictMode, type ComponentProps } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type {
+  DriveAnnotationThreadDto,
+  DriveBrowserEditDto,
+  DriveBrowserItemDto,
+  DriveBrowserPreviewDto,
+  DriveBrowserSnapshotDto,
+  DriveHostedDocumentImageDto,
+} from '@synapse/shared'
+import { ApiError, driveBrowserApi } from '@/lib/api'
+import type { DriveRendererEditContext } from '../drive-renderer-shell'
+import { DrivePreviewToolbarItemView } from '../drive-preview-header'
+import {
+  DriveRendererToolbarProvider,
+  useDriveRendererToolbar,
+} from '../drive-renderer-toolbar-context'
+import { DriveTipTapRenderer } from './tiptap-renderer'
+
+;(
+  globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+const layoutModeMock = vi.hoisted(() => ({
+  value: 'regular' as 'regular' | 'compact',
+}))
+
+const annotationsMock = vi.hoisted(() => ({
+  input: undefined as unknown,
+  threads: [] as DriveAnnotationThreadDto[],
+  loading: false,
+  error: null as string | null,
+  refresh: vi.fn(async () => undefined),
+  createThread: vi.fn(),
+  creatingThread: false,
+  reply: vi.fn(async () => undefined),
+  replying: false,
+  updateComment: vi.fn(async () => undefined),
+  updatingComment: false,
+  deleteComment: vi.fn(async () => undefined),
+  deletingComment: false,
+  updateThreadStatus: vi.fn(async () => undefined),
+}))
+
+const commentsHookSpy = vi.hoisted(() => ({
+  lastArgs: null as Record<string, unknown> | null,
+  lastController: null as {
+    readonly sourceMode: boolean
+    readonly setCodeBlockTextReader: (reader: unknown) => void
+  } | null,
+  capturedReaders: [] as unknown[],
+}))
+
+vi.mock('../../use-drive-annotations', () => ({
+  useDriveAnnotations: (input: unknown) => {
+    annotationsMock.input = input
+    return annotationsMock
+  },
+}))
+
+vi.mock('../../use-drive-messages', () => ({
+  useDriveMessages: () => ({
+    messages: [],
+    canPost: false,
+    loading: false,
+    refreshing: false,
+    error: null,
+    refresh: vi.fn(async () => undefined),
+    create: vi.fn(),
+    update: vi.fn(),
+    delete: vi.fn(),
+    reply: vi.fn(),
+    updateComment: vi.fn(),
+    deleteComment: vi.fn(),
+  }),
+}))
+
+vi.mock('../../drive-messages-section', async () => {
+  const React = await vi.importActual<typeof import('react')>('react')
+  return {
+    DriveMessagesSection: ({
+      sectionRef,
+    }: {
+      readonly sectionRef: React.Ref<HTMLElement>
+    }) =>
+      React.createElement('section', {
+        ref: sectionRef,
+        'data-drive-messages-section': 'true',
+      }),
+  }
+})
+
+vi.mock('@/features/file-browser/preview/file-preview-layout', () => ({
+  useFilePreviewLayoutMode: () => layoutModeMock.value,
+}))
+
+vi.mock('../markdown-mermaid-renderer', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../markdown-mermaid-renderer')>()
+  return {
+    ...actual,
+    renderDriveMermaidSvg: vi.fn(async ({ source }: { readonly source: string }) => {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+      svg.setAttribute('role', 'img')
+      svg.setAttribute('aria-label', '流程图')
+      const text = document.createElementNS('http://www.w3.org/2000/svg', 'text')
+      text.textContent = source
+      svg.appendChild(text)
+      return svg
+    }),
+  }
+})
+
+vi.mock('../drive-document-editor-comments', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../drive-document-editor-comments')>()
+  return {
+    ...actual,
+    useDriveDocumentEditorComments: (args: Parameters<typeof actual.useDriveDocumentEditorComments>[0]) => {
+      commentsHookSpy.lastArgs = args as unknown as Record<string, unknown>
+      const controller = actual.useDriveDocumentEditorComments(args)
+      const originalSetter = controller.setCodeBlockTextReader
+      const wrappedSetter = (reader: Parameters<typeof originalSetter>[0]) => {
+        commentsHookSpy.capturedReaders.push(reader)
+        originalSetter(reader)
+      }
+      const wrappedController = {
+        ...controller,
+        setCodeBlockTextReader: wrappedSetter,
+      }
+      commentsHookSpy.lastController = wrappedController
+      return wrappedController
+    },
+  }
+})
+
+class TestResizeObserver implements ResizeObserver {
+  observe = () => undefined
+  unobserve = () => undefined
+  disconnect = () => undefined
+}
+
+vi.stubGlobal('ResizeObserver', TestResizeObserver)
+
+Object.defineProperty(Range.prototype, 'getClientRects', {
+  configurable: true,
+  value: () => [],
+})
+
+Object.defineProperty(Range.prototype, 'getBoundingClientRect', {
+  configurable: true,
+  value: () => ({
+    x: 0,
+    y: 0,
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    width: 0,
+    height: 0,
+    toJSON: () => ({}),
+  }),
+})
+
+let host: HTMLDivElement | null = null
+let root: Root | null = null
+
+beforeEach(() => {
+  annotationsMock.threads = []
+  annotationsMock.input = undefined
+  annotationsMock.loading = false
+  annotationsMock.error = null
+  layoutModeMock.value = 'regular'
+  commentsHookSpy.lastArgs = null
+  commentsHookSpy.lastController = null
+  commentsHookSpy.capturedReaders = []
+})
+
+afterEach(async () => {
+  if (root) {
+    act(() => {
+      root?.unmount()
+    })
+  }
+  await act(async () => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 10))
+  })
+  host?.remove()
+  root = null
+  host = null
+  document.body.innerHTML = ''
+  vi.clearAllMocks()
+  vi.restoreAllMocks()
+})
+
+describe('DriveTipTapRenderer', () => {
+  it('renders without false dirty state, isolates from mdxeditor, and handles read-only and login_required', async () => {
+    renderRenderer({
+      preview: {
+        ...basePreview(),
+        text: '# 标题\n\n返回 List<OrderDTO>。\n\n* 列表项',
+      },
+      edit: editable(),
+    })
+
+    await flushOutlineFrame()
+
+    expect(document.querySelector('[data-drive-tiptap-renderer="true"]')).not.toBeNull()
+    expect(document.querySelector('.drive-tiptap-content')).not.toBeNull()
+    expect(document.querySelector('[data-drive-mdxeditor-renderer]')).toBeNull()
+    expect(document.querySelector('.drive-mdxeditor-content')).toBeNull()
+    expect(toolbarHost()?.dataset.unsaved).toBe('false')
+    expect(document.body.textContent).toContain('已同步')
+    expect(document.body.textContent).not.toContain('未保存')
+    expect(buttonWithText('保存').disabled).toBe(true)
+
+    // Read-only mode
+    act(() => {
+      root?.unmount()
+    })
+    host?.remove()
+    renderRenderer({ edit: null })
+    await flushOutlineFrame()
+
+    expect(document.body.textContent).toContain('只读')
+    expect(buttonWithTextOrNull('保存')).toBeNull()
+    expect(
+      document.querySelector('.drive-tiptap-content')?.getAttribute('contenteditable'),
+    ).toBe('false')
+
+    // login_required mode
+    act(() => {
+      root?.unmount()
+    })
+    host?.remove()
+    renderRenderer({
+      edit: {
+        canEdit: false,
+        editorKind: null,
+        currentVersionId: null,
+        reason: 'login_required',
+      },
+    })
+    await flushOutlineFrame()
+
+    const loginLink = anchorWithText('登录后编辑')
+    expect(loginLink.getAttribute('href')).toBeTruthy()
+  })
+
+  it('tracks dirty edits, calls saveText({ text, baseVersionId }), and handles 409 conflict recovery', async () => {
+    const saveText = vi
+      .fn()
+      .mockRejectedValueOnce(new ApiError('文件已有新内容', 409))
+      .mockResolvedValueOnce({} as never)
+    const reload = vi.fn(async () =>
+      baseSnapshot({ preview: { ...basePreview(), text: '# Server Fresh' } }),
+    )
+    const editContext = createEditContext({ saveText, reload })
+
+    renderRenderer({
+      preview: {
+        ...basePreview(),
+        text: '---\ntitle: Demo\n---\n\n* 原列表\n\n待改段落',
+      },
+      edit: editable(),
+      editContext,
+    })
+
+    await flushOutlineFrame()
+
+    // Edit via source mode or editor content; test rich-text edit via editor DOM/transaction
+    // First switch to source and edit, or directly edit inside rich-text content
+    await click(buttonWithText('源码'))
+    await inputSourceValue('# Next\n\n* 原列表\n\n已改段落')
+    await click(buttonWithText('富文本'))
+
+    expect(toolbarHost()?.dataset.unsaved).toBe('true')
+    expect(document.body.textContent).toContain('未保存')
+    expect(buttonWithText('保存').disabled).toBe(false)
+
+    // 409 conflict opens recovery dialog and keeps local draft
+    await click(buttonWithText('保存'))
+    expect(saveText).toHaveBeenCalledWith({
+      text: '# Next\n\n* 原列表\n\n已改段落',
+      baseVersionId: 'version-1',
+    })
+    expect(document.body.textContent).toContain('文件已有新内容')
+    expect(toolbarHost()?.dataset.unsaved).toBe('true')
+
+    // Close conflict dialog and retry save -> succeeds
+    await click(buttonWithText('取消'))
+    await click(buttonWithText('保存'))
+    expect(saveText).toHaveBeenCalledTimes(2)
+    expect(document.body.textContent).toContain('已同步')
+    expect(toolbarHost()?.dataset.unsaved).toBe('false')
+  })
+
+  it('Review Focus #2: keeps dirty === false across read-only source toggle and preserves dirty === true + draft after source edit', async () => {
+    const editContext = createEditContext()
+    const initialMarkdown = '# 原标题\n\n* 保持星号列表'
+
+    renderRenderer({
+      preview: { ...basePreview(), text: initialMarkdown },
+      edit: editable(),
+      editContext,
+    })
+
+    await flushOutlineFrame()
+    expect(toolbarHost()?.dataset.unsaved).toBe('false')
+    expect(buttonWithText('保存').disabled).toBe(true)
+
+    // Toggle to source mode without editing
+    await click(buttonWithText('源码'))
+    expect(commentsHookSpy.lastArgs?.sourceMode).toBe(true)
+    expect(buttonWithTextOrNull('目录')).toBeNull()
+    expect(sourceTextarea().value).toBe(initialMarkdown)
+    expect(toolbarHost()?.dataset.unsaved).toBe('false')
+
+    // Toggle back to rich-text without editing -> MUST stay dirty === false
+    await click(buttonWithText('富文本'))
+    await flushOutlineFrame()
+    expect(commentsHookSpy.lastArgs?.sourceMode).toBe(false)
+    expect(toolbarHost()?.dataset.unsaved).toBe('false')
+    expect(document.body.textContent).toContain('已同步')
+    expect(buttonWithText('保存').disabled).toBe(true)
+
+    // Now switch to source mode, edit, and switch back to rich-text
+    await click(buttonWithText('源码'))
+    await inputSourceValue('# 源码修改标题\n\n正文新段落')
+    expect(toolbarHost()?.dataset.unsaved).toBe('true')
+
+    await click(buttonWithText('富文本'))
+    await flushOutlineFrame()
+    expect(toolbarHost()?.dataset.unsaved).toBe('true')
+    expect(document.body.textContent).toContain('未保存')
+    expect(buttonWithText('保存').disabled).toBe(false)
+    expect(document.querySelector('.drive-tiptap-content h1')?.textContent).toBe('源码修改标题')
+    expect(document.querySelector('.drive-tiptap-content')?.textContent).toContain('正文新段落')
+
+    await click(buttonWithText('保存'))
+    expect(editContext.saveText).toHaveBeenCalledWith({
+      text: '# 源码修改标题\n\n正文新段落',
+      baseVersionId: 'version-1',
+    })
+  })
+
+  it('inserts toolbar-selected images and disables save while uploading', async () => {
+    let resolveUpload!: (dto: DriveHostedDocumentImageDto) => void
+    const uploadPromise = new Promise<DriveHostedDocumentImageDto>((resolve) => {
+      resolveUpload = resolve
+    })
+    const uploadSpy = vi
+      .spyOn(driveBrowserApi, 'uploadHostedDocumentImage')
+      .mockReturnValue(uploadPromise)
+    const editContext = createEditContext()
+
+    renderRenderer({ edit: editable(), editContext })
+    await flushOutlineFrame()
+
+    await selectImage(new File(['img'], 'chart.png', { type: 'image/png' }))
+
+    expect(uploadSpy).toHaveBeenCalledTimes(1)
+    expect(document.body.textContent).toContain('上传中')
+    expect(buttonWithText('保存').disabled).toBe(true)
+
+    // Cmd+S must not fire save while image upload is in flight
+    await pressKey(rendererRoot(), { key: 's', metaKey: true })
+    expect(editContext.saveText).not.toHaveBeenCalled()
+
+    await act(async () => {
+      resolveUpload(createHostedImage({ url: '/object/img_toolbar_1' }))
+      await uploadPromise
+      await Promise.resolve()
+    })
+
+    expect(toolbarHost()?.dataset.unsaved).toBe('true')
+    expect(buttonWithText('保存').disabled).toBe(false)
+    const img = document.querySelector('.drive-tiptap-content img[src="/object/img_toolbar_1"]')
+    expect(img).not.toBeNull()
+
+    await click(buttonWithText('保存'))
+    expect(editContext.saveText).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: expect.stringContaining('/object/img_toolbar_1'),
+        baseVersionId: 'version-1',
+      }),
+    )
+  })
+
+  it('registers tiptap-outline/tiptap-comments/tiptap-messages under group "文档导航" and passes contentRootSelector ".drive-tiptap-content"', async () => {
+    annotationsMock.threads = [commentThread()]
+    const scrollIntoView = vi.fn()
+    Element.prototype.scrollIntoView = scrollIntoView
+
+    renderRenderer({
+      preview: { ...basePreview(), text: '# 一级标题\n\n## 二级标题\n\nNotes' },
+      edit: editable(),
+      annotationContext: { context: 'owner', itemId: 'file' },
+    })
+
+    await flushOutlineFrame()
+
+    expect(commentsHookSpy.lastArgs?.contentRootSelector).toBe('.drive-tiptap-content')
+    expect(document.querySelector('[data-drive-tiptap-layout="true"]')).not.toBeNull()
+    expect(document.querySelector('[data-drive-tiptap-scroll="true"]')).not.toBeNull()
+    expect(document.querySelector('[data-drive-tiptap-content-host="true"]')).not.toBeNull()
+    expect(document.querySelector('[data-tiptap-resizable-panel="outline"]')).not.toBeNull()
+    expect(document.querySelector('[data-tiptap-resizable-panel="comments"]')).not.toBeNull()
+
+    const toolbarData = toolbarHost()?.dataset.itemsJson
+    expect(toolbarData).toBeTruthy()
+    const items = JSON.parse(toolbarData!) as readonly {
+      readonly id: string
+      readonly group?: string
+      readonly label: string
+    }[]
+    const navItems = items.filter((item) => item.group === '文档导航')
+    expect(navItems.map((item) => item.id)).toEqual([
+      'tiptap-outline',
+      'tiptap-comments',
+      'tiptap-messages',
+    ])
+    expect(navItems.map((item) => item.label)).toEqual(['目录', '批注 1', '留言 0'])
+
+    await click(buttonWithText('留言 0'))
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start', behavior: 'instant' })
+  })
+
+  it('opens contextual table toolbar inside tables and renders inside StrictMode cleanly', async () => {
+    renderRenderer({
+      preview: {
+        ...basePreview(),
+        text: '| Col1 | Col2 |\n| --- | --- |\n| A | B |',
+      },
+      edit: editable(),
+      strict: true,
+    })
+
+    await flushOutlineFrame()
+
+    // Focus inside the table cell
+    const firstCell = document.querySelector<HTMLElement>('.drive-tiptap-content th')
+    expect(firstCell).not.toBeNull()
+    await act(async () => {
+      firstCell!.click()
+      const range = document.createRange()
+      range.selectNodeContents(firstCell!)
+      const sel = window.getSelection()
+      sel?.removeAllRanges()
+      sel?.addRange(range)
+      document.dispatchEvent(new Event('selectionchange'))
+      await Promise.resolve()
+    })
+
+    expect(document.querySelector('[data-drive-tiptap-table-toolbar="true"]')).not.toBeNull()
+    expect(buttonWithTextOrNull('下方插行')).not.toBeNull()
+    expect(buttonWithTextOrNull('删除表格')).not.toBeNull()
+  })
+
+  it('opens the HeroUI link edit modal and inserts a link with secondary inputs', async () => {
+    const editContext = createEditContext()
+    renderRenderer({
+      preview: { ...basePreview(), text: 'Hello' },
+      edit: editable(),
+      editContext,
+    })
+    await flushOutlineFrame()
+
+    await click(buttonWithText('链接'))
+    expect(document.body.textContent).toContain('编辑链接')
+
+    const hrefInput = document.querySelector<HTMLInputElement>('input[placeholder="https://example.com"]')
+    const textInput = document.querySelector<HTMLInputElement>('input[placeholder="留空则使用链接地址"]')
+    expect(hrefInput).not.toBeNull()
+    expect(textInput).not.toBeNull()
+    expect(hrefInput?.className).toContain('input--secondary')
+    expect(textInput?.className).toContain('input--secondary')
+
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(hrefInput, 'https://synapse.example.com')
+      hrefInput!.dispatchEvent(new Event('input', { bubbles: true }))
+      hrefInput!.dispatchEvent(new Event('change', { bubbles: true }))
+      setter?.call(textInput, '官网')
+      textInput!.dispatchEvent(new Event('input', { bubbles: true }))
+      textInput!.dispatchEvent(new Event('change', { bubbles: true }))
+      await Promise.resolve()
+    })
+
+    await click(buttonWithText('确定'))
+    const insertedAnchor = document.querySelector('.drive-tiptap-content a[href="https://synapse.example.com"]')
+    expect(insertedAnchor?.textContent).toBe('官网')
+    expect(toolbarHost()?.dataset.unsaved).toBe('true')
+  })
+
+  it('registers codeBlockTextReader that omits non-Mermaid code blocks and includes active Mermaid SVG previews', async () => {
+    renderRenderer({
+      preview: {
+        ...basePreview(),
+        text: '```ts\nconst a = 1\n```\n\n```mermaid\ngraph TD\n  A-->B\n```',
+      },
+      edit: editable(),
+      annotationContext: { context: 'owner', itemId: 'file' },
+    })
+    await flushOutlineFrame()
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    })
+
+    const latestReader = commentsHookSpy.capturedReaders.at(-1) as
+      | (() => ReadonlyMap<HTMLElement, string>)
+      | undefined
+    expect(typeof latestReader).toBe('function')
+    const previewMap = latestReader!()
+    const codeBlocks = document.querySelectorAll('[data-drive-code-block="true"]')
+    expect(codeBlocks).toHaveLength(2)
+    const tsBlock = codeBlocks[0] as HTMLElement
+    const mermaidBlock = codeBlocks[1] as HTMLElement
+    expect(previewMap.has(tsBlock)).toBe(false)
+    expect(previewMap.has(mermaidBlock)).toBe(true)
+    expect(previewMap.get(mermaidBlock)).toContain('graph TD')
+
+    // Toggle Mermaid block to source mode -> must unregister from codeBlockTextReader
+    const toggleBtn = Array.from(mermaidBlock.querySelectorAll('button')).find((btn) =>
+      btn.textContent?.includes('编辑源码'),
+    )
+    expect(toggleBtn).toBeDefined()
+    await click(toggleBtn!)
+    await flushOutlineFrame()
+    expect(latestReader!().has(mermaidBlock)).toBe(false)
+  })
+
+  it('asks before reloading dirty changes, resets after confirmation, and syncs on external file switch', async () => {
+    const reload = vi.fn(async () =>
+      baseSnapshot({ preview: { ...basePreview(), text: '# Reloaded' } }),
+    )
+    const editContext = createEditContext({ reload })
+    const { rerender } = renderRenderer({
+      preview: { ...basePreview(), text: '# Initial' },
+      edit: editable(),
+      editContext,
+    })
+    await flushOutlineFrame()
+
+    // Direct rich-text edit via toolbar heading toggle
+    await click(buttonWithText('加粗'))
+    await click(buttonWithText('源码'))
+    await inputSourceValue('# Dirty Draft')
+    await click(buttonWithText('富文本'))
+    expect(toolbarHost()?.dataset.unsaved).toBe('true')
+
+    await click(buttonWithText('重新加载'))
+    expect(reload).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('放弃本地修改？')
+
+    await click(buttonWithText('放弃并重新加载'))
+    expect(reload).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('.drive-tiptap-content h1')?.textContent).toBe('Reloaded')
+    expect(toolbarHost()?.dataset.unsaved).toBe('false')
+
+    rerender({
+      current: { ...baseCurrent(), id: 'file-2', name: 'other.md' },
+      preview: { ...basePreview(), text: '# Switched File' },
+      edit: { ...editable(), currentVersionId: 'version-2' },
+    })
+    await flushOutlineFrame()
+    expect(document.querySelector('.drive-tiptap-content h1')?.textContent).toBe('Switched File')
+    expect(toolbarHost()?.dataset.unsaved).toBe('false')
+  })
+
+  it('preserves untouched blocks byte-for-byte when saving a direct rich-text toolbar formatting edit', async () => {
+    const saveText = vi.fn(async () => ({} as never))
+    const editContext = createEditContext({ saveText })
+    renderRenderer({
+      preview: {
+        ...basePreview(),
+        text: '---\nauthor: team\n---\n\n首段文字\n\n* 保持星号列表',
+      },
+      edit: editable(),
+      editContext,
+    })
+    await flushOutlineFrame()
+
+    // Select first editable paragraph ("首段文字") and toggle bold via toolbar
+    const contentRoot = document.querySelector<HTMLElement>('.drive-tiptap-content')!
+    const paragraph = Array.from(contentRoot.querySelectorAll('p')).find((el) =>
+      el.textContent?.includes('首段文字'),
+    )
+    expect(paragraph).toBeDefined()
+    await act(async () => {
+      contentRoot.focus()
+      const range = document.createRange()
+      range.selectNodeContents(paragraph!)
+      const selection = window.getSelection()
+      selection?.removeAllRanges()
+      selection?.addRange(range)
+      document.dispatchEvent(new Event('selectionchange'))
+      await Promise.resolve()
+    })
+    await click(buttonWithText('加粗'))
+
+    expect(toolbarHost()?.dataset.unsaved).toBe('true')
+    await click(buttonWithText('保存'))
+    expect(saveText).toHaveBeenCalledTimes(1)
+    const savedPayload = saveText.mock.calls[0]?.[0] as { readonly text: string }
+    expect(savedPayload.text).toContain('---\nauthor: team\n---')
+    expect(savedPayload.text).toContain('* 保持星号列表')
+    expect(savedPayload.text).toContain('**首段文字**')
+  })
+})
+
+function renderRenderer(
+  input: {
+    readonly current?: DriveBrowserItemDto
+    readonly preview?: DriveBrowserPreviewDto
+    readonly edit?: DriveBrowserEditDto | null
+    readonly editContext?: DriveRendererEditContext
+    readonly annotationContext?: ComponentProps<typeof DriveTipTapRenderer>['annotationContext']
+    readonly imageUploadContext?: ComponentProps<typeof DriveTipTapRenderer>['imageUploadContext']
+    readonly strict?: boolean
+  } = {},
+) {
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+
+  const render = (nextInput: typeof input) => {
+    const view = (
+      <DriveRendererToolbarProvider>
+        <ToolbarHost />
+        <DriveTipTapRenderer
+          current={nextInput.current ?? baseCurrent()}
+          preview={nextInput.preview ?? basePreview()}
+          edit={nextInput.edit === undefined ? editable() : nextInput.edit}
+          editContext={nextInput.editContext ?? createEditContext()}
+          annotationContext={nextInput.annotationContext}
+          imageUploadContext={
+            nextInput.imageUploadContext ?? { kind: 'owner', itemId: 'file' }
+          }
+        />
+      </DriveRendererToolbarProvider>
+    )
+    root?.render(nextInput.strict ? <StrictMode>{view}</StrictMode> : view)
+  }
+
+  act(() => {
+    render(input)
+  })
+
+  return {
+    rerender: (nextInput: typeof input) => {
+      act(() => {
+        render(nextInput)
+      })
+    },
+  }
+}
+
+function ToolbarHost() {
+  const toolbar = useDriveRendererToolbar()
+  const serialized = JSON.stringify(
+    toolbar.items.map((item) => ({
+      id: item.id,
+      kind: item.kind,
+      group: item.group,
+      label: item.label,
+      compactPlacement: item.compactPlacement,
+    })),
+  )
+  return (
+    <div
+      data-testid="toolbar"
+      data-unsaved={String(toolbar.hasUnsavedChanges)}
+      data-items-json={serialized}
+    >
+      {toolbar.items.map((item) => (
+        <DrivePreviewToolbarItemView key={item.id} item={item} />
+      ))}
+    </div>
+  )
+}
+
+function toolbarHost(): HTMLDivElement | null {
+  const element = document.querySelector('[data-testid="toolbar"]')
+  return element instanceof HTMLDivElement ? element : null
+}
+
+function rendererRoot(): HTMLElement {
+  const element = document.querySelector('[data-drive-tiptap-renderer="true"]')
+  if (!(element instanceof HTMLElement)) {
+    throw new Error('tiptap renderer root not found')
+  }
+  return element
+}
+
+function sourceTextarea(): HTMLTextAreaElement {
+  const element = document.querySelector('textarea[aria-label="Markdown 源码"]')
+  if (!(element instanceof HTMLTextAreaElement)) {
+    throw new Error('source textarea not found')
+  }
+  return element
+}
+
+async function inputSourceValue(nextValue: string) {
+  const textarea = sourceTextarea()
+  await act(async () => {
+    const valueSetter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )?.set
+    valueSetter?.call(textarea, nextValue)
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    textarea.dispatchEvent(new Event('change', { bubbles: true }))
+    await Promise.resolve()
+  })
+}
+
+async function flushOutlineFrame() {
+  await act(async () => {
+    await new Promise<void>((resolve) =>
+      window.requestAnimationFrame(() => resolve()),
+    )
+    await Promise.resolve()
+  })
+}
+
+async function click(element: HTMLElement) {
+  await act(async () => {
+    element.click()
+    await Promise.resolve()
+  })
+}
+
+async function pressKey(
+  element: HTMLElement,
+  init: KeyboardEventInit,
+): Promise<boolean> {
+  let accepted = true
+  await act(async () => {
+    accepted = element.dispatchEvent(
+      new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }),
+    )
+    await Promise.resolve()
+  })
+  return accepted
+}
+
+async function selectImage(file: File) {
+  const input = document.querySelector('input[type="file"]')
+  if (!(input instanceof HTMLInputElement)) {
+    throw new Error('image input not found')
+  }
+  await act(async () => {
+    Object.defineProperty(input, 'files', {
+      configurable: true,
+      value: [file],
+    })
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+}
+
+function buttonWithText(text: string): HTMLButtonElement {
+  const button = Array.from(document.querySelectorAll('button')).find(
+    (item) =>
+      item.textContent?.includes(text) || item.getAttribute('aria-label') === text,
+  )
+  if (!(button instanceof HTMLButtonElement)) {
+    throw new Error(`${text} button not found`)
+  }
+  return button
+}
+
+function buttonWithTextOrNull(text: string): HTMLButtonElement | null {
+  const button = Array.from(document.querySelectorAll('button')).find(
+    (item) =>
+      item.textContent?.includes(text) || item.getAttribute('aria-label') === text,
+  )
+  return button instanceof HTMLButtonElement ? button : null
+}
+
+function anchorWithText(text: string): HTMLAnchorElement {
+  const anchor = Array.from(document.querySelectorAll('a')).find((item) =>
+    item.textContent?.includes(text),
+  )
+  if (!(anchor instanceof HTMLAnchorElement)) {
+    throw new Error(`${text} anchor not found`)
+  }
+  return anchor
+}
+
+function baseCurrent(): DriveBrowserItemDto {
+  return {
+    id: 'file',
+    name: 'notes.md',
+    type: 'file',
+    size: '11',
+    mimeType: 'text/markdown',
+    updatedAt: '2026-06-09T00:00:00.000Z',
+    previewKind: 'markdown',
+    browserUrl: '/drive/items/file',
+    downloadUrl: '/drive/items/file/download',
+  }
+}
+
+function baseSnapshot(
+  input: Partial<DriveBrowserSnapshotDto> = {},
+): DriveBrowserSnapshotDto {
+  return {
+    context: 'owner',
+    surface: 'standalone',
+    current: baseCurrent(),
+    breadcrumbs: [
+      { id: 'root', name: 'root', browserUrl: '/drive/items/root' },
+    ],
+    children: [],
+    preview: basePreview(),
+    edit: editable(),
+    annotation: null,
+    canDownload: true,
+    canZip: false,
+    ...input,
+  }
+}
+
+function basePreview(): DriveBrowserPreviewDto {
+  return {
+    kind: 'markdown',
+    text: '# Notes',
+    html: '<h1>Notes</h1>',
+    outline: null,
+    truncated: false,
+    imageUrl: null,
+    visitUrl: null,
+    relativeImages: [],
+  }
+}
+
+function editable(): DriveBrowserEditDto {
+  return {
+    canEdit: true,
+    editorKind: 'text',
+    currentVersionId: 'version-1',
+    reason: null,
+  }
+}
+
+function createHostedImage(
+  overrides: Partial<DriveHostedDocumentImageDto> = {},
+): DriveHostedDocumentImageDto {
+  return {
+    imageId: 'img_00000000000000000000000000000000',
+    name: 'image.png',
+    size: '5',
+    mimeType: 'image/png',
+    url: '/object/img_00000000000000000000000000000000',
+    ...overrides,
+  }
+}
+
+function createEditContext(input: Partial<DriveRendererEditContext> = {}) {
+  return {
+    reload: vi.fn(async () => baseSnapshot()),
+    reloading: false,
+    saveText: vi.fn(async () => ({}) as never),
+    savingText: false,
+    ...input,
+  }
+}
+
+function commentThread(): DriveAnnotationThreadDto {
+  return {
+    id: 'thread-1',
+    itemId: 'file',
+    baseVersionId: 'version-1',
+    targetKind: 'textRange',
+    target: {
+      schemaVersion: 1,
+      kind: 'textRange',
+      surface: 'markdownRenderedText',
+      range: { start: 0, end: 5 },
+      quote: { exact: 'Notes', prefix: '', suffix: '' },
+    },
+    anchorStatus: 'attached',
+    anchor: {
+      schemaVersion: 2,
+      baseVersionId: 'version-1',
+      selectors: {
+        schemaVersion: 2,
+        kind: 'textRange',
+        position: { start: 0, end: 7 },
+        quote: { exact: 'Notes', prefix: '', suffix: '' },
+        semantic: { blockId: 'block-1', start: 0, end: 5, headingPath: [] },
+      },
+      positionStatus: 'attached',
+      quoteStatus: 'exact',
+      resolvedSourceRange: { start: 2, end: 7 },
+      resolvedRenderedRange: { start: 0, end: 5 },
+      confidence: 1,
+      lastResolvedVersionId: 'version-1',
+    },
+    author: { id: 'user-1', email: null, handle: 'author' },
+    comments: [
+      {
+        id: 'comment-1',
+        threadId: 'thread-1',
+        parentCommentId: null,
+        body: 'First comment',
+        author: { id: 'user-1', email: null, handle: 'author' },
+        createdAt: '2026-09-01T00:00:00.000Z',
+        updatedAt: '2026-09-01T00:00:00.000Z',
+        editedAt: null,
+        deletedAt: null,
+        deleted: false,
+        permissions: { canEdit: true, canDelete: true },
+      },
+    ],
+    createdAt: '2026-09-01T00:00:00.000Z',
+    updatedAt: '2026-09-01T00:00:00.000Z',
+    status: 'open',
+    permissions: { canDelete: true, canChangeStatus: true },
+  }
+}
