@@ -323,11 +323,16 @@ export function initialWorkingRanges(
   return new Map(threads.map((thread) => {
     if (thread.anchorStatus === 'orphaned' || thread.target.kind !== 'textRange') return [thread.id, null]
     const range = thread.anchor?.resolvedRenderedRange
-    if (!range || range.end <= range.start || range.start < 0 || range.end > renderedLength) return [thread.id, null]
-    if (thread.anchor?.quoteStatus !== 'exact') return [thread.id, range]
     const quote = thread.anchor && thread.anchor.selectors.kind !== 'image'
       ? thread.anchor.selectors.quote
       : thread.target.quote
+    const cached = range && range.end > range.start && range.start >= 0 && range.end <= renderedLength
+    if (!cached) {
+      // A shorter editor text (for example a virtualized code block) can put the
+      // cached range out of bounds; still try the anchored quote.
+      return [thread.id, relocateWorkingRange(codePoints, quote, range ?? { start: 0, end: 0 })]
+    }
+    if (thread.anchor?.quoteStatus !== 'exact') return [thread.id, range]
     const current = codePoints.slice(range.start, range.end).join('')
     if (current === normalizeAnnotationText(quote.exact)) return [thread.id, range]
     // The editor text model diverges from the server rendered text around code blocks

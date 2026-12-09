@@ -107,6 +107,15 @@ describe('MDXEditor comment geometry', () => {
     expect(ranges.get('thread-drift')).toEqual({ start: 3, end: 5 })
   })
 
+  it('relocates when the cached range falls beyond a shorter editor text', () => {
+    const ranges = initialWorkingRanges(
+      [commentThread({ exact: '目标', cached: { start: 20, end: 22 } })],
+      '前言目标后续',
+    )
+
+    expect(ranges.get('thread-drift')).toEqual({ start: 2, end: 4 })
+  })
+
   it('does not relocate an orphaned thread', () => {
     const ranges = initialWorkingRanges(
       [commentThread({ exact: '目标', cached: { start: 0, end: 2 }, anchorStatus: 'orphaned' })],
