@@ -17,6 +17,7 @@ describe('standalone reader actions', () => {
   it('uses the document heading for reading and keeps file identity for source views and untitled documents', () => {
     const titled = { ...snapshot, preview: { outline: [{ id: 'title', text: '文档标题', depth: 1, children: [] }] } } as DriveBrowserSnapshotDto
     expect(getDrivePreviewDisplayName(titled, 'markdown')).toBe('文档标题')
+    expect(getDrivePreviewDisplayName(titled, 'tiptap')).toBe('文档标题')
     expect(getDrivePreviewDisplayName(titled, 'mdxeditor')).toBe('文档标题')
     expect(getDrivePreviewDisplayName(titled, 'code')).toBe('notes.md')
     expect(getDrivePreviewDisplayName(snapshot, 'markdown')).toBe('notes.md')

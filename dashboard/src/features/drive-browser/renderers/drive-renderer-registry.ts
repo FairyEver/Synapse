@@ -1,6 +1,6 @@
 import type { DriveBrowserSnapshotDto } from '@synapse/shared'
 
-export type DriveRendererId = 'mdxeditor' | 'markdown' | 'code' | 'image' | 'iframe' | 'download'
+export type DriveRendererId = 'tiptap' | 'mdxeditor' | 'markdown' | 'code' | 'image' | 'iframe' | 'download'
 export type DriveRendererContainer = 'reading' | 'media' | 'full'
 
 export type DriveRendererOption = {
@@ -11,6 +11,7 @@ export type DriveRendererOption = {
 }
 
 const RENDERERS: Record<DriveRendererId, DriveRendererOption> = {
+  tiptap: { id: 'tiptap', label: 'TipTap', container: 'full' },
   mdxeditor: { id: 'mdxeditor', label: 'MDXeditor', container: 'full' },
   markdown: { id: 'markdown', label: '预览', container: 'reading' },
   code: { id: 'code', label: '代码', container: 'full' },
@@ -23,11 +24,21 @@ export function getDriveRendererOptions(snapshot: DriveBrowserSnapshotDto): read
   if (snapshot.current.type === 'folder') return []
   const preview = snapshot.preview
   if (!preview || preview.kind === 'download-only') return [RENDERERS.download]
-  if (preview.kind === 'markdown') return [
-    RENDERERS.markdown,
-    driveMdxEditorRendererOption(snapshot),
-    RENDERERS.code,
-  ]
+  if (preview.kind === 'markdown') {
+    if (!/\.mdx$/iu.test(snapshot.current.name)) {
+      return [
+        RENDERERS.markdown,
+        driveTipTapRendererOption(snapshot),
+        driveMdxEditorRendererOption(snapshot),
+        RENDERERS.code,
+      ]
+    }
+    return [
+      RENDERERS.markdown,
+      driveMdxEditorRendererOption(snapshot),
+      RENDERERS.code,
+    ]
+  }
   if (preview.kind === 'image') return [RENDERERS.image]
   if (preview.kind === 'html-source') {
     return preview.visitUrl
@@ -57,8 +68,14 @@ function firstEnabledDriveRendererOption(options: readonly DriveRendererOption[]
   return options.find((option) => !option.disabledReason) ?? null
 }
 
+function driveTipTapRendererOption(snapshot: DriveBrowserSnapshotDto): DriveRendererOption {
+  return canRenderDriveRichTextEditor(snapshot)
+    ? RENDERERS.tiptap
+    : { ...RENDERERS.tiptap, disabledReason: '超过富文本限制' }
+}
+
 function driveMdxEditorRendererOption(snapshot: DriveBrowserSnapshotDto): DriveRendererOption {
-  const disabledReason = !canRenderDriveMdxEditor(snapshot)
+  const disabledReason = !canRenderDriveRichTextEditor(snapshot)
     ? '超过富文本限制'
     : canUseDriveMdxEditor()
       ? undefined
@@ -66,7 +83,7 @@ function driveMdxEditorRendererOption(snapshot: DriveBrowserSnapshotDto): DriveR
   return disabledReason ? { ...RENDERERS.mdxeditor, disabledReason } : RENDERERS.mdxeditor
 }
 
-function canRenderDriveMdxEditor(snapshot: DriveBrowserSnapshotDto): boolean {
+function canRenderDriveRichTextEditor(snapshot: DriveBrowserSnapshotDto): boolean {
   const preview = snapshot.preview
   return Boolean(preview && preview.kind === 'markdown' && !preview.truncated && preview.text !== null)
 }

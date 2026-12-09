@@ -368,17 +368,20 @@ describe('DriveRendererShell', () => {
     expect(comments.className).toContain('tabular-nums')
   })
 
-  it('refreshes the latest checkpoint before entering the rich Markdown editor from collaboration', async () => {
-    const reload = vi.fn(async () => baseSnapshot())
+  it.each(['mdxeditor', 'tiptap'] as const)(
+    'refreshes the latest checkpoint before entering %s from collaboration',
+    async (id) => {
+      const reload = vi.fn(async () => baseSnapshot())
 
-    await refreshBeforeDriveRendererMount({
-      id: 'mdxeditor',
-      collaborationEnabled: true,
-      reload,
-    })
+      await refreshBeforeDriveRendererMount({
+        id,
+        collaborationEnabled: true,
+        reload,
+      })
 
-    expect(reload).toHaveBeenCalledOnce()
-  })
+      expect(reload).toHaveBeenCalledOnce()
+    }
+  )
 
   it('does not reload when switching between collaboration-aware renderers', async () => {
     const reload = vi.fn(async () => baseSnapshot())
@@ -495,6 +498,50 @@ describe('DriveRendererShell', () => {
 
     expect(document.querySelector(selector)).not.toBeNull()
     expect(reload).toHaveBeenCalledOnce()
+  })
+
+  it('dispatches TipTap when selected and refreshes collaborative docs before mounting', async () => {
+    const selector = '[data-drive-tiptap-renderer="true"]'
+    const refresh = deferred<DriveBrowserSnapshotDto>()
+    const snapshot = markdownSnapshot()
+    const reload = vi.fn(() => refresh.promise)
+
+    renderShell({
+      snapshot,
+      initialRendererId: 'markdown',
+      editContext: createEditContext({ reload }),
+    })
+    await selectRenderer('TipTap')
+    await act(async () => undefined)
+
+    expect(reload).toHaveBeenCalledOnce()
+    expect(document.querySelector(selector)).toBeNull()
+
+    refresh.resolve(snapshot)
+    await act(async () => refresh.promise)
+    await waitForSelector(selector)
+
+    expect(document.querySelector(selector)).not.toBeNull()
+    expect(reload).toHaveBeenCalledOnce()
+  })
+
+  it('does not force switching away from TipTap to preview on discussion navigation', async () => {
+    window.history.replaceState(
+      null,
+      '',
+      '/drive/items/file#discussion=annotation&threadId=thread-1&commentId=comment-1'
+    )
+    const snapshot = markdownSnapshot({ collaborationEnabled: false })
+
+    renderShell({
+      snapshot,
+      initialRendererId: 'tiptap',
+      editContext: createEditContext({ reload: vi.fn(async () => snapshot) }),
+    })
+    await waitForSelector('[data-drive-tiptap-renderer="true"]')
+
+    expect(document.querySelector('[data-drive-tiptap-renderer="true"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="markdown-body"]')).toBeNull()
   })
 
   it('renders registered code actions in the shared header', () => {

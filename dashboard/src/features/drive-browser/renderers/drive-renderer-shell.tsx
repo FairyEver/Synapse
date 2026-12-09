@@ -49,7 +49,12 @@ import { DriveDownloadRenderer } from './download-renderer'
 import { DriveIframeRenderer } from './iframe-renderer'
 import { DriveImageRenderer } from './image-renderer'
 import { DriveMarkdownRenderer } from './markdown-renderer'
-import { DriveCodeRenderer, DriveMDXeditorRenderer, DriveFileVersionsDialog } from './lazy-drive-renderers'
+import {
+  DriveCodeRenderer,
+  DriveFileVersionsDialog,
+  DriveMDXeditorRenderer,
+  DriveTipTapRenderer,
+} from './lazy-drive-renderers'
 import { useDriveMarkdownPdfExport } from './use-drive-markdown-pdf-export'
 const READING_CONTAINER_CLASSNAME =
   'mx-auto h-full w-full max-w-4xl px-4 md:px-6'
@@ -205,6 +210,7 @@ export function DriveRendererShell({
     appliedDiscussionRef.current = discussion.requestKey
     if (
       selected?.id !== 'markdown' &&
+      selected?.id !== 'tiptap' &&
       selected?.id !== 'mdxeditor' &&
       options.some((option) => option.id === 'markdown')
     )
@@ -434,7 +440,7 @@ function DriveRendererMountGate({
   readonly onRefreshError: () => void
 }) {
   const refreshRequired =
-    selected.id === 'mdxeditor' &&
+    (selected.id === 'mdxeditor' || selected.id === 'tiptap') &&
     Boolean(snapshot.collaboration?.enabled && editContext?.reload)
   const [ready, setReady] = useState(!refreshRequired)
   const refreshRequestedRef = useRef(false)
@@ -491,7 +497,11 @@ export async function refreshBeforeDriveRendererMount(input: {
   readonly collaborationEnabled: boolean
   readonly reload?: () => Promise<DriveBrowserSnapshotDto>
 }): Promise<void> {
-  if (input.id !== 'mdxeditor' || !input.collaborationEnabled || !input.reload)
+  if (
+    (input.id !== 'mdxeditor' && input.id !== 'tiptap') ||
+    !input.collaborationEnabled ||
+    !input.reload
+  )
     return
   await input.reload()
 }
@@ -569,6 +579,18 @@ export function DriveRendererContent({
         annotationContext={annotationContext}
         collaboration={snapshot.collaboration}
         collaborationContext={collaborationContext}
+      />
+    )
+  }
+  if (selected.id === 'tiptap') {
+    return renderContent(
+      <DriveTipTapRenderer
+        current={snapshot.current}
+        preview={preview}
+        edit={snapshot.edit}
+        editContext={editContext}
+        annotationContext={annotationContext}
+        imageUploadContext={imageUploadContext}
       />
     )
   }

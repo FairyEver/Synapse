@@ -45,8 +45,17 @@ import { getDriveFinderBreadcrumbs } from './finder/drive-finder-breadcrumbs'
 
 // Static layout assertions isolate module delivery, covered by the lazy-component tests.
 vi.mock('./renderers/lazy-drive-renderers', async () => {
-  const [code, rich] = await Promise.all([import('./renderers/code-renderer'), import('./renderers/mdxeditor-renderer')])
-  return { DriveCodeRenderer: code.DriveCodeRenderer, DriveMDXeditorRenderer: rich.DriveMDXeditorRenderer, DriveFileVersionsDialog: () => null }
+  const [code, rich, tiptap] = await Promise.all([
+    import('./renderers/code-renderer'),
+    import('./renderers/mdxeditor-renderer'),
+    import('./renderers/tiptap/tiptap-renderer'),
+  ])
+  return {
+    DriveCodeRenderer: code.DriveCodeRenderer,
+    DriveMDXeditorRenderer: rich.DriveMDXeditorRenderer,
+    DriveTipTapRenderer: tiptap.DriveTipTapRenderer,
+    DriveFileVersionsDialog: () => null,
+  }
 })
 
 vi.mock('@mdxeditor/editor', async () => {
@@ -431,7 +440,7 @@ describe('drive browser view model', () => {
     }))).toBe(false)
   })
 
-  it('returns markdown preview, MDXeditor, and code renderer options with preview as default', () => {
+  it('returns markdown preview, TipTap, MDXeditor, and code renderer options with preview as default', () => {
     const snapshot = createSnapshot({
       current: { ...baseCurrent(), name: 'notes.md', previewKind: 'markdown' },
       preview: { ...basePreview(), kind: 'markdown', html: '<h1>Notes</h1>', text: '# Notes' },
@@ -439,8 +448,8 @@ describe('drive browser view model', () => {
 
     const options = getDriveRendererOptions(snapshot)
 
-    expect(options.map((option) => option.id)).toEqual(['markdown', 'mdxeditor', 'code'])
-    expect(options.map((option) => option.label)).toEqual(['预览', 'MDXeditor', '代码'])
+    expect(options.map((option) => option.id)).toEqual(['markdown', 'tiptap', 'mdxeditor', 'code'])
+    expect(options.map((option) => option.label)).toEqual(['预览', 'TipTap', 'MDXeditor', '代码'])
     expect(selectDefaultDriveRenderer(snapshot)?.id).toBe('markdown')
   })
 
@@ -479,7 +488,7 @@ describe('drive browser view model', () => {
     const options = getDriveRendererOptions(snapshot)
     const mdxeditor = options.find((option) => option.id === 'mdxeditor')
 
-    expect(options.map((option) => option.id)).toEqual(['markdown', 'mdxeditor', 'code'])
+    expect(options.map((option) => option.id)).toEqual(['markdown', 'tiptap', 'mdxeditor', 'code'])
     expect(mdxeditor?.disabledReason).toBeUndefined()
     expect(findDriveRendererOption(snapshot, 'mdxeditor')?.id).toBe('mdxeditor')
 

@@ -7,26 +7,42 @@ describe('Drive renderer registration', () => {
     vi.unstubAllGlobals()
   })
 
-  it('offers one rich-text editor for Markdown without changing the default renderer', () => {
-    const options = getDriveRendererOptions(snapshot({ name: 'notes.md', mimeType: 'text/markdown' }))
+  it('offers TipTap and MDXeditor in parallel for pure Markdown without changing the default renderer', () => {
+    for (const name of ['notes.md', 'notes.markdown']) {
+      const options = getDriveRendererOptions(snapshot({ name, mimeType: 'text/markdown' }))
+
+      expect(options.map((option) => option.id)).toEqual(['markdown', 'tiptap', 'mdxeditor', 'code'])
+      expect(options.map((option) => option.label)).toEqual(['预览', 'TipTap', 'MDXeditor', '代码'])
+      expect(selectDefaultDriveRenderer(snapshot({ name }))?.id).toBe('markdown')
+    }
+  })
+
+  it('keeps .mdx routed to preview, MDXeditor, and code without TipTap', () => {
+    const options = getDriveRendererOptions(snapshot({ name: 'guide.mdx', mimeType: 'text/mdx' }))
 
     expect(options.map((option) => option.id)).toEqual(['markdown', 'mdxeditor', 'code'])
     expect(options.map((option) => option.label)).toEqual(['预览', 'MDXeditor', '代码'])
-    expect(selectDefaultDriveRenderer(snapshot({ name: 'notes.md' }))?.id).toBe('markdown')
+    expect(selectDefaultDriveRenderer(snapshot({ name: 'guide.mdx', mimeType: 'text/mdx' }))?.id).toBe('markdown')
   })
 
-  it('disables the rich-text editor when the Markdown preview is truncated', () => {
-    const editor = getDriveRendererOptions(snapshot({ truncated: true })).find((option) => option.id === 'mdxeditor')
+  it('disables both rich-text editors when the Markdown preview is truncated', () => {
+    const options = getDriveRendererOptions(snapshot({ truncated: true }))
+    const tiptap = options.find((option) => option.id === 'tiptap')
+    const mdxeditor = options.find((option) => option.id === 'mdxeditor')
 
-    expect(editor?.disabledReason).toBe('超过富文本限制')
+    expect(tiptap?.disabledReason).toBe('超过富文本限制')
+    expect(mdxeditor?.disabledReason).toBe('超过富文本限制')
   })
 
-  it('disables the rich-text editor when the browser lacks structured cloning', () => {
+  it('disables MDXeditor when the browser lacks structured cloning while keeping TipTap available', () => {
     vi.stubGlobal('structuredClone', undefined)
 
-    const editor = getDriveRendererOptions(snapshot()).find((option) => option.id === 'mdxeditor')
+    const options = getDriveRendererOptions(snapshot())
+    const tiptap = options.find((option) => option.id === 'tiptap')
+    const mdxeditor = options.find((option) => option.id === 'mdxeditor')
 
-    expect(editor?.disabledReason).toBe('当前浏览器不支持')
+    expect(tiptap?.disabledReason).toBeUndefined()
+    expect(mdxeditor?.disabledReason).toBe('当前浏览器不支持')
     expect(selectDefaultDriveRenderer(snapshot())?.id).toBe('markdown')
   })
 })
