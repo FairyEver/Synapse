@@ -1,0 +1,715 @@
+import {
+  Extension,
+  Node,
+  mergeAttributes,
+  resolveExtensions,
+  type Extensions,
+  type NodeViewRenderer,
+} from '@tiptap/react'
+import { Image, type ImageOptions } from '@tiptap/extension-image'
+import { Link } from '@tiptap/extension-link'
+import { Placeholder } from '@tiptap/extension-placeholder'
+import {
+  Table,
+  TableCell,
+  TableHeader,
+  TableRow,
+  type TableCellOptions,
+  type TableHeaderOptions,
+} from '@tiptap/extension-table'
+import { TaskItem } from '@tiptap/extension-task-item'
+import { TaskList } from '@tiptap/extension-task-list'
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { Plugin, PluginKey } from '@tiptap/pm/state'
+import { Mapping } from '@tiptap/pm/transform'
+import { StarterKit } from '@tiptap/starter-kit'
+
+/**
+ * Original Markdown block metadata attached to top-level ProseMirror blocks
+ * for unchanged-block byte-identical serialization.
+ */
+export type DriveSourceMeta = {
+  readonly id: string
+  readonly sourceSlice: string
+  readonly leadingSeparator: string
+  readonly initialFingerprint: string
+}
+
+/** Allowed kinds for unmodeled block-level Markdown passthrough nodes. */
+export type RawMarkdownBlockKind = 'frontmatter' | 'html' | 'footnote-definition' | 'definition' | 'markdown'
+
+/** Allowed kinds for unmodeled inline Markdown passthrough nodes. */
+export type RawMarkdownInlineKind = 'html' | 'footnote-reference' | 'link-reference' | 'image-reference' | 'markdown'
+
+/** Editor mode selector shared between document body and discussion message composers. */
+export type DriveTipTapEditorMode = 'document' | 'message'
+
+/** Optional NodeView renderers injected by the React presentation layer. */
+export type DriveTipTapNodeViewFactories = {
+  readonly codeBlock?: NodeViewRenderer
+  readonly driveImage?: NodeViewRenderer
+  readonly rawMarkdownBlock?: NodeViewRenderer
+  readonly rawMarkdownInline?: NodeViewRenderer
+  readonly htmlCommentBlock?: NodeViewRenderer
+  readonly htmlCommentInline?: NodeViewRenderer
+}
+
+export type DriveTableTextAlign = 'left' | 'center' | 'right' | null
+
+export type DriveImageReferenceType = 'shortcut' | 'collapsed' | 'full' | null
+
+export type DriveImageAttributes = {
+  readonly src: string
+  readonly alt?: string | null
+  readonly title?: string | null
+  readonly width?: number | string | null
+  readonly height?: number | string | null
+  readonly rawHtmlTag?: string | null
+  readonly referenceId?: string | null
+  readonly referenceType?: DriveImageReferenceType
+  readonly referenceLabel?: string | null
+}
+
+/**
+ * Every top-level block node type allowed as a direct child of `doc`.
+ * `__sourceMeta` is registered globally across these nodes.
+ */
+export const DRIVE_TOP_LEVEL_SOURCE_META_TYPES = [
+  'paragraph',
+  'heading',
+  'blockquote',
+  'bulletList',
+  'orderedList',
+  'taskList',
+  'codeBlock',
+  'horizontalRule',
+  'table',
+  'rawMarkdownBlock',
+  'htmlCommentBlock',
+] as const satisfies readonly string[]
+
+const COMMENT_EXCLUDED_ATTR = 'data-drive-markdown-comment-excluded'
+const SOURCE_META_PLUGIN_KEY = new PluginKey('driveSourceMetaAntiCloning')
+
+const RAW_MARKDOWN_BLOCK_KINDS = new Set<RawMarkdownBlockKind>([
+  'frontmatter',
+  'html',
+  'footnote-definition',
+  'definition',
+  'markdown',
+])
+
+const RAW_MARKDOWN_INLINE_KINDS = new Set<RawMarkdownInlineKind>([
+  'html',
+  'footnote-reference',
+  'link-reference',
+  'image-reference',
+  'markdown',
+])
+
+const UNSAFE_IMAGE_SCHEME_RE = /^(?:javascript|vbscript|data:text\/)/iu
+
+function normalizeTableTextAlign(value: unknown): DriveTableTextAlign {
+  if (value === 'left' || value === 'center' || value === 'right') return value
+  return null
+}
+
+function parseTableTextAlignFromElement(element: HTMLElement): DriveTableTextAlign {
+  const styleAlign = (element.style.textAlign || '').trim().toLowerCase()
+  const attrAlign = (element.getAttribute('align') || '').trim().toLowerCase()
+  return normalizeTableTextAlign(styleAlign || attrAlign)
+}
+
+function sanitizeDriveImageSrc(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  // Strip ASCII control characters and whitespace before scheme inspection to prevent obfuscated javascript:/vbscript: URIs.
+  const normalizedSchemeCheck = trimmed.replace(/[\u0000-\u0020]+/gu, '')
+  if (UNSAFE_IMAGE_SCHEME_RE.test(normalizedSchemeCheck)) return null
+  return trimmed
+}
+
+function parseImageDimensionAttr(value: string | null): number | string | null {
+  if (!value) return null
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  if (/^\d+$/u.test(trimmed)) return Number.parseInt(trimmed, 10)
+  return trimmed
+}
+
+function formatImageDimensionAttr(key: 'width' | 'height', value: unknown): Record<string, string> {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return { [key]: String(value) }
+  }
+  if (typeof value === 'string' && value.trim().length > 0) {
+    return { [key]: value.trim() }
+  }
+  return {}
+}
+
+function isDriveSourceMeta(value: unknown): value is DriveSourceMeta {
+  if (!value || typeof value !== 'object') return false
+  const candidate = value as Record<string, unknown>
+  return typeof candidate.id === 'string' && candidate.id.length > 0
+}
+
+function createTableCellTextAlignAttribute() {
+  return {
+    default: null as DriveTableTextAlign,
+    parseHTML: (element: HTMLElement) => parseTableTextAlignFromElement(element),
+    renderHTML: (attributes: Record<string, unknown>) => {
+      const align = normalizeTableTextAlign(attributes.textAlign ?? attributes.align)
+      return align ? { style: `text-align: ${align}` } : {}
+    },
+  }
+}
+
+function extendTableCellWithTextAlign<T extends typeof TableCell | typeof TableHeader>(extension: T) {
+  return (extension as Node<TableCellOptions | TableHeaderOptions, any>).extend({
+    addAttributes() {
+      const parentAttributes = (this.parent?.() ?? {}) as Record<string, Record<string, unknown> | undefined>
+      return {
+        ...parentAttributes,
+        // Keep TipTap's built-in `align` field passive so `textAlign` is the single source of truth for rendering/clearing alignment.
+        align: {
+          ...(parentAttributes.align ?? {}),
+          default: null,
+          parseHTML: () => null,
+          renderHTML: () => ({}),
+        },
+        textAlign: createTableCellTextAlignAttribute(),
+      }
+    },
+  })
+}
+
+const STARTER_KIT_EXTENSIONS = resolveExtensions([StarterKit])
+
+function requireStarterKitNode(name: 'blockquote' | 'listItem' | 'codeBlock'): Node<any, any> {
+  const found = STARTER_KIT_EXTENSIONS.find((extension) => extension.name === name && extension.type === 'node')
+  if (!found) {
+    throw new Error(`StarterKit node "${name}" is not available`)
+  }
+  return found as Node<any, any>
+}
+
+const BaseBlockquote = requireStarterKitNode('blockquote')
+const BaseListItem = requireStarterKitNode('listItem')
+const BaseCodeBlock = requireStarterKitNode('codeBlock')
+
+const DriveBlockquoteExtension = BaseBlockquote.extend({
+  content: 'block+',
+})
+
+const DriveListItemExtension = BaseListItem.extend({
+  content: 'block+',
+})
+
+const DriveTaskItemExtension = TaskItem.extend({
+  content() {
+    return this.options.nested ? 'block+' : 'paragraph+'
+  },
+})
+
+const DriveTableExtension = Table.extend({
+  addKeyboardShortcuts() {
+    return {
+      ...this.parent?.(),
+      'Shift-Enter': () => {
+        if (this.editor.isActive('codeBlock')) return false
+        if (!this.editor.isActive('tableCell') && !this.editor.isActive('tableHeader')) return false
+        return this.editor.commands.setHardBreak()
+      },
+    }
+  },
+})
+
+const DriveTableHeaderExtension = extendTableCellWithTextAlign(TableHeader)
+const DriveTableCellExtension = extendTableCellWithTextAlign(TableCell)
+
+export type DriveCodeBlockOptions = {
+  readonly languageClassPrefix: string
+  readonly exitOnTripleEnter: boolean
+  readonly exitOnArrowDown: boolean
+  readonly exitOnArrowUp: boolean
+  readonly defaultLanguage: string | null
+  readonly enableTabIndentation: boolean
+  readonly tabSize: number
+  readonly HTMLAttributes: Record<string, unknown>
+  readonly nodeView: NodeViewRenderer | null
+}
+
+const DriveCodeBlockExtension = BaseCodeBlock.extend<DriveCodeBlockOptions>({
+  addOptions() {
+    return {
+      ...this.parent?.(),
+      languageClassPrefix: 'language-',
+      exitOnTripleEnter: true,
+      exitOnArrowDown: true,
+      exitOnArrowUp: true,
+      defaultLanguage: null,
+      enableTabIndentation: false,
+      tabSize: 4,
+      HTMLAttributes: {},
+      nodeView: null,
+    }
+  },
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      meta: {
+        default: null as string | null,
+        parseHTML: (element: HTMLElement) => element.getAttribute('data-meta') || null,
+        renderHTML: (attributes: Record<string, unknown>) => {
+          return typeof attributes.meta === 'string' && attributes.meta.length > 0
+            ? { 'data-meta': attributes.meta }
+            : {}
+        },
+      },
+    }
+  },
+  addNodeView() {
+    return this.options.nodeView ?? null
+  },
+})
+
+export interface DriveImageOptions extends ImageOptions {
+  readonly nodeView: NodeViewRenderer | null
+}
+
+const DriveImageExtension = Image.extend<DriveImageOptions>({
+  name: 'driveImage',
+  addOptions() {
+    return {
+      ...this.parent?.(),
+      inline: true,
+      allowBase64: false,
+      HTMLAttributes: {},
+      resize: false,
+      nodeView: null,
+    }
+  },
+  addAttributes() {
+    return {
+      src: {
+        default: null as string | null,
+        parseHTML: (element: HTMLElement) => sanitizeDriveImageSrc(element.getAttribute('src')),
+        renderHTML: (attributes: Record<string, unknown>) => {
+          const src = sanitizeDriveImageSrc(attributes.src)
+          return src ? { src } : {}
+        },
+      },
+      alt: {
+        default: null as string | null,
+        parseHTML: (element: HTMLElement) => element.getAttribute('alt'),
+        renderHTML: (attributes: Record<string, unknown>) => {
+          return attributes.alt != null ? { alt: String(attributes.alt) } : {}
+        },
+      },
+      title: {
+        default: null as string | null,
+        parseHTML: (element: HTMLElement) => {
+          const title = element.getAttribute('title')
+          return title && title.length > 0 ? title : null
+        },
+        renderHTML: (attributes: Record<string, unknown>) => {
+          return typeof attributes.title === 'string' && attributes.title.length > 0
+            ? { title: attributes.title }
+            : {}
+        },
+      },
+      width: {
+        default: null as number | string | null,
+        parseHTML: (element: HTMLElement) => parseImageDimensionAttr(element.getAttribute('width')),
+        renderHTML: (attributes: Record<string, unknown>) => formatImageDimensionAttr('width', attributes.width),
+      },
+      height: {
+        default: null as number | string | null,
+        parseHTML: (element: HTMLElement) => parseImageDimensionAttr(element.getAttribute('height')),
+        renderHTML: (attributes: Record<string, unknown>) => formatImageDimensionAttr('height', attributes.height),
+      },
+      rawHtmlTag: {
+        default: null as string | null,
+        rendered: false,
+      },
+      referenceId: {
+        default: null as string | null,
+        rendered: false,
+      },
+      referenceType: {
+        default: null as DriveImageReferenceType,
+        rendered: false,
+      },
+      referenceLabel: {
+        default: null as string | null,
+        rendered: false,
+      },
+    }
+  },
+  parseHTML() {
+    return [
+      {
+        tag: this.options.allowBase64 ? 'img[src]' : 'img[src]:not([src^="data:"])',
+        getAttrs: (element) => {
+          if (!(element instanceof HTMLElement)) return false
+          return sanitizeDriveImageSrc(element.getAttribute('src')) ? null : false
+        },
+      },
+    ]
+  },
+  renderHTML({ HTMLAttributes }) {
+    const attributes = mergeAttributes(this.options.HTMLAttributes, HTMLAttributes)
+    if (attributes.title == null || attributes.title === '') {
+      delete attributes.title
+    }
+    return ['img', attributes]
+  },
+  addNodeView() {
+    return this.options.nodeView ?? null
+  },
+})
+
+type AtomicNodeViewOptions = {
+  readonly HTMLAttributes: Record<string, unknown>
+  readonly nodeView: NodeViewRenderer | null
+}
+
+function createRawMarkdownExtension<TKind extends string>(config: {
+  readonly name: 'rawMarkdownBlock' | 'rawMarkdownInline'
+  readonly inline: boolean
+  readonly tag: 'div' | 'span'
+  readonly flagAttribute: 'data-drive-raw-markdown-block' | 'data-drive-raw-markdown-inline'
+  readonly normalizeKind: (value: unknown) => TKind
+}) {
+  return Node.create<AtomicNodeViewOptions>({
+    name: config.name,
+    inline: config.inline,
+    group: config.inline ? 'inline' : 'block',
+    atom: true,
+    selectable: true,
+    addOptions() {
+      return {
+        HTMLAttributes: {},
+        nodeView: null,
+      }
+    },
+    addAttributes() {
+      return {
+        raw: {
+          default: '',
+          parseHTML: (element: HTMLElement) => element.getAttribute('data-raw') ?? element.textContent ?? '',
+          renderHTML: () => ({}),
+        },
+        kind: {
+          default: config.normalizeKind('markdown'),
+          parseHTML: (element: HTMLElement) => config.normalizeKind(element.getAttribute('data-kind')),
+          renderHTML: () => ({}),
+        },
+        label: {
+          default: null as string | null,
+          parseHTML: (element: HTMLElement) => element.getAttribute('data-label') || null,
+          renderHTML: () => ({}),
+        },
+      }
+    },
+    parseHTML() {
+      return [{ tag: `${config.tag}[${config.flagAttribute}="true"]` }]
+    },
+    renderHTML({ node, HTMLAttributes }) {
+      const raw = typeof node.attrs.raw === 'string' ? node.attrs.raw : ''
+      const kind = config.normalizeKind(node.attrs.kind)
+      const label = typeof node.attrs.label === 'string' && node.attrs.label.length > 0
+        ? node.attrs.label
+        : null
+      const attributes = mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, {
+        [config.flagAttribute]: 'true',
+        'data-kind': kind,
+        ...(label ? { 'data-label': label } : {}),
+        'data-raw': raw,
+        [COMMENT_EXCLUDED_ATTR]: 'true',
+      })
+      // Render raw text as a ProseMirror Text node (never innerHTML) so raw HTML/scripts remain inert.
+      return raw.length > 0
+        ? [config.tag, attributes, raw]
+        : [config.tag, attributes]
+    },
+    addNodeView() {
+      return this.options.nodeView ?? null
+    },
+  })
+}
+
+function createHtmlCommentExtension(config: {
+  readonly name: 'htmlCommentBlock' | 'htmlCommentInline'
+  readonly inline: boolean
+  readonly tag: 'div' | 'span'
+  readonly flagAttribute: 'data-drive-html-comment-block' | 'data-drive-html-comment-inline'
+}) {
+  return Node.create<AtomicNodeViewOptions>({
+    name: config.name,
+    inline: config.inline,
+    group: config.inline ? 'inline' : 'block',
+    atom: true,
+    selectable: true,
+    addOptions() {
+      return {
+        HTMLAttributes: {},
+        nodeView: null,
+      }
+    },
+    addAttributes() {
+      return {
+        raw: {
+          default: '',
+          parseHTML: (element: HTMLElement) => element.getAttribute('data-raw') ?? '',
+          renderHTML: () => ({}),
+        },
+      }
+    },
+    parseHTML() {
+      return [{ tag: `${config.tag}[${config.flagAttribute}="true"]` }]
+    },
+    renderHTML({ node, HTMLAttributes }) {
+      const raw = typeof node.attrs.raw === 'string' ? node.attrs.raw : ''
+      return [
+        config.tag,
+        mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, {
+          [config.flagAttribute]: 'true',
+          'data-raw': raw,
+          [COMMENT_EXCLUDED_ATTR]: 'true',
+          'aria-hidden': 'true',
+          hidden: '',
+        }),
+      ]
+    },
+    addNodeView() {
+      return this.options.nodeView ?? null
+    },
+  })
+}
+
+const RawMarkdownBlockExtension = createRawMarkdownExtension<RawMarkdownBlockKind>({
+  name: 'rawMarkdownBlock',
+  inline: false,
+  tag: 'div',
+  flagAttribute: 'data-drive-raw-markdown-block',
+  normalizeKind: (value) => (
+    typeof value === 'string' && RAW_MARKDOWN_BLOCK_KINDS.has(value as RawMarkdownBlockKind)
+      ? (value as RawMarkdownBlockKind)
+      : 'markdown'
+  ),
+})
+
+const RawMarkdownInlineExtension = createRawMarkdownExtension<RawMarkdownInlineKind>({
+  name: 'rawMarkdownInline',
+  inline: true,
+  tag: 'span',
+  flagAttribute: 'data-drive-raw-markdown-inline',
+  normalizeKind: (value) => (
+    typeof value === 'string' && RAW_MARKDOWN_INLINE_KINDS.has(value as RawMarkdownInlineKind)
+      ? (value as RawMarkdownInlineKind)
+      : 'markdown'
+  ),
+})
+
+const HtmlCommentBlockExtension = createHtmlCommentExtension({
+  name: 'htmlCommentBlock',
+  inline: false,
+  tag: 'div',
+  flagAttribute: 'data-drive-html-comment-block',
+})
+
+const HtmlCommentInlineExtension = createHtmlCommentExtension({
+  name: 'htmlCommentInline',
+  inline: true,
+  tag: 'span',
+  flagAttribute: 'data-drive-html-comment-inline',
+})
+
+type TopLevelCandidate = {
+  readonly pos: number
+  readonly node: ProseMirrorNode
+}
+
+function pickKeeperCandidate(
+  candidates: readonly TopLevelCandidate[],
+  previousEntry: TopLevelCandidate | undefined,
+  combinedMapping: Mapping,
+): TopLevelCandidate {
+  if (!previousEntry) return candidates[0]
+  // Map with assoc = 1 so inserting a cloned block at pos 0 moves the original block's mapped start forward.
+  const mappedStartPos = combinedMapping.map(previousEntry.pos, 1)
+  const exactMatches = candidates.filter((candidate) => candidate.node.eq(previousEntry.node))
+  if (exactMatches.length > 0) {
+    return exactMatches.find((candidate) => candidate.pos === mappedStartPos) ?? exactMatches[0]
+  }
+  return candidates.find((candidate) => candidate.pos === mappedStartPos) ?? candidates[0]
+}
+
+const SourceMetaExtension = Extension.create({
+  name: 'driveSourceMeta',
+  addGlobalAttributes() {
+    return [
+      {
+        types: [...DRIVE_TOP_LEVEL_SOURCE_META_TYPES],
+        attributes: {
+          __sourceMeta: {
+            default: null as DriveSourceMeta | null,
+            rendered: false,
+            keepOnSplit: false,
+          },
+        },
+      },
+    ]
+  },
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        key: SOURCE_META_PLUGIN_KEY,
+        appendTransaction: (transactions, oldState, newState) => {
+          if (!transactions.some((tr) => tr.docChanged)) return null
+
+          const oldBlocksById = new Map<string, TopLevelCandidate>()
+          oldState.doc.forEach((node, offset) => {
+            const meta = node.attrs.__sourceMeta
+            if (isDriveSourceMeta(meta) && !oldBlocksById.has(meta.id)) {
+              oldBlocksById.set(meta.id, { pos: offset, node })
+            }
+          })
+
+          const candidatesById = new Map<string, TopLevelCandidate[]>()
+          const clearTargets: TopLevelCandidate[] = []
+
+          newState.doc.forEach((node, offset) => {
+            const meta = node.attrs.__sourceMeta
+            if (isDriveSourceMeta(meta)) {
+              const bucket = candidatesById.get(meta.id)
+              if (bucket) bucket.push({ pos: offset, node })
+              else candidatesById.set(meta.id, [{ pos: offset, node }])
+            } else if (meta !== null && meta !== undefined) {
+              clearTargets.push({ pos: offset, node })
+            }
+
+            // Nested blocks inside containers (e.g. wrapped into blockquote/list) must not carry stale top-level metadata.
+            if (!node.isTextblock && node.childCount > 0) {
+              const contentBasePos = offset + 1
+              node.descendants((child, relativePos) => {
+                if (child.attrs.__sourceMeta !== undefined && child.attrs.__sourceMeta !== null) {
+                  clearTargets.push({ pos: contentBasePos + relativePos, node: child })
+                }
+              })
+            }
+          })
+
+          let hasDuplicateIds = false
+          for (const candidates of candidatesById.values()) {
+            if (candidates.length > 1) {
+              hasDuplicateIds = true
+              break
+            }
+          }
+
+          if (hasDuplicateIds) {
+            const combinedMapping = new Mapping()
+            for (const tr of transactions) {
+              combinedMapping.appendMapping(tr.mapping)
+            }
+            for (const [id, candidates] of candidatesById.entries()) {
+              if (candidates.length <= 1) continue
+              const keeper = pickKeeperCandidate(candidates, oldBlocksById.get(id), combinedMapping)
+              for (const candidate of candidates) {
+                if (candidate !== keeper) {
+                  clearTargets.push(candidate)
+                }
+              }
+            }
+          }
+
+          if (clearTargets.length === 0) return null
+
+          const nextTr = newState.tr
+          for (const target of clearTargets) {
+            nextTr.setNodeMarkup(target.pos, undefined, {
+              ...target.node.attrs,
+              __sourceMeta: null,
+            })
+          }
+          return nextTr
+        },
+      }),
+    ]
+  },
+})
+
+/**
+ * Builds the shared TipTap v3 extension list for Drive Markdown document and message editors.
+ * Both modes share the exact same block/table schema so Markdown serialization stays uniform.
+ */
+export function createDriveTipTapExtensions(options?: {
+  readonly mode?: DriveTipTapEditorMode
+  readonly placeholder?: string
+  readonly nodeViews?: DriveTipTapNodeViewFactories
+}): Extensions {
+  // Keep schema identical across 'document' and 'message' modes; UI differences belong in toolbar/editor wrappers.
+  void options?.mode
+  const nodeViews = options?.nodeViews
+
+  const extensions: Extensions = [
+    StarterKit.configure({
+      blockquote: false,
+      codeBlock: false,
+      link: false,
+      listItem: false,
+      trailingNode: false,
+      underline: false,
+    }),
+    DriveBlockquoteExtension,
+    DriveListItemExtension,
+    Link.configure({
+      autolink: false,
+      openOnClick: false,
+      linkOnPaste: false,
+    }),
+    TaskList,
+    DriveTaskItemExtension.configure({
+      nested: true,
+    }),
+    DriveTableExtension.configure({
+      resizable: false,
+      renderWrapper: true,
+    }),
+    TableRow,
+    DriveTableHeaderExtension,
+    DriveTableCellExtension,
+    DriveCodeBlockExtension.configure({
+      nodeView: nodeViews?.codeBlock ?? null,
+    }),
+    DriveImageExtension.configure({
+      nodeView: nodeViews?.driveImage ?? null,
+    }),
+    RawMarkdownBlockExtension.configure({
+      nodeView: nodeViews?.rawMarkdownBlock ?? null,
+    }),
+    RawMarkdownInlineExtension.configure({
+      nodeView: nodeViews?.rawMarkdownInline ?? null,
+    }),
+    HtmlCommentBlockExtension.configure({
+      nodeView: nodeViews?.htmlCommentBlock ?? null,
+    }),
+    HtmlCommentInlineExtension.configure({
+      nodeView: nodeViews?.htmlCommentInline ?? null,
+    }),
+    SourceMetaExtension,
+  ]
+
+  if (options?.placeholder) {
+    extensions.push(
+      Placeholder.configure({
+        placeholder: options.placeholder,
+      }),
+    )
+  }
+
+  return extensions
+}

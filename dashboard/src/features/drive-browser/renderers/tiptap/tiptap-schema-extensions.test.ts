@@ -1,0 +1,709 @@
+// @vitest-environment jsdom
+
+import { Editor } from '@tiptap/react'
+import { DOMSerializer, Slice } from '@tiptap/pm/model'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  createDriveTipTapExtensions,
+  DRIVE_TOP_LEVEL_SOURCE_META_TYPES,
+  type DriveSourceMeta,
+} from './tiptap-schema-extensions'
+
+const activeEditors: Editor[] = []
+
+function createTestEditor(
+  content?: Parameters<typeof Editor['prototype']['commands']['setContent']>[0],
+  options?: Parameters<typeof createDriveTipTapExtensions>[0],
+): Editor {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const editor = new Editor({
+    element: host,
+    extensions: createDriveTipTapExtensions(options),
+    ...(content !== undefined ? { content } : {}),
+  })
+  activeEditors.push(editor)
+  return editor
+}
+
+function renderDocToContainer(editor: Editor): HTMLDivElement {
+  const container = document.createElement('div')
+  const serializer = DOMSerializer.fromSchema(editor.schema)
+  container.appendChild(serializer.serializeFragment(editor.state.doc.content))
+  return container
+}
+
+afterEach(() => {
+  for (const editor of activeEditors.splice(0)) {
+    const host = editor.view.dom.parentElement
+    editor.destroy()
+    host?.remove()
+  }
+  vi.restoreAllMocks()
+})
+
+describe('tiptap-schema-extensions', () => {
+  describe('schema nesting, attributes, and keyboard shortcuts', () => {
+    it('allows full block nesting inside blockquote and listItem and preserves orderedList start', () => {
+      const editor = createTestEditor({
+        type: 'doc',
+        content: [
+          {
+            type: 'blockquote',
+            content: [
+              { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Quoted title' }] },
+              {
+                type: 'bulletList',
+                content: [
+                  {
+                    type: 'listItem',
+                    content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Nested bullet' }] }],
+                  },
+                ],
+              },
+              {
+                type: 'codeBlock',
+                attrs: { language: 'ts', meta: 'title="demo.ts"' },
+                content: [{ type: 'text', text: 'const x = 1' }],
+              },
+              {
+                type: 'blockquote',
+                content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Deep quote' }] }],
+              },
+            ],
+          },
+          {
+            type: 'orderedList',
+            attrs: { start: 3 },
+            content: [
+              {
+                type: 'listItem',
+                content: [
+                  {
+                    type: 'codeBlock',
+                    attrs: { language: 'bash', meta: null },
+                    content: [{ type: 'text', text: 'echo first-child-code' }],
+                  },
+                  {
+                    type: 'blockquote',
+                    content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Item quote' }] }],
+                  },
+                  {
+                    type: 'table',
+                    content: [
+                      {
+                        type: 'tableRow',
+                        content: [
+                          {
+                            type: 'tableHeader',
+                            attrs: { textAlign: 'center' },
+                            content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Col' }] }],
+                          },
+                        ],
+                      },
+                      {
+                        type: 'tableRow',
+                        content: [
+                          {
+                            type: 'tableCell',
+                            attrs: { textAlign: 'right' },
+                            content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Val' }] }],
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                  { type: 'horizontalRule' },
+                  { type: 'paragraph', content: [{ type: 'text', text: 'First para' }] },
+                  { type: 'paragraph', content: [{ type: 'text', text: 'Second para' }] },
+                ],
+              },
+            ],
+          },
+          {
+            type: 'taskList',
+            content: [
+              {
+                type: 'taskItem',
+                attrs: { checked: true },
+                content: [
+                  { type: 'paragraph', content: [{ type: 'text', text: 'Task with nested quote' }] },
+                  {
+                    type: 'blockquote',
+                    content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Task quote' }] }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      })
+
+      expect(editor.state.doc.child(0).type.name).toBe('blockquote')
+      expect(editor.state.doc.child(0).childCount).toBe(4)
+
+      const orderedList = editor.state.doc.child(1)
+      expect(orderedList.type.name).toBe('orderedList')
+      expect(orderedList.attrs.start).toBe(3)
+
+      const listItem = orderedList.child(0)
+      expect(listItem.childCount).toBe(6)
+      expect(listItem.child(0).type.name).toBe('codeBlock')
+      expect(listItem.child(0).attrs.language).toBe('bash')
+
+      const codeBlockInQuote = editor.state.doc.child(0).child(2)
+      expect(codeBlockInQuote.attrs.language).toBe('ts')
+      expect(codeBlockInQuote.attrs.meta).toBe('title="demo.ts"')
+
+      const container = renderDocToContainer(editor)
+      const ol = container.querySelector('ol')
+      expect(ol?.getAttribute('start')).toBe('3')
+    })
+
+    it('preserves tableCell and tableHeader textAlign and inserts hardBreak on Shift-Enter inside cells', () => {
+      const editor = createTestEditor({
+        type: 'doc',
+        content: [
+          {
+            type: 'table',
+            content: [
+              {
+                type: 'tableRow',
+                content: [
+                  {
+                    type: 'tableHeader',
+                    attrs: { textAlign: 'left' },
+                    content: [{ type: 'paragraph', content: [{ type: 'text', text: 'H1' }] }],
+                  },
+                  {
+                    type: 'tableHeader',
+                    attrs: { textAlign: 'center' },
+                    content: [{ type: 'paragraph', content: [{ type: 'text', text: 'H2' }] }],
+                  },
+                ],
+              },
+              {
+                type: 'tableRow',
+                content: [
+                  {
+                    type: 'tableCell',
+                    attrs: { textAlign: 'right' },
+                    content: [{ type: 'paragraph', content: [{ type: 'text', text: 'AlphaBeta' }] }],
+                  },
+                  {
+                    type: 'tableCell',
+                    attrs: { textAlign: null },
+                    content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Plain' }] }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      })
+
+      const container = renderDocToContainer(editor)
+      const headers = container.querySelectorAll('th')
+      const cells = container.querySelectorAll('td')
+      expect(headers[0]?.style.textAlign).toBe('left')
+      expect(headers[1]?.style.textAlign).toBe('center')
+      expect(cells[0]?.style.textAlign).toBe('right')
+      expect(cells[1]?.getAttribute('style')).toBeNull()
+
+      let targetPos = -1
+      editor.state.doc.descendants((node, pos) => {
+        if (node.isText && node.text === 'AlphaBeta') {
+          targetPos = pos + 'Alpha'.length
+          return false
+        }
+        return undefined
+      })
+      expect(targetPos).toBeGreaterThan(0)
+      editor.commands.setTextSelection(targetPos)
+
+      const shiftEnterEvent = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      const handled = editor.view.someProp('handleKeyDown', (fn) => fn(editor.view, shiftEnterEvent))
+      expect(handled).toBe(true)
+
+      const firstBodyCell = editor.state.doc.child(0).child(1).child(0)
+      const cellParagraph = firstBodyCell.child(0)
+      expect(cellParagraph.childCount).toBe(3)
+      expect(cellParagraph.child(0).text).toBe('Alpha')
+      expect(cellParagraph.child(1).type.name).toBe('hardBreak')
+      expect(cellParagraph.child(2).text).toBe('Beta')
+    })
+
+    it('disables aggressive link autolink, openOnClick, and linkOnPaste while preserving message mode table support', () => {
+      const editor = createTestEditor(
+        {
+          type: 'doc',
+          content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Visit ' }] }],
+        },
+        { mode: 'message', placeholder: '写下留言…' },
+      )
+
+      const linkExtension = editor.extensionManager.extensions.find((ext) => ext.name === 'link')
+      expect(linkExtension?.options.autolink).toBe(false)
+      expect(linkExtension?.options.openOnClick).toBe(false)
+      expect(linkExtension?.options.linkOnPaste).toBe(false)
+
+      editor.commands.setTextSelection(7)
+      editor.commands.insertContent('https://example.com ')
+      let hasLinkMark = false
+      editor.state.doc.descendants((node) => {
+        if (node.marks.some((mark) => mark.type.name === 'link')) hasLinkMark = true
+      })
+      expect(hasLinkMark).toBe(false)
+
+      expect(editor.schema.nodes.table).toBeDefined()
+      expect(editor.schema.nodes.tableCell).toBeDefined()
+      expect(editor.schema.nodes.rawMarkdownBlock).toBeDefined()
+    })
+  })
+
+  describe('driveImage node', () => {
+    it('accepts full reference/html metadata and never emits empty title="" when title is null or empty', () => {
+      const editor = createTestEditor({
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              {
+                type: 'driveImage',
+                attrs: {
+                  src: './images/chart.png',
+                  alt: '架构图',
+                  title: null,
+                  width: 320,
+                  height: 180,
+                  rawHtmlTag: '<img src="./images/chart.png" width="320" height="180" alt="架构图">',
+                  referenceId: 'chart-ref',
+                  referenceType: 'full',
+                  referenceLabel: 'Chart-Ref',
+                },
+              },
+              {
+                type: 'driveImage',
+                attrs: {
+                  src: 'https://example.com/titled.png',
+                  alt: 'Titled',
+                  title: 'Diagram Title',
+                  width: null,
+                  height: null,
+                  rawHtmlTag: null,
+                  referenceId: null,
+                  referenceType: null,
+                  referenceLabel: null,
+                },
+              },
+              {
+                type: 'driveImage',
+                attrs: {
+                  src: './images/empty-title.png',
+                  alt: 'Empty title',
+                  title: '',
+                },
+              },
+            ],
+          },
+        ],
+      })
+
+      const paragraph = editor.state.doc.child(0)
+      const firstImage = paragraph.child(0)
+      expect(firstImage.type.name).toBe('driveImage')
+      expect(firstImage.attrs).toMatchObject({
+        src: './images/chart.png',
+        alt: '架构图',
+        title: null,
+        width: 320,
+        height: 180,
+        rawHtmlTag: '<img src="./images/chart.png" width="320" height="180" alt="架构图">',
+        referenceId: 'chart-ref',
+        referenceType: 'full',
+        referenceLabel: 'Chart-Ref',
+      })
+
+      const container = renderDocToContainer(editor)
+      const imgs = container.querySelectorAll('img')
+      expect(imgs).toHaveLength(3)
+      expect(imgs[0]?.getAttribute('src')).toBe('./images/chart.png')
+      expect(imgs[0]?.getAttribute('alt')).toBe('架构图')
+      expect(imgs[0]?.getAttribute('width')).toBe('320')
+      expect(imgs[0]?.getAttribute('height')).toBe('180')
+      expect(imgs[0]?.hasAttribute('title')).toBe(false)
+
+      expect(imgs[1]?.getAttribute('title')).toBe('Diagram Title')
+      expect(imgs[1]?.hasAttribute('width')).toBe(false)
+
+      expect(imgs[2]?.hasAttribute('title')).toBe(false)
+      expect(editor.getHTML()).not.toContain('title=""')
+    })
+
+    it('blocks unsafe javascript: and vbscript: image src URIs during HTML parsing and rendering', () => {
+      const editor = createTestEditor(
+        '<p><img src="javascript:alert(1)" alt="bad"><img src="vbscript:msgbox(1)" alt="bad2"><img src="./safe.png" alt="ok"></p>',
+      )
+      const paragraph = editor.state.doc.child(0)
+      expect(paragraph.childCount).toBe(1)
+      expect(paragraph.child(0).type.name).toBe('driveImage')
+      expect(paragraph.child(0).attrs.src).toBe('./safe.png')
+
+      const unsafeEditor = createTestEditor({
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [{ type: 'driveImage', attrs: { src: 'javascript:alert(1)', alt: 'blocked' } }],
+          },
+        ],
+      })
+      const container = renderDocToContainer(unsafeEditor)
+      expect(container.querySelector('img')?.hasAttribute('src')).toBe(false)
+    })
+  })
+
+  describe('atomic passthrough nodes', () => {
+    it('marks rawMarkdownBlock, rawMarkdownInline, htmlCommentBlock, and htmlCommentInline as atom:true with comment exclusion and never injects script DOM', () => {
+      const editor = createTestEditor({
+        type: 'doc',
+        content: [
+          {
+            type: 'rawMarkdownBlock',
+            attrs: {
+              kind: 'html',
+              label: 'HTML 片段',
+              raw: '<details><summary>Info</summary><script>alert(1)</script></details>',
+            },
+          },
+          {
+            type: 'paragraph',
+            content: [
+              { type: 'text', text: 'Before ' },
+              {
+                type: 'rawMarkdownInline',
+                attrs: {
+                  kind: 'html',
+                  raw: '<script>window.__xss=1</script>',
+                },
+              },
+              { type: 'text', text: ' mid ' },
+              {
+                type: 'htmlCommentInline',
+                attrs: { raw: '<!-- inline note -->' },
+              },
+              { type: 'text', text: ' after' },
+            ],
+          },
+          {
+            type: 'htmlCommentBlock',
+            attrs: { raw: '<!-- block note -->' },
+          },
+        ],
+      })
+
+      for (const nodeName of [
+        'rawMarkdownBlock',
+        'rawMarkdownInline',
+        'htmlCommentBlock',
+        'htmlCommentInline',
+      ] as const) {
+        const nodeType = editor.schema.nodes[nodeName]
+        expect(nodeType).toBeDefined()
+        expect(nodeType.spec.atom).toBe(true)
+        expect(nodeType.spec.selectable).toBe(true)
+      }
+
+      const container = renderDocToContainer(editor)
+      expect(container.querySelectorAll('script')).toHaveLength(0)
+
+      const excludedElements = container.querySelectorAll('[data-drive-markdown-comment-excluded="true"]')
+      expect(excludedElements).toHaveLength(4)
+
+      const commentBlock = container.querySelector('[data-drive-html-comment-block="true"]')
+      expect(commentBlock?.getAttribute('data-drive-markdown-comment-excluded')).toBe('true')
+      expect(commentBlock?.hasAttribute('hidden')).toBe(true)
+      expect(commentBlock?.textContent).toBe('')
+
+      const commentInline = container.querySelector('[data-drive-html-comment-inline="true"]')
+      expect(commentInline?.getAttribute('data-drive-markdown-comment-excluded')).toBe('true')
+      expect(commentInline?.hasAttribute('hidden')).toBe(true)
+      expect(commentInline?.textContent).toBe('')
+    })
+
+    it('invokes all optional nodeViews factories when provided', () => {
+      const nodeViews = {
+        codeBlock: vi.fn(() => ({
+          dom: document.createElement('div'),
+          contentDOM: document.createElement('code'),
+        })),
+        driveImage: vi.fn(() => ({ dom: document.createElement('span') })),
+        rawMarkdownBlock: vi.fn(() => ({ dom: document.createElement('div') })),
+        rawMarkdownInline: vi.fn(() => ({ dom: document.createElement('span') })),
+        htmlCommentBlock: vi.fn(() => ({ dom: document.createElement('div') })),
+        htmlCommentInline: vi.fn(() => ({ dom: document.createElement('span') })),
+      }
+      const editor = createTestEditor(
+        {
+          type: 'doc',
+          content: [
+            { type: 'codeBlock', attrs: { language: 'ts' }, content: [{ type: 'text', text: '1' }] },
+            {
+              type: 'paragraph',
+              content: [
+                { type: 'driveImage', attrs: { src: './a.png', alt: 'a' } },
+                { type: 'rawMarkdownInline', attrs: { kind: 'link-reference', raw: '[a][b]' } },
+                { type: 'htmlCommentInline', attrs: { raw: '<!-- x -->' } },
+              ],
+            },
+            { type: 'rawMarkdownBlock', attrs: { kind: 'frontmatter', raw: '---\na: 1\n---' } },
+            { type: 'htmlCommentBlock', attrs: { raw: '<!-- y -->' } },
+          ],
+        },
+        { nodeViews },
+      )
+
+      expect(nodeViews.codeBlock).toHaveBeenCalledTimes(1)
+      expect(nodeViews.driveImage).toHaveBeenCalledTimes(1)
+      expect(nodeViews.rawMarkdownBlock).toHaveBeenCalledTimes(1)
+      expect(nodeViews.rawMarkdownInline).toHaveBeenCalledTimes(1)
+      expect(nodeViews.htmlCommentBlock).toHaveBeenCalledTimes(1)
+      expect(nodeViews.htmlCommentInline).toHaveBeenCalledTimes(1)
+      expect(editor.state.doc.child(0).type.name).toBe('codeBlock')
+    })
+  })
+
+  describe('__sourceMeta global attribute and anti-cloning plugin (Review Focus #1)', () => {
+    it('registers __sourceMeta on all top-level block types without rendering it to DOM', () => {
+      expect(DRIVE_TOP_LEVEL_SOURCE_META_TYPES).toEqual(
+        expect.arrayContaining([
+          'paragraph',
+          'heading',
+          'blockquote',
+          'bulletList',
+          'orderedList',
+          'taskList',
+          'codeBlock',
+          'horizontalRule',
+          'table',
+          'rawMarkdownBlock',
+          'htmlCommentBlock',
+        ]),
+      )
+
+      const meta: DriveSourceMeta = {
+        id: 'top-1',
+        sourceSlice: '# Heading',
+        leadingSeparator: '',
+        initialFingerprint: 'fp-heading',
+      }
+      const editor = createTestEditor({
+        type: 'doc',
+        content: [
+          {
+            type: 'heading',
+            attrs: { level: 1, __sourceMeta: meta },
+            content: [{ type: 'text', text: 'Heading' }],
+          },
+        ],
+      })
+
+      expect(editor.state.doc.child(0).attrs.__sourceMeta).toEqual(meta)
+      const html = editor.getHTML()
+      expect(html).not.toContain('__sourceMeta')
+      expect(html).not.toContain('fp-heading')
+    })
+
+    it('clears __sourceMeta on the newly created block when splitting a paragraph with splitBlock()', () => {
+      const meta: DriveSourceMeta = {
+        id: 'b1',
+        sourceSlice: 'Hello world',
+        leadingSeparator: '',
+        initialFingerprint: 'fp-b1',
+      }
+      const editor = createTestEditor({
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            attrs: { __sourceMeta: meta },
+            content: [{ type: 'text', text: 'Hello world' }],
+          },
+        ],
+      })
+
+      // Place cursor between "Hello " and "world" (pos 1 is start of text)
+      editor.commands.setTextSelection(1 + 'Hello '.length)
+      const didSplit = editor.commands.splitBlock()
+      expect(didSplit).toBe(true)
+
+      expect(editor.state.doc.childCount).toBe(2)
+      const firstBlock = editor.state.doc.child(0)
+      const secondBlock = editor.state.doc.child(1)
+      expect(firstBlock.textContent).toBe('Hello ')
+      expect(secondBlock.textContent).toBe('world')
+
+      expect(secondBlock.attrs.__sourceMeta).toBeNull()
+      expect(firstBlock.attrs.__sourceMeta?.id).not.toBe(secondBlock.attrs.__sourceMeta?.id)
+    })
+
+    it('clears __sourceMeta on the new leading empty paragraph when splitting at offset 0', () => {
+      const meta: DriveSourceMeta = {
+        id: 'b1',
+        sourceSlice: 'Keep me intact',
+        leadingSeparator: '\n\n',
+        initialFingerprint: 'fp-keep',
+      }
+      const editor = createTestEditor({
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            attrs: { __sourceMeta: meta },
+            content: [{ type: 'text', text: 'Keep me intact' }],
+          },
+        ],
+      })
+
+      editor.commands.setTextSelection(1)
+      const didSplit = editor.commands.splitBlock()
+      expect(didSplit).toBe(true)
+
+      expect(editor.state.doc.childCount).toBe(2)
+      expect(editor.state.doc.child(0).textContent).toBe('')
+      expect(editor.state.doc.child(0).attrs.__sourceMeta).toBeNull()
+      expect(editor.state.doc.child(1).textContent).toBe('Keep me intact')
+      expect(editor.state.doc.child(1).attrs.__sourceMeta).toEqual(meta)
+    })
+
+    it('clears __sourceMeta on duplicated copies when pasting or inserting a cloned block after or before original', () => {
+      const meta: DriveSourceMeta = {
+        id: 'b1',
+        sourceSlice: 'Original paragraph',
+        leadingSeparator: '',
+        initialFingerprint: 'fp-orig',
+      }
+      const editor = createTestEditor({
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            attrs: { __sourceMeta: meta },
+            content: [{ type: 'text', text: 'Original paragraph' }],
+          },
+        ],
+      })
+
+      // Simulate pasting a cloned copy after the original block
+      const originalNode = editor.state.doc.child(0)
+      const pasteAfterTr = editor.state.tr.replace(
+        editor.state.doc.content.size,
+        editor.state.doc.content.size,
+        new Slice(originalNode.type.schema.nodes.doc.create(null, [originalNode.copy(originalNode.content)]).content, 0, 0),
+      )
+      editor.view.dispatch(pasteAfterTr)
+
+      expect(editor.state.doc.childCount).toBe(2)
+      expect(editor.state.doc.child(0).attrs.__sourceMeta).toEqual(meta)
+      expect(editor.state.doc.child(1).attrs.__sourceMeta).toBeNull()
+
+      // Now simulate pasting another cloned copy BEFORE the original block
+      const pasteBeforeTr = editor.state.tr.replace(
+        0,
+        0,
+        new Slice(originalNode.type.schema.nodes.doc.create(null, [originalNode.copy(originalNode.content)]).content, 0, 0),
+      )
+      editor.view.dispatch(pasteBeforeTr)
+
+      expect(editor.state.doc.childCount).toBe(3)
+      expect(editor.state.doc.child(0).attrs.__sourceMeta).toBeNull()
+      expect(editor.state.doc.child(1).attrs.__sourceMeta).toEqual(meta)
+      expect(editor.state.doc.child(2).attrs.__sourceMeta).toBeNull()
+    })
+
+    it('clears __sourceMeta if a top-level block is wrapped inside a container and supports clean undo/redo after splitBlock', () => {
+      const meta: DriveSourceMeta = {
+        id: 'b1',
+        sourceSlice: 'Wrapped text',
+        leadingSeparator: '',
+        initialFingerprint: 'fp-wrap',
+      }
+      const editor = createTestEditor({
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            attrs: { __sourceMeta: meta },
+            content: [{ type: 'text', text: 'Wrapped text' }],
+          },
+        ],
+      })
+
+      editor.commands.setTextSelection(1 + 'Wrapped'.length)
+      expect(editor.commands.splitBlock()).toBe(true)
+      expect(editor.state.doc.childCount).toBe(2)
+      expect(editor.state.doc.child(1).attrs.__sourceMeta).toBeNull()
+
+      expect(editor.commands.undo()).toBe(true)
+      expect(editor.state.doc.childCount).toBe(1)
+      expect(editor.state.doc.child(0).textContent).toBe('Wrapped text')
+      expect(editor.state.doc.child(0).attrs.__sourceMeta).toEqual(meta)
+
+      expect(editor.commands.redo()).toBe(true)
+      expect(editor.state.doc.childCount).toBe(2)
+      expect(editor.state.doc.child(1).attrs.__sourceMeta).toBeNull()
+
+      // Undo back to single paragraph, then wrap in blockquote
+      expect(editor.commands.undo()).toBe(true)
+      editor.commands.setTextSelection(1)
+      expect(editor.commands.toggleBlockquote()).toBe(true)
+      const blockquote = editor.state.doc.child(0)
+      expect(blockquote.type.name).toBe('blockquote')
+      expect(blockquote.child(0).attrs.__sourceMeta).toBeNull()
+    })
+
+    it('clears __sourceMeta on split heading blocks and keeps sibling blocks intact', () => {
+      const headingMeta: DriveSourceMeta = {
+        id: 'h1',
+        sourceSlice: '# First Second',
+        leadingSeparator: '',
+        initialFingerprint: 'fp-h1',
+      }
+      const tailMeta: DriveSourceMeta = {
+        id: 'p2',
+        sourceSlice: 'Tail paragraph',
+        leadingSeparator: '\n\n',
+        initialFingerprint: 'fp-p2',
+      }
+      const editor = createTestEditor({
+        type: 'doc',
+        content: [
+          {
+            type: 'heading',
+            attrs: { level: 1, __sourceMeta: headingMeta },
+            content: [{ type: 'text', text: 'First Second' }],
+          },
+          {
+            type: 'paragraph',
+            attrs: { __sourceMeta: tailMeta },
+            content: [{ type: 'text', text: 'Tail paragraph' }],
+          },
+        ],
+      })
+
+      editor.commands.setTextSelection(1 + 'First '.length)
+      expect(editor.commands.splitBlock()).toBe(true)
+
+      expect(editor.state.doc.childCount).toBe(3)
+      expect(editor.state.doc.child(0).attrs.__sourceMeta?.id).toBe('h1')
+      expect(editor.state.doc.child(1).attrs.__sourceMeta).toBeNull()
+      expect(editor.state.doc.child(2).attrs.__sourceMeta).toEqual(tailMeta)
+    })
+  })
+})
