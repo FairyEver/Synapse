@@ -1,7 +1,7 @@
 # Synapse 新一代「对话」（`chat`）架构设计规格
 
 - **日期**：2026-12-10
-- **状态**：Draft（待评审确认后按阶段实施）
+- **状态**：范围已确认（Ready for Phase 1 Implementation Plan）
 - **内部标识 / Namespace**：`chat`（System App ID: `chat`、Service ID: `core.chat`、DataRepository 前缀: `chat.*`、IPC 前缀: `app.chat.*`）
 - **界面显示名**：新功能显示为 **「对话」**；既有 `agent` 仅将界面显示名调整为 **「旧版对话」**（ID、数据、逻辑、外部入口全部不动）
 
@@ -44,7 +44,7 @@
 | **界面显示名 / 窗口标题** | **「对话」** | **「旧版对话」**（仅改显示文案） |
 | **Dock 位置** | 新增系统应用，支持默认固定或紧邻主工作区入口 | 保留原有入口与全部旧历史对话 |
 | **ServiceRegistry ID** | `core.chat` | `core.agent-runtime`（不变） |
-| **DataRepository 命名空间** | `chat.threads` / `chat.events` / `chat.receipts` / `chat.checkpoints` / `chat.pending_interactions` | `conversations` / `agent.*`（不变） |
+| **DataRepository 命名空间** | `chat.threads` / `chat.events` / `chat.receipts` / `chat.checkpoints` / `chat.pending_interactions` / `chat.drafts` | `conversations` / `agent.*`（不变） |
 | **IPC / Preload** | `app.chat.<resource>.<action>` → `window.synapse.chat.<resource>.<action>()` | 原有 `app.agent.*`（不变） |
 | **共享底座复用** | 复用 `resolveBundledClaudeExecutable()`、`ProviderService`、`Project` 目录、`git-client`、`SynapseToolRouter` / `/mcp`、云端 `live-connection` | 同左 |
 
@@ -121,6 +121,10 @@ flowchart TB
    - **第三方 Anthropic-compatible 端点**（如百炼、DeepSeek、OpenRouter 等）：沿用 Synapse 已验证的 `SynapseToolRouter` 策略（仅暴露 `search` + `invoke` 两个路由工具，将工具名与参数投影回前端事件和权限审批），防止第三方模型因 MCP schema 过多触发报错或上下文爆炸。
 5. **Hooks 内严禁同步发控制请求**：任何在 SDK Hook 回调中需要触发后续控制指令（如模型切换同步）的操作，必须通过 `setImmediate` 异步调度，防止阻塞 CLI 单控制通道造成死锁。
 6. **不调用 `query.supportedModels()`**：防止在工作目录生成垃圾 `.jsonl` 会话文件；模型列表来自 Synapse 自身的 `ProviderService` + 模型能力目录。
+7. **Skill 生态沿用 `CC/Synapse` 并支持热刷新**：
+   - 继续使用默认 `~/.claude`（`settingSources: ["user", "project", "local"]` + `skills: "all"`），用户通过安装器选择 **`CC/Synapse`** 安装的全局（`~/.claude/skills/`）与项目（`{project}/.claude/skills/`）Skill 在新「对话」（`chat`）中天然自动生效，同时沿用暂存安装目录过滤（忽略 `.synapse-install-dir-*`）。
+   - 安装/卸载 Skill 后，若某个已打开的 `chat` 线程当前处于空闲，静默关闭其旧 `query()` 句柄；下一轮自动以 `resume: sdkSessionId` 拉起新进程加载最新 Skill（不打断运行中回合、不丢上下文）。
+8. **单线程 MCP 禁用策略**：线程配置支持 `disabledMcpServers?: string[]`（不修改用户 `~/.claude.json`），通过原生 `settings.deniedMcpServers` 生效；修改后在空闲边界重建 `query()`。
 
 ### 4.3 全量控制面与交互机制（对标 T3 Code）
 
@@ -153,7 +157,8 @@ Desktop Renderer、Electron Main、`server/src/chat-relay/`、未来 Web 端与�
 - `chat.turn.interrupt`：`{ threadId, turnId, cancelQueued?: boolean }`
 - `chat.turn.force_stop`：`{ threadId, turnId }`（仅优雅停止超时后可用）
 - `chat.task.stop`：`{ threadId, taskId }`
-- `chat.config.update`：`{ threadId, providerId?, modelTier?, permissionMode?, effort?, fastMode? }`
+- `chat.config.update`：`{ threadId, providerId?, modelTier?, permissionMode?, effort?, fastMode?, disabledMcpServers? }`
+- `chat.draft.get` / `chat.draft.save` / `chat.draft.clear`：`{ threadId, text, attachmentIds }`（切换线程与重启后保留未发送草稿）
 - `chat.interaction.respond`：`{ threadId, turnId, requestId, decision }`（统一承接工具审批、`AskUserQuestion` 回答、计划卡片批准/打回）
 - `chat.checkpoint.list` / `chat.checkpoint.diff` / `chat.checkpoint.prepare_rewind` / `chat.checkpoint.confirm_rewind`
 
@@ -170,11 +175,12 @@ Desktop Renderer、Electron Main、`server/src/chat-relay/`、未来 Web 端与�
 
 | Namespace | 主键 | 关键字段 | 说明 |
 |---|---|---|---|
-| `chat.threads` | `threadId` | `projectId`, `title`, `cwd`, `workspaceMode` (`"project-root"` \| `"worktree"`), `worktreePath?`, `sdkSessionId?`, `providerId`, `modelTier`, `modelId?`, `permissionMode`, `effort`, `fastMode`, `status` (`idle`\|`running`\|`waiting_interaction`\|`interrupted`\|`error`), `lastSeq`, `messageCount`, `contextUsage?`, `archived`, `createdAt`, `updatedAt` | 线程投影与元数据权威源 |
+| `chat.threads` | `threadId` | `projectId`, `title`, `cwd`, `workspaceMode` (`"project-root"` \| `"worktree"`), `worktreePath?`, `sdkSessionId?`, `providerId`, `modelTier`, `modelId?`, `permissionMode`, `effort`, `fastMode`, `disabledMcpServers?`, `status` (`idle`\|`running`\|`waiting_interaction`\|`interrupted`\|`error`), `lastSeq`, `messageCount`, `contextUsage?`, `archived`, `createdAt`, `updatedAt` | 线程投影与元数据权威源 |
 | `chat.events` | `${threadId}:${seq}` | `threadId`, `seq`, `turnId`, `kind`, `payload`（脱敏且有界，大正文/大 Diff 存受控内容引用）, `createdAt` | 不可变顺序事件日志，支撑分页历史与 `lastSeq` 差量补拉 |
 | `chat.receipts` | `${threadId}:${clientRequestId}` | `threadId`, `clientRequestId`, `command`, `payloadHash`, `resultSeq`, `expiresAt` | 弱网/小程序幂等去重回执（TTL 24 小时自动清理） |
 | `chat.pending_interactions` | `${threadId}:${requestId}` | `threadId`, `turnId`, `requestId`, `kind` (`permission`\|`ask_user_question`\|`plan_review`), `toolUseId?`, `summary`, `schemaOrPlan`, `status` (`pending`\|`resolved`\|`cancelled`), `resolvedBy?` | 断线恢复弹窗与多端互斥同步 |
 | `chat.checkpoints` | `${threadId}:${checkpointId}` | `threadId`, `turnId`, `sdkUserMessageUuid?`, `backend` (`git-ref`\|`sdk-rewind`), `gitRef?`, `baseCommit?`, `filesSummary[]`, `status` (`capturing`\|`available`\|`superseded`\|`rewound`\|`partial`), `createdAt` | 每轮文件快照索引 |
+| `chat.drafts` | `threadId` | `threadId`, `text`, `attachmentIds[]`, `updatedAt` | 线程输入草稿与暂存附件索引 |
 
 ---
 
@@ -223,7 +229,17 @@ Desktop Renderer、Electron Main、`server/src/chat-relay/`、未来 Web 端与�
   - **中栏（主对话流 + 底部 Composer）**：
     - 虚拟滚动消息流：Markdown 正文、可折叠思考摘要、按 `toolUseId` 聚合的工具卡片（行内 Diff 预览）、Subagent 子任务进度条、持久化 Plan 审阅卡片、`AskUserQuestion` 多题表单卡片、内联权限审批条；
     - 底部 Composer：模型/供应商选择器、权限模式切换、Effort/FastMode 档位切换、上下文占用与 Prompt Cache 提示、运行中发送自动切换为「纠偏（排队至下一步）」按钮与优雅停止按钮。
-  - **右栏（按需折叠的变更/检查点抽屉）**：展示当前线程各回合的隐藏 Git Ref 检查点、文件改动列表、单文件 Diff 预览与两阶段一键撤销。
+  - **右栏（按需折叠的变更/检查点抽屉）**：展示当前线程各回合的隐藏 Git Ref 检查点、文件改动列表、单文件 Diff 预览、两阶段一键撤销，以及快捷 Git 提交入口。
+
+### 8.2 纳入 V1 的 7 项桌面实用外围体验（零污染核心状态机）
+以下能力全部作为薄外围适配器/UI 组件挂载在 `chat` 之上，不侵入 `chat-orchestrator` 状态机，也不破坏远程协议纯粹性：
+1. **图片 / 文件 / 文件夹拖放与附件暂存**：复用主进程受控暂存目录与有序 `attachmentId` 契约（Renderer/历史/日志绝不保存原始字节、Base64 或受控绝对路径；仅用户显式选择的文件夹授予精确 `additionalDirectories` 并在批次结束后轮换回收）。
+2. **斜杠命令（`/`）与快捷输入 / 知识库菜单**：输入框支持 `/` 检索 `CC/Synapse` 已安装的全局/项目 Skills、Commands 与插件命令；集成快捷输入（`quick-input`）与知识库（`knowledge-base`）快捷插入入口。
+3. **消息内本地路径引用操作**：助手正文中的本地文件路径引用（含行列号）在桌面端支持点击默认打开或在文件管理器中定位（复用既有路径安全校验；远程 Web/小程序端降级为只读展示，不触发电脑文件管理器打开）。
+4. **对话长图分享与脱敏诊断导出**：支持在桌面端将选中回合生成长图复制到剪贴板或保存到指定路径，以及导出结构化脱敏诊断 JSON 包（与老版不同，不注册外部 MCP 分享控制工具）。
+5. **单线程独立弹出窗口**：任意线程支持弹出独立桌面窗口，主窗口与独立窗口作为平等订阅者共享同一 `seq` 事件流，实时同步、无状态分叉。
+6. **会话内快捷 Git 提交弹窗与操作菜单**：在变更抽屉/顶栏提供复用 `git-client` 的快捷状态查看与提交弹窗（仅桌面端可用，远程端只读查看改动）。
+7. **输入草稿持久化与单线程 MCP 开关**：未发送的输入正文与暂存附件引用实时持久化到 `chat.drafts`；Composer/线程设置中支持按线程临时禁用指定 MCP Server（写入 `thread.disabledMcpServers`，不改用户全局配置）。
 
 ---
 
@@ -245,10 +261,11 @@ Desktop Renderer、Electron Main、`server/src/chat-relay/`、未来 Web 端与�
 2. **主进程核心实现（`desktop/electron/services/chat/`）**：
    - 实现 `chat-store.ts`、`chat-orchestrator.ts`、`chat-claude-engine.ts`（含默认 Synapse MCP 接入与第三方 `SynapseToolRouter` 选路）、`chat-checkpoint-service.ts`（隐藏 Git Ref + `rewindFiles` 兜底）及 `desktop/electron/modules/chat/ipc.ts`。
 3. **桌面端 UI（`desktop/src/modules/chat/`）**：
-   - 实现三栏工作台、完整流式/思考/工具/Subagent/Plan/问答/审批卡片、在线控制栏与检查点回滚抽屉。
+   - 实现三栏工作台、完整流式/思考/工具/Subagent/Plan/问答/审批卡片、在线控制栏与检查点回滚抽屉；
+   - 集成 V1 确认的 7 项桌面实用外围体验：图片/文件/文件夹附件暂存、`/` 斜杠与快捷输入/知识库菜单、本地路径引用点击打开/定位、长图分享与脱敏诊断导出、单线程独立窗口、快捷 Git 提交弹窗、草稿持久化与单线程 MCP 开关。
 4. **Phase 1 验收门禁**：
    - `pnpm --filter @synapse/desktop run check:hard-constraints` 通过；
-   - `chat` 专项单测全绿（幂等去重、`seq` 重放、`ExitPlanMode` 捕获即停、`PreToolUse` 兜底 `AskUserQuestion`、`priority: "next"` 纠偏、隐藏 Git Ref 回滚与非 Git 兜底、脱敏回归）；
+   - `chat` 专项单测全绿（幂等去重、`seq` 重放、`ExitPlanMode` 捕获即停、`PreToolUse` 兜底 `AskUserQuestion`、`priority: "next"` 纠偏、隐藏 Git Ref 回滚与非 Git 兜底、附件暂存与路径脱敏、Skill 安装热刷新、单线程 MCP 禁用、脱敏回归）；
    - 老 `agent` 全部既有测试全绿，确认旧对话可读可续聊、零破坏；
    - 同步更新 `docs/agents/capability-registry.md` 与 `RELEASE_NOTES_PENDING.md`。
 
