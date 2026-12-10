@@ -6,9 +6,13 @@ import remarkParse from 'remark-parse'
 import remarkStringify from 'remark-stringify'
 import { unified } from 'unified'
 import {
+  parseDriveImageDecoding,
+  parseDriveImageLoading,
   parsePositiveImageDimension,
   sanitizeDriveImageSrc,
   type DriveImageAttributes,
+  type DriveImageDecoding,
+  type DriveImageLoading,
   type DriveImageReferenceType,
   type DriveSourceMeta,
   type DriveTableTextAlign,
@@ -74,6 +78,8 @@ type ParsedSafeImage = {
   readonly title: string | null
   readonly width: number | null
   readonly height: number | null
+  readonly loading: DriveImageLoading
+  readonly decoding: DriveImageDecoding
 }
 
 type StringifySafeConfig = {
@@ -95,8 +101,8 @@ type StringifyState = {
 const SINGLE_HTML_COMMENT_RE = /^\s*<!--(?:(?!-->)[\s\S])*-->\s*$/u
 const LINE_BREAK_HTML_RE = /^<br\s*\/?>$/iu
 const SINGLE_IMG_TAG_SHAPE_RE = /^\s*<img(?=\s|\/?>)(?:[^"'<>]|"[^"]*"|'[^']*')*\/?>\s*$/iu
-const STANDALONE_IMG_BODY_RE = /^\s*<img(?=\s|\/?>)((?:[^"'<>]|"[^"]*"|'[^']*')*)\/?>\s*$/iu
-const IMG_ATTR_STEP_RE = /^([a-zA-Z][a-zA-Z0-9:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/u
+const STANDALONE_IMG_BODY_RE = /^\s*<img(?=\s|\/?>)((?:[^"'<>]|"[^"]*"|'[^']*')*)>\s*$/iu
+const IMG_ATTR_STEP_RE = /^([a-zA-Z][a-zA-Z0-9:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/]+))/u
 const UNSAFE_URI_SCHEME_RE = /^(?:javascript:|vbscript:|data:text\/)/iu
 const CLOSING_HTML_TAG_RE = /^<\/[a-zA-Z][a-zA-Z0-9-]*\s*>$/u
 const HTML_PI_TAG_RE = /^<\?(?:(?!\?>)[\s\S])*\?>$/u
@@ -112,7 +118,7 @@ const MARKDOWN_PUNCTUATION_ESCAPE_RE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]
 const INLINE_CODE_OPEN_TAG_RE = /^<code>$/iu
 const INLINE_CODE_CLOSE_TAG_RE = /^<\/code>$/iu
 
-const ALLOWED_IMG_ATTRIBUTES = new Set(['src', 'alt', 'title', 'width', 'height'])
+const ALLOWED_IMG_ATTRIBUTES = new Set(['src', 'alt', 'title', 'width', 'height', 'loading', 'decoding'])
 
 /**
  * CommonMark HTML block Rule 1 (raw containers) and Rule 6 (block elements) tag names
@@ -266,7 +272,9 @@ function parsePureSafeImgTag(rawHtml: string): ParsedSafeImage | null {
   const tagMatch = STANDALONE_IMG_BODY_RE.exec(rawHtml)
   if (!tagMatch) return null
 
-  const body = tagMatch[1] ?? ''
+  const rawBody = tagMatch[1] ?? ''
+  // Strip a single XHTML self-closing `/` immediately preceding `>` without touching `/` inside quoted values.
+  const body = rawBody.endsWith('/') ? rawBody.slice(0, -1) : rawBody
   const attributes = new Map<string, string>()
   let cursor = 0
 
@@ -287,7 +295,11 @@ function parsePureSafeImgTag(rawHtml: string): ParsedSafeImage | null {
     if (!ALLOWED_IMG_ATTRIBUTES.has(attrName) || attributes.has(attrName)) {
       return null
     }
-    const rawAttrVal = attrMatch[2] ?? attrMatch[3] ?? ''
+    // Keep `src` strictly quoted to stay aligned with server-side Markdown preview parsing.
+    if (attrName === 'src' && attrMatch[4] !== undefined) {
+      return null
+    }
+    const rawAttrVal = attrMatch[2] ?? attrMatch[3] ?? attrMatch[4] ?? ''
     attributes.set(attrName, decodeBasicHtmlEntities(rawAttrVal))
     cursor += attrMatch[0].length
   }
@@ -305,6 +317,14 @@ function parsePureSafeImgTag(rawHtml: string): ParsedSafeImage | null {
   const height = parsePositiveIntAttr('height')
   if (width === 'invalid' || height === 'invalid') return null
 
+  const loading: DriveImageLoading | 'invalid' = attributes.has('loading')
+    ? (parseDriveImageLoading(attributes.get('loading')) ?? 'invalid')
+    : null
+  const decoding: DriveImageDecoding | 'invalid' = attributes.has('decoding')
+    ? (parseDriveImageDecoding(attributes.get('decoding')) ?? 'invalid')
+    : null
+  if (loading === 'invalid' || decoding === 'invalid') return null
+
   const rawTitle = attributes.get('title')
   return {
     src,
@@ -312,6 +332,8 @@ function parsePureSafeImgTag(rawHtml: string): ParsedSafeImage | null {
     title: rawTitle && rawTitle.length > 0 ? rawTitle : null,
     width,
     height,
+    loading,
+    decoding,
   }
 }
 
@@ -692,6 +714,8 @@ function convertInlineHtmlNode(
             title: safeImg.title,
             width: safeImg.width,
             height: safeImg.height,
+            loading: safeImg.loading,
+            decoding: safeImg.decoding,
             rawHtmlTag: raw,
             referenceId: null,
             referenceType: null,
@@ -942,6 +966,8 @@ function convertInlineNodes(
               title: typeof node.title === 'string' && node.title.length > 0 ? node.title : null,
               width: null,
               height: null,
+              loading: null,
+              decoding: null,
               rawHtmlTag: null,
               referenceId: null,
               referenceType: null,
@@ -970,6 +996,8 @@ function convertInlineNodes(
                 title: def.title,
                 width: null,
                 height: null,
+                loading: null,
+                decoding: null,
                 rawHtmlTag: null,
                 referenceId: identifier,
                 referenceType: refType,
@@ -1498,6 +1526,14 @@ function formatSafeImgTag(attrs: Record<string, unknown>, insideTableCell = fals
       parts.push(`${dim}="${String(normalized)}"`)
     }
   }
+  const loading = parseDriveImageLoading(attrs.loading)
+  if (loading !== null) {
+    parts.push(`loading="${loading}"`)
+  }
+  const decoding = parseDriveImageDecoding(attrs.decoding)
+  if (decoding !== null) {
+    parts.push(`decoding="${decoding}"`)
+  }
   return `<img ${parts.join(' ')}>`
 }
 
@@ -1508,6 +1544,8 @@ function driveImageToMdast(node: ProseMirrorNode, insideTableCell = false): Mdas
   const title = typeof attrs.title === 'string' && attrs.title.length > 0 ? attrs.title : null
   const width = parsePositiveImageDimension(attrs.width)
   const height = parsePositiveImageDimension(attrs.height)
+  const loading = parseDriveImageLoading(attrs.loading)
+  const decoding = parseDriveImageDecoding(attrs.decoding)
 
   if (typeof attrs.rawHtmlTag === 'string' && attrs.rawHtmlTag.length > 0) {
     const parsedOriginal = parsePureSafeImgTag(attrs.rawHtmlTag)
@@ -1518,6 +1556,8 @@ function driveImageToMdast(node: ProseMirrorNode, insideTableCell = false): Mdas
       && parsedOriginal.title === title
       && parsedOriginal.width === width
       && parsedOriginal.height === height
+      && parsedOriginal.loading === loading
+      && parsedOriginal.decoding === decoding
     ) {
       const safeRawHtml = insideTableCell && attrs.rawHtmlTag.includes('|')
         ? attrs.rawHtmlTag.replaceAll('|', '&#124;')
@@ -1526,7 +1566,7 @@ function driveImageToMdast(node: ProseMirrorNode, insideTableCell = false): Mdas
     }
   }
 
-  if (width !== null || height !== null) {
+  if (width !== null || height !== null || loading !== null || decoding !== null) {
     return { type: 'html', value: formatSafeImgTag(attrs, insideTableCell) }
   }
 

@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createDriveTipTapExtensions,
   DRIVE_TOP_LEVEL_SOURCE_META_TYPES,
+  parseDriveImageDecoding,
+  parseDriveImageLoading,
   parsePositiveImageDimension,
   replaceEditorDocWithResetHistory,
   sanitizeDriveImageSrc,
@@ -425,6 +427,34 @@ describe('tiptap-schema-extensions', () => {
       expect(paragraph.child(1).attrs.width).toBeNull()
       expect(paragraph.child(1).attrs.height).toBe(180)
       expect(paragraph.child(2).attrs.width).toBeNull()
+    })
+
+    it('normalizes valid loading/decoding attributes and rejects deprecated or invalid values', () => {
+      expect(parseDriveImageLoading('lazy')).toBe('lazy')
+      expect(parseDriveImageLoading(' EAGER ')).toBe('eager')
+      expect(parseDriveImageLoading('auto')).toBeNull()
+      expect(parseDriveImageLoading('invalid')).toBeNull()
+
+      expect(parseDriveImageDecoding('async')).toBe('async')
+      expect(parseDriveImageDecoding('SYNC')).toBe('sync')
+      expect(parseDriveImageDecoding('auto')).toBe('auto')
+      expect(parseDriveImageDecoding('invalid')).toBeNull()
+
+      const editor = createTestEditor(
+        '<p><img src="./a.png" loading="lazy" decoding="async"><img src="./b.png" loading="auto" decoding="bad"></p>',
+      )
+      const paragraph = editor.state.doc.child(0)
+      expect(paragraph.child(0).attrs.loading).toBe('lazy')
+      expect(paragraph.child(0).attrs.decoding).toBe('async')
+      expect(paragraph.child(1).attrs.loading).toBeNull()
+      expect(paragraph.child(1).attrs.decoding).toBeNull()
+
+      const container = renderDocToContainer(editor)
+      const imgs = container.querySelectorAll('img')
+      expect(imgs[0]?.getAttribute('loading')).toBe('lazy')
+      expect(imgs[0]?.getAttribute('decoding')).toBe('async')
+      expect(imgs[1]?.hasAttribute('loading')).toBe(false)
+      expect(imgs[1]?.hasAttribute('decoding')).toBe(false)
     })
   })
 

@@ -337,6 +337,99 @@ describe('tiptap-markdown-codec', () => {
       })
       expect(exported).toBe('图示：<img src="./a.png" width="120" alt="图">（完）')
     })
+
+    it('parses self-closing <img ... /> tags with loading/decoding/unquoted attrs into driveImage and round-trips losslessly', () => {
+      const selfClosingWithSpace = '<img src="https://synapse.d2.pub/files/asset_1P4tx0y6qerG62mrBi1Bd00AsC6X7Uyx" width="1000" />'
+      const parsedStandalone = parseMarkdownToTipTapDoc(selfClosingWithSpace, schema)
+      parsedStandalone.doc.check()
+      const standaloneImg = parsedStandalone.doc.child(0).child(0)
+      expect(standaloneImg.type.name).toBe('driveImage')
+      expect(standaloneImg.attrs.src).toBe('https://synapse.d2.pub/files/asset_1P4tx0y6qerG62mrBi1Bd00AsC6X7Uyx')
+      expect(standaloneImg.attrs.width).toBe(1000)
+      expect(standaloneImg.attrs.rawHtmlTag).toBe(selfClosingWithSpace)
+
+      const selfClosingCompact = '<img src="https://example.com/a/" width="640"/>'
+      const parsedCompact = parseMarkdownToTipTapDoc(selfClosingCompact, schema)
+      parsedCompact.doc.check()
+      const compactImg = parsedCompact.doc.child(0).child(0)
+      expect(compactImg.type.name).toBe('driveImage')
+      expect(compactImg.attrs.src).toBe('https://example.com/a/')
+      expect(compactImg.attrs.width).toBe(640)
+      expect(compactImg.attrs.rawHtmlTag).toBe(selfClosingCompact)
+
+      const loadingAndDecoding = '<img src="https://example.com/lazy.png" width=800 loading="LAZY" decoding="async" />'
+      const parsedLoading = parseMarkdownToTipTapDoc(`说明：${loadingAndDecoding}`, schema)
+      parsedLoading.doc.check()
+      const loadingImg = parsedLoading.doc.child(0).child(1)
+      expect(loadingImg.type.name).toBe('driveImage')
+      expect(loadingImg.attrs.width).toBe(800)
+      expect(loadingImg.attrs.loading).toBe('lazy')
+      expect(loadingImg.attrs.decoding).toBe('async')
+      expect(loadingImg.attrs.rawHtmlTag).toBe(loadingAndDecoding)
+
+      const editor = createEditor(parsedLoading.doc.toJSON())
+      editor.commands.insertContentAt(editor.state.doc.child(0).nodeSize - 1, '。')
+      expect(
+        serializeTipTapDocToMarkdown(editor.state.doc, parsedLoading.context, { docChanged: true }),
+      ).toBe(`说明：${loadingAndDecoding}。`)
+
+      const multilineTag = '<img\n  src="https://example.com/multi.png"\n  width="500"\n  loading="eager"\n/>'
+      const parsedMultiline = parseMarkdownToTipTapDoc(multilineTag, schema)
+      parsedMultiline.doc.check()
+      const multilineImg = parsedMultiline.doc.child(0).child(0)
+      expect(multilineImg.type.name).toBe('driveImage')
+      expect(multilineImg.attrs.src).toBe('https://example.com/multi.png')
+      expect(multilineImg.attrs.width).toBe(500)
+      expect(multilineImg.attrs.loading).toBe('eager')
+
+      // Serialize loading/decoding when driveImage is newly created without rawHtmlTag
+      const emptyCtx = parseMarkdownToTipTapDoc('', schema).context
+      const createdEditor = createEditor({
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              {
+                type: 'driveImage',
+                attrs: {
+                  src: 'https://example.com/created.png',
+                  alt: '懒加载图',
+                  loading: 'lazy',
+                  decoding: 'async',
+                },
+              },
+            ],
+          },
+        ],
+      })
+      expect(
+        serializeTipTapDocToMarkdown(createdEditor.state.doc, emptyCtx, { docChanged: true }),
+      ).toBe('<img src="https://example.com/created.png" alt="懒加载图" loading="lazy" decoding="async">')
+
+      // Invalid/deprecated loading/decoding values or unquoted src degrade to rawMarkdownInline
+      for (const degraded of [
+        '<img src="https://example.com/a.png" loading="auto" />',
+        '<img src="https://example.com/a.png" loading="unknown" />',
+        '<img src="https://example.com/a.png" decoding="invalid" />',
+        '<img src=a.png width="100" />',
+      ]) {
+        const parsedDegraded = parseMarkdownToTipTapDoc(degraded, schema)
+        parsedDegraded.doc.check()
+        expect(parsedDegraded.doc.child(0).child(0).type.name).toBe('rawMarkdownInline')
+        expect(parsedDegraded.doc.child(0).child(0).attrs.raw).toBe(degraded)
+      }
+
+      // Malformed double-slash or unquoted path src is never promoted to driveImage
+      for (const nonImage of [
+        '<img src="https://example.com/a.png" //>',
+        '<img src=./a.png width="100" />',
+      ]) {
+        const parsedNonImage = parseMarkdownToTipTapDoc(nonImage, schema)
+        parsedNonImage.doc.check()
+        expect(parsedNonImage.doc.child(0).child(0).type.name).not.toBe('driveImage')
+      }
+    })
   })
 
   describe('ragged tables and <br> in cells', () => {

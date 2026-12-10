@@ -349,6 +349,8 @@ describe('tiptap-node-views', () => {
                   title: null,
                   width: 320,
                   height: 180,
+                  loading: 'lazy',
+                  decoding: 'async',
                 },
               },
               {
@@ -373,6 +375,8 @@ describe('tiptap-node-views', () => {
     expect(imgs[0]?.getAttribute('alt')).toBe('架构图')
     expect(imgs[0]?.getAttribute('width')).toBe('320')
     expect(imgs[0]?.getAttribute('height')).toBe('180')
+    expect(imgs[0]?.getAttribute('loading')).toBe('lazy')
+    expect(imgs[0]?.getAttribute('decoding')).toBe('async')
     expect(imgs[0]?.hasAttribute('title')).toBe(false)
 
     // Persisted node attribute remains relative

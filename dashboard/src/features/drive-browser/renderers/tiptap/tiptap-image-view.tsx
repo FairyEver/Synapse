@@ -4,6 +4,10 @@ import { NodeViewWrapper, type Editor, type NodeViewProps } from '@tiptap/react'
 import { ImageOff } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useDriveTipTapEditorContext } from './tiptap-editor-context'
+import {
+  parseDriveImageDecoding,
+  parseDriveImageLoading,
+} from './tiptap-schema-extensions'
 
 const UNSAFE_IMAGE_SCHEME_RE = /^(?:javascript|vbscript|data|blob):/iu
 const UNSAFE_RESOLVED_PREVIEW_SCHEME_RE = /^(?:javascript|vbscript|blob|data:(?!image\/))/iu
@@ -94,6 +98,8 @@ export function DriveImageView({ editor, getPos, node, selected }: NodeViewProps
       : undefined
   const width = resolveImageDimension(node.attrs.width)
   const height = resolveImageDimension(node.attrs.height)
+  const loading = parseDriveImageLoading(node.attrs.loading)
+  const decoding = parseDriveImageDecoding(node.attrs.decoding)
 
   const hasLoadError = displaySrc.length === 0 || failedSrc === displaySrc
 
@@ -116,6 +122,8 @@ export function DriveImageView({ editor, getPos, node, selected }: NodeViewProps
           {...(title ? { title } : {})}
           {...(width !== undefined ? { width } : {})}
           {...(height !== undefined ? { height } : {})}
+          {...(loading ? { loading } : {})}
+          {...(decoding ? { decoding } : {})}
           hidden={hasLoadError || undefined}
           aria-hidden={hasLoadError ? 'true' : undefined}
           draggable={false}

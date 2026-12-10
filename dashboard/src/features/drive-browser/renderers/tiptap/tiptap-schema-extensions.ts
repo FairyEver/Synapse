@@ -104,12 +104,18 @@ export type DriveTableTextAlign = 'left' | 'center' | 'right' | null
 
 export type DriveImageReferenceType = 'shortcut' | 'collapsed' | 'full' | null
 
+export type DriveImageLoading = 'lazy' | 'eager' | null
+
+export type DriveImageDecoding = 'async' | 'sync' | 'auto' | null
+
 export type DriveImageAttributes = {
   readonly src: string
   readonly alt?: string | null
   readonly title?: string | null
   readonly width?: number | string | null
   readonly height?: number | string | null
+  readonly loading?: DriveImageLoading
+  readonly decoding?: DriveImageDecoding
   readonly rawHtmlTag?: string | null
   readonly referenceId?: string | null
   readonly referenceType?: DriveImageReferenceType
@@ -198,6 +204,27 @@ export function parsePositiveImageDimension(value: unknown): number | null {
     const parsed = Number.parseInt(trimmed, 10)
     return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null
   }
+  return null
+}
+
+/**
+ * Normalizes the standard HTML `<img loading>` attribute, accepting only `'lazy'`
+ * and `'eager'` (rejecting the deprecated `'auto'` value and arbitrary strings).
+ */
+export function parseDriveImageLoading(value: unknown): DriveImageLoading {
+  if (typeof value !== 'string') return null
+  const normalized = value.trim().toLowerCase()
+  if (normalized === 'lazy' || normalized === 'eager') return normalized
+  return null
+}
+
+/**
+ * Normalizes the standard HTML `<img decoding>` attribute (`'async' | 'sync' | 'auto'`).
+ */
+export function parseDriveImageDecoding(value: unknown): DriveImageDecoding {
+  if (typeof value !== 'string') return null
+  const normalized = value.trim().toLowerCase()
+  if (normalized === 'async' || normalized === 'sync' || normalized === 'auto') return normalized
   return null
 }
 
@@ -403,6 +430,22 @@ const DriveImageExtension = Image.extend<DriveImageOptions>({
         default: null as number | string | null,
         parseHTML: (element: HTMLElement) => parseImageDimensionAttr(element.getAttribute('height')),
         renderHTML: (attributes: Record<string, unknown>) => formatImageDimensionAttr('height', attributes.height),
+      },
+      loading: {
+        default: null as DriveImageLoading,
+        parseHTML: (element: HTMLElement) => parseDriveImageLoading(element.getAttribute('loading')),
+        renderHTML: (attributes: Record<string, unknown>) => {
+          const loading = parseDriveImageLoading(attributes.loading)
+          return loading ? { loading } : {}
+        },
+      },
+      decoding: {
+        default: null as DriveImageDecoding,
+        parseHTML: (element: HTMLElement) => parseDriveImageDecoding(element.getAttribute('decoding')),
+        renderHTML: (attributes: Record<string, unknown>) => {
+          const decoding = parseDriveImageDecoding(attributes.decoding)
+          return decoding ? { decoding } : {}
+        },
       },
       rawHtmlTag: {
         default: null as string | null,

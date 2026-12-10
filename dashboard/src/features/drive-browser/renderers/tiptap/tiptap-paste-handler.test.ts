@@ -646,6 +646,31 @@ describe('tiptap-paste-handler', () => {
       expect(editor.getHTML()).not.toContain('blob:')
       expect(editor.getHTML()).not.toContain('data:')
     })
+
+    it('parses pasted plain-text self-closing <img ... /> with width and loading="lazy" as driveImage', () => {
+      const uploadImage = vi.fn(async () => '/object/unused')
+      const onError = vi.fn()
+      const { editor } = createEditorHarness({ uploadImage, onError })
+
+      dispatchPaste(editor, {
+        text: '<img src="https://synapse.d2.pub/files/asset_1P4tx0y6qerG62mrBi1Bd00AsC6X7Uyx" width="1000" loading="lazy" />',
+        items: [createClipboardItem('text/plain', null)],
+      })
+
+      const imageNodes: Array<Record<string, unknown>> = []
+      editor.state.doc.descendants((node) => {
+        if (node.type.name === 'driveImage') {
+          imageNodes.push({ ...node.attrs })
+        }
+      })
+      expect(imageNodes).toHaveLength(1)
+      expect(imageNodes[0]).toMatchObject({
+        src: 'https://synapse.d2.pub/files/asset_1P4tx0y6qerG62mrBi1Bd00AsC6X7Uyx',
+        width: 1000,
+        loading: 'lazy',
+      })
+      expect(onError).not.toHaveBeenCalled()
+    })
   })
 
   describe('Batch B fixes: clipboard filtering, pre-checks, single DOMParser, localized cleanup & source-mode completion', () => {
