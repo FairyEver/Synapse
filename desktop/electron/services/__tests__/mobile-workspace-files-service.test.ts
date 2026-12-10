@@ -28,7 +28,7 @@ const services: MobileWorkspaceFilesService[] = []
 const owner = { accountUserId: "account-1", desktopClientInstanceId: "desktop-1", mobileClientInstanceId: "phone-1" }
 let sequence = 0
 const base = () => ({ v: 1 as const, intentId: `file-request-${++sequence}`, kind: "workspaceFiles" as const, filesVersion: 1 as const, sessionId: "session-1" })
-afterEach(async () => { services.splice(0).forEach(service => service.dispose()); resetGitCommandSecurityForTests(); vi.restoreAllMocks(); vi.mocked(open).mockImplementation(originalOpen); vi.mocked(open).mockClear(); vi.useRealTimers(); await Promise.all(temporary.splice(0).map(root => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))) })
+afterEach(async () => { services.splice(0).forEach(service => service.dispose()); resetGitCommandSecurityForTests(); vi.restoreAllMocks(); vi.mocked(open).mockImplementation(originalOpen); vi.mocked(open).mockClear(); vi.useRealTimers(); await Promise.all(temporary.splice(0).map(root => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))) }, process.platform === "win32" ? 60_000 : 20_000)
 async function fixture(git = false) {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "synapse-mobile-files-")))
   const home = await realpath(await mkdtemp(path.join(os.tmpdir(), "synapse-mobile-files-home-"))), xdg = path.join(home, ".config")
@@ -503,6 +503,8 @@ describe("mobile workspace files safety and real reads", { timeout: 20_000 }, ()
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  // Creating and cleaning up 10,001 real files on Windows CI runners can exceed 20s;
+  // this test-level budget leaves all product request and intent deadlines unchanged.
   it("keeps 10,001 directory candidates paged and memory bounded without full-tree handles", async () => {
     const f = await fixture()
     for (let offset = 0; offset < 10_001; offset += 128) await Promise.all(Array.from({ length: Math.min(128, 10_001 - offset) }, (_, index) => writeFile(path.join(f.root, `file-${String(offset + index).padStart(5, "0")}.txt`), "")))
@@ -511,7 +513,7 @@ describe("mobile workspace files safety and real reads", { timeout: 20_000 }, ()
     expect(page.entries).toHaveLength(100); expect(page.completion).toBe("partial"); expect(page.collectionComplete).toBe(true)
     expect(f.service.facts().handles).toBeLessThanOrEqual(101)
     expect(f.service.facts().metadataBytes).toBeLessThanOrEqual(4 * 1024 * 1024)
-  }, 20_000)
+  }, process.platform === "win32" ? 90_000 : 20_000)
 })
 
 // Each case includes repository setup and several native Git calls across multiple intents.
