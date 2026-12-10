@@ -11,7 +11,13 @@ type Input = {
   readonly versionId: string | null
   readonly storageKey: string
   readonly allowStandaloneRawImages: boolean
-  readonly live?: { readonly epoch: string; readonly sourceText: string; readonly projectionSource: string; readonly projection: DriveMarkdownProjectionDto } | null
+  readonly live?: {
+    readonly epoch: string
+    readonly sourceText: string
+    readonly projectionSource: string
+    readonly projection: DriveMarkdownProjectionDto
+    readonly liveRevision?: number
+  } | null
 }
 type Dependencies = {
   readonly readSource: () => Promise<{ text: string; truncated: boolean }>
@@ -21,14 +27,42 @@ type Dependencies = {
   readonly persist: (projection: DriveMarkdownProjectionDto) => Promise<void>
 }
 
+export function buildDriveMarkdownPreviewCacheKey(input: {
+  readonly itemId: string
+  readonly versionId: string | null
+  readonly storageKey: string
+  readonly allowStandaloneRawImages: boolean
+  readonly liveEpoch: string | null
+  readonly digest: string | null
+}): string {
+  return JSON.stringify([
+    input.itemId,
+    input.versionId,
+    input.storageKey,
+    DRIVE_MARKDOWN_PARSER_VERSION,
+    input.allowStandaloneRawImages,
+    input.liveEpoch,
+    input.digest,
+  ])
+}
+
 export async function loadDriveMarkdownPreview(
   cache: AnnotationComputationCache<CachedDriveMarkdownPreview>, input: Input, dependencies: Dependencies,
 ): Promise<CachedDriveMarkdownPreview> {
   const live = input.live
-  const revision = live ? hash(JSON.stringify([live.sourceText, live.projectionSource, live.projection]))
+  const revision = live
+    ? live.liveRevision !== undefined
+      ? `live:${live.liveRevision}`
+      : hash(JSON.stringify([live.sourceText, live.projectionSource, live.projection]))
     : await measureDrivePreview('projection.read', dependencies.getRevision)
-  const key = (digest: string | null) => JSON.stringify([input.itemId, input.versionId, input.storageKey,
-    DRIVE_MARKDOWN_PARSER_VERSION, input.allowStandaloneRawImages, live?.epoch ?? null, digest])
+  const key = (digest: string | null) => buildDriveMarkdownPreviewCacheKey({
+    itemId: input.itemId,
+    versionId: input.versionId,
+    storageKey: input.storageKey,
+    allowStandaloneRawImages: input.allowStandaloneRawImages,
+    liveEpoch: live?.epoch ?? null,
+    digest,
+  })
   const load = async (): Promise<CachedDriveMarkdownPreview> => {
     const source = live ? { text: live.sourceText, truncated: false } : await measureDrivePreview('source', dependencies.readSource)
     const stored = live?.projection ?? (input.versionId ? await measureDrivePreview('projection.read', dependencies.loadProjection) : null)
@@ -51,7 +85,11 @@ export async function loadDriveMarkdownPreview(
     return { document, truncated: source.truncated }
   }
   if (!input.versionId) return load()
-  const result = await cache.get(key(revision), load, (value) => key(live ? revision : hash(JSON.stringify(value.document.projection))))
+  const result = await cache.get(
+    key(revision),
+    load,
+    (value) => key(live ? revision : value.truncated ? null : hash(JSON.stringify(value.document.projection))),
+  )
   recordDrivePreviewCache(result.status)
   return result.value
 }

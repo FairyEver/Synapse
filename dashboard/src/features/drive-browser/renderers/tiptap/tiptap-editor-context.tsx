@@ -120,9 +120,47 @@ export function createDriveTipTapNodeViews(): DriveTipTapNodeViewFactories {
     codeBlock: ReactNodeViewRenderer(DriveCodeBlockView, {
       contentDOMElementTag: 'span',
       stopEvent: shouldStopDriveNodeViewEvent,
+      update: ({ oldNode, newNode, oldDecorations, newDecorations, updateProps }) => {
+        if (newNode.type !== oldNode.type) return false
+        const oldLang = typeof oldNode.attrs.language === 'string'
+          ? oldNode.attrs.language.trim().toLowerCase()
+          : ''
+        const newLang = typeof newNode.attrs.language === 'string'
+          ? newNode.attrs.language.trim().toLowerCase()
+          : ''
+        if (
+          oldLang === newLang
+          && oldLang !== 'mermaid'
+          && oldNode.attrs.language === newNode.attrs.language
+          && oldDecorations.length === newDecorations.length
+          && oldDecorations.every((decoration, index) => decoration === newDecorations[index])
+        ) {
+          return true
+        }
+        updateProps()
+        return true
+      },
     }),
     driveImage: ReactNodeViewRenderer(DriveImageView, {
       stopEvent: shouldStopDriveNodeViewEvent,
+      update: ({ oldNode, newNode, oldDecorations, newDecorations, updateProps }) => {
+        if (newNode.type !== oldNode.type) return false
+        const oldStandalone = oldDecorations.some(
+          (decoration) =>
+            (decoration.spec as { readonly standaloneDriveImage?: boolean } | undefined)
+              ?.standaloneDriveImage === true,
+        )
+        const newStandalone = newDecorations.some(
+          (decoration) =>
+            (decoration.spec as { readonly standaloneDriveImage?: boolean } | undefined)
+              ?.standaloneDriveImage === true,
+        )
+        if (oldNode === newNode && oldStandalone === newStandalone) {
+          return true
+        }
+        updateProps()
+        return true
+      },
     }),
     rawMarkdownBlock: ReactNodeViewRenderer(DriveRawMarkdownBlockView, {
       stopEvent: shouldStopDriveNodeViewEvent,

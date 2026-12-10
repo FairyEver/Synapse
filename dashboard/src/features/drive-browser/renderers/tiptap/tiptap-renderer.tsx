@@ -455,9 +455,13 @@ export function DriveTipTapRenderer({
         if (sourceModeRef.current) return
 
         commentsCancelRef.current?.()
+        const cleanDoc = cleanDocRef.current
+        const currentDoc = activeEditor.state.doc
         const nextDirty =
-          !cleanDocRef.current ||
-          !activeEditor.state.doc.eq(cleanDocRef.current)
+          !cleanDoc ||
+          currentDoc.content.size !== cleanDoc.content.size ||
+          currentDoc.childCount !== cleanDoc.childCount ||
+          !currentDoc.eq(cleanDoc)
         setDirtyStateRef.current(nextDirty)
         commentsNotifyRef.current()
         if (
@@ -667,14 +671,19 @@ export function DriveTipTapRenderer({
           const currentNode = activeEditor.state.doc.child(i)
           const freshNode = freshParsed.doc.child(i)
           if ('__sourceMeta' in currentNode.attrs) {
-            tr.setNodeMarkup(pos, undefined, {
-              ...currentNode.attrs,
-              __sourceMeta: freshNode.attrs.__sourceMeta ?? null,
-            })
+            const nextMeta = freshNode.attrs.__sourceMeta ?? null
+            if (!sameTopLevelSourceMeta(currentNode.attrs.__sourceMeta, nextMeta)) {
+              tr.setNodeMarkup(pos, undefined, {
+                ...currentNode.attrs,
+                __sourceMeta: nextMeta,
+              })
+            }
           }
           pos += currentNode.nodeSize
         }
-        activeEditor.view.dispatch(tr)
+        if (tr.steps.length > 0) {
+          activeEditor.view.dispatch(tr)
+        }
       } finally {
         applyingProgrammaticSyncRef.current = false
       }
@@ -998,5 +1007,30 @@ export function DriveTipTapRenderer({
         reloadConfirmOpen={reloadConfirmOpen}
       />
     </div>
+  )
+}
+
+function sameTopLevelSourceMeta(left: unknown, right: unknown): boolean {
+  if (left === right) return true
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') {
+    return false
+  }
+  const a = left as {
+    readonly id?: unknown
+    readonly sourceSlice?: unknown
+    readonly leadingSeparator?: unknown
+    readonly initialFingerprint?: unknown
+  }
+  const b = right as {
+    readonly id?: unknown
+    readonly sourceSlice?: unknown
+    readonly leadingSeparator?: unknown
+    readonly initialFingerprint?: unknown
+  }
+  return (
+    a.id === b.id &&
+    a.sourceSlice === b.sourceSlice &&
+    a.leadingSeparator === b.leadingSeparator &&
+    a.initialFingerprint === b.initialFingerprint
   )
 }

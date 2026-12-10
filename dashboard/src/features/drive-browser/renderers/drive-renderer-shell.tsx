@@ -240,7 +240,7 @@ export function DriveRendererShell({
     </DriveDiscussionLocationContext>
   )
 }
-function DriveRendererShellChrome({
+function DriveRendererChromeHeaderAndDialogs({
   snapshot,
   body,
   options,
@@ -248,9 +248,6 @@ function DriveRendererShellChrome({
   onSelect,
   editContext,
   annotationContext,
-  rendererChangeError,
-  onRendererMountRefresh,
-  onRendererMountRefreshError,
 }: {
   readonly snapshot: DriveBrowserSnapshotDto
   readonly body: boolean
@@ -259,15 +256,8 @@ function DriveRendererShellChrome({
   readonly onSelect: (id: DriveRendererId) => void
   readonly editContext?: DriveRendererEditContext
   readonly annotationContext?: DriveAnnotationContext
-  readonly rendererChangeError: string | null
-  readonly onRendererMountRefresh: (
-    id: DriveRendererId,
-    mountKey: string
-  ) => Promise<void>
-  readonly onRendererMountRefreshError: () => void
 }) {
   const { hasUnsavedChanges, items } = useDriveRendererToolbar()
-  const discussion = usePendingDriveDiscussion()
   const [versionsOpen, setVersionsOpen] = useState(false)
   const [pendingRendererId, setPendingRendererId] =
     useState<DriveRendererId | null>(null)
@@ -322,7 +312,7 @@ function DriveRendererShellChrome({
     onSelect(nextRendererId)
   }
   return (
-    <FilePreviewLayout className='flex h-full min-h-0 w-full flex-col overflow-hidden bg-background'>
+    <>
       {hidePreviewChrome ? null : useFloatingChrome ? (
         <DrivePreviewFloatingMenu
           snapshot={snapshot}
@@ -351,36 +341,6 @@ function DriveRendererShellChrome({
           }
         />
       )}
-      {rendererChangeError ? (
-        <Alert status='danger' className='rounded-none border-x-0 border-t-0'>
-          <Alert.Indicator />
-          <Alert.Content>
-            <Alert.Description>{rendererChangeError}</Alert.Description>
-          </Alert.Content>
-        </Alert>
-      ) : null}
-      {discussion?.error ? (
-        <Alert>
-          <Alert.Indicator />
-          <Alert.Content>
-            <Alert.Description>{discussion.error}</Alert.Description>
-          </Alert.Content>
-        </Alert>
-      ) : null}
-      <div
-        className='min-h-0 flex-1 overflow-hidden'
-        onInputCapture={discussion?.cancel}
-      >
-        <DriveRendererMountGate
-          snapshot={snapshot}
-          selected={selected}
-          body={body}
-          editContext={editContext}
-          annotationContext={annotationContext}
-          onRefresh={onRendererMountRefresh}
-          onRefreshError={onRendererMountRefreshError}
-        />
-      </div>
       {versionsOpen && versionItemId ? (
         <DriveFileVersionsDialog
           itemId={versionItemId}
@@ -419,6 +379,77 @@ function DriveRendererShellChrome({
         isLoading={Boolean(editContext?.reloading || editContext?.savingText)}
         handleConfirm={confirmRendererChange}
       />
+    </>
+  )
+}
+function DriveRendererShellChrome({
+  snapshot,
+  body,
+  options,
+  selected,
+  onSelect,
+  editContext,
+  annotationContext,
+  rendererChangeError,
+  onRendererMountRefresh,
+  onRendererMountRefreshError,
+}: {
+  readonly snapshot: DriveBrowserSnapshotDto
+  readonly body: boolean
+  readonly options: readonly DriveRendererOption[]
+  readonly selected: DriveRendererOption
+  readonly onSelect: (id: DriveRendererId) => void
+  readonly editContext?: DriveRendererEditContext
+  readonly annotationContext?: DriveAnnotationContext
+  readonly rendererChangeError: string | null
+  readonly onRendererMountRefresh: (
+    id: DriveRendererId,
+    mountKey: string
+  ) => Promise<void>
+  readonly onRendererMountRefreshError: () => void
+}) {
+  const discussion = usePendingDriveDiscussion()
+  return (
+    <FilePreviewLayout className='flex h-full min-h-0 w-full flex-col overflow-hidden bg-background'>
+      <DriveRendererChromeHeaderAndDialogs
+        snapshot={snapshot}
+        body={body}
+        options={options}
+        selected={selected}
+        onSelect={onSelect}
+        editContext={editContext}
+        annotationContext={annotationContext}
+      />
+      {rendererChangeError ? (
+        <Alert status='danger' className='rounded-none border-x-0 border-t-0'>
+          <Alert.Indicator />
+          <Alert.Content>
+            <Alert.Description>{rendererChangeError}</Alert.Description>
+          </Alert.Content>
+        </Alert>
+      ) : null}
+      {discussion?.error ? (
+        <Alert>
+          <Alert.Indicator />
+          <Alert.Content>
+            <Alert.Description>{discussion.error}</Alert.Description>
+          </Alert.Content>
+        </Alert>
+      ) : null}
+      <div
+        className='min-h-0 flex-1 overflow-hidden'
+        onInputCapture={discussion?.cancel}
+      >
+        <DriveRendererMountGate
+          snapshot={snapshot}
+          selected={selected}
+          body={body}
+          editContext={editContext}
+          annotationContext={annotationContext}
+          onRefresh={onRendererMountRefresh}
+          onRefreshError={onRendererMountRefreshError}
+        />
+      </div>
     </FilePreviewLayout>
   )
 }

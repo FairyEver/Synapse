@@ -1,6 +1,5 @@
-import { useEffect, useState } from 'react'
-import type { Transaction } from '@tiptap/pm/state'
-import { NodeViewWrapper, type Editor, type NodeViewProps } from '@tiptap/react'
+import { useState } from 'react'
+import { NodeViewWrapper, type NodeViewProps } from '@tiptap/react'
 import { ImageOff } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useDriveTipTapEditorContext } from './tiptap-editor-context'
@@ -120,48 +119,18 @@ function resolveImageDimension(value: unknown): number | string | undefined {
   return undefined
 }
 
-function isStandaloneImageParagraph(
-  editor: Editor,
-  getPos: () => number | undefined,
-): boolean {
-  try {
-    const pos = getPos()
-    if (typeof pos !== 'number' || pos < 0 || pos > editor.state.doc.content.size) {
-      return false
-    }
-    const $pos = editor.state.doc.resolve(pos)
-    return $pos.parent.type.name === 'paragraph' && $pos.parent.childCount === 1
-  } catch {
-    return false
-  }
-}
-
 /**
  * Custom TipTap NodeView for images that resolves relative preview URLs strictly at display time
  * without mutating persisted relative paths or emitting empty title attributes.
  */
-export function DriveImageView({ editor, getPos, node, selected }: NodeViewProps) {
+export function DriveImageView({ node, selected, decorations }: NodeViewProps) {
   const { relativeImagePreviewUrls } = useDriveTipTapEditorContext()
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
-  const [standalone, setStandalone] = useState(() =>
-    isStandaloneImageParagraph(editor, getPos),
+  const standalone = decorations.some(
+    (decoration) =>
+      (decoration.spec as { readonly standaloneDriveImage?: boolean } | undefined)
+        ?.standaloneDriveImage === true,
   )
-
-  useEffect(() => {
-    const syncStandalone = () => {
-      const next = isStandaloneImageParagraph(editor, getPos)
-      setStandalone((current) => (current === next ? current : next))
-    }
-    const handleTransaction = ({ transaction }: { readonly transaction: Transaction }) => {
-      if (!transaction.docChanged) return
-      syncStandalone()
-    }
-    syncStandalone()
-    editor.on('transaction', handleTransaction)
-    return () => {
-      editor.off('transaction', handleTransaction)
-    }
-  }, [editor, getPos])
 
   const authoredSrc = typeof node.attrs.src === 'string' ? node.attrs.src : ''
   const safeAuthoredSrc = sanitizeAuthoredImageSrc(authoredSrc)

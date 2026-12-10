@@ -1,7 +1,11 @@
+import { useCallback, useMemo } from 'react'
+import type { DriveMessageDto } from '@synapse/shared'
 import { useAuthStore } from '@/stores/auth-store'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { DriveDocumentImageUploadContext, DriveMessageApiContext } from '@/lib/api'
 import { trackedDriveMessageApi as api } from './shared/drive-telemetry-api'
+
+const EMPTY_MESSAGES: readonly DriveMessageDto[] = []
 
 export type DriveMessageContext = DriveMessageApiContext
 
@@ -23,7 +27,16 @@ export function useDriveMessages(requestedContext: DriveMessageContext | undefin
     refetchOnWindowFocus: true,
     queryFn: () => context ? api.list(context) : Promise.resolve({ itemId: '', canPost: false, messages: [] }),
   })
-  const invalidate = () => client.invalidateQueries({ queryKey })
+  const invalidate = useCallback(
+    () => client.invalidateQueries({ queryKey }),
+    [client, context?.context, context?.context === 'share' ? context.shareId : null, context?.itemId ?? null],
+  )
+  const imageUploadContext = useMemo<DriveDocumentImageUploadContext | undefined>(() => {
+    if (!context) return undefined
+    return context.context === 'owner'
+      ? { kind: 'owner', itemId: context.itemId, purpose: 'message' }
+      : { kind: 'share', shareId: context.shareId, itemId: context.itemId, purpose: 'message' }
+  }, [context?.context, context?.context === 'share' ? context.shareId : null, context?.itemId ?? null])
   const create = useMutation({ mutationFn: (body: string) => {
     if (!context) throw new Error('Drive message context is missing.')
     return api.create(context, body)
@@ -49,13 +62,14 @@ export function useDriveMessages(requestedContext: DriveMessageContext | undefin
     return api.deleteComment(context, commentId)
   }, onSuccess: invalidate })
   return {
-    imageUploadContext: context ? { ...context, kind: context.context, purpose: 'message' } as DriveDocumentImageUploadContext : undefined,
-    messages: query.data?.messages ?? [],
+    imageUploadContext,
+    messages: query.data?.messages ?? EMPTY_MESSAGES,
     canPost: query.data?.canPost ?? false,
     loading: sessionPending || query.isLoading,
     refreshing: query.isFetching,
     error: query.error instanceof Error ? query.error.message : null,
     refresh: query.refetch,
+    invalidate,
     create: create.mutateAsync,
     update: update.mutateAsync,
     delete: remove.mutateAsync,

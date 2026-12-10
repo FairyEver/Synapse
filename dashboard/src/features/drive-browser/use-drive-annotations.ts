@@ -14,6 +14,8 @@ export type DriveAnnotationContext =
   | { readonly context: 'owner'; readonly itemId: string }
   | { readonly context: 'share'; readonly shareId: string; readonly itemId?: string | null; readonly canComment?: boolean }
 
+const EMPTY_THREADS: readonly DriveAnnotationThreadDto[] = []
+
 export function driveAnnotationsQueryKey(input: DriveAnnotationContext) {
   return input.context === 'owner'
     ? ['drive-annotations', 'owner', input.itemId] as const
@@ -94,11 +96,12 @@ export function useDriveAnnotations(requestedContext: DriveAnnotationContext | n
     onSuccess: invalidate,
   })
   return {
-    threads: query.data ?? [] satisfies readonly DriveAnnotationThreadDto[],
+    threads: query.data ?? EMPTY_THREADS,
     loading: sessionPending || query.isLoading,
     refreshing: query.isFetching,
     error: query.error instanceof Error ? query.error.message : null,
     refresh: query.refetch,
+    invalidate,
     createThread: createMutation.mutateAsync,
     creatingThread: createMutation.isPending,
     reply: replyMutation.mutateAsync,

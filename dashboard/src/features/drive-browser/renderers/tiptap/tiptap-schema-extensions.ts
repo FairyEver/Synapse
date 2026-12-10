@@ -584,6 +584,35 @@ const DriveImageExtension = Image.extend<DriveImageOptions>({
   addNodeView() {
     return this.options.nodeView ?? null
   },
+  addProseMirrorPlugins() {
+    return [
+      new Plugin<DecorationSet>({
+        key: STANDALONE_IMAGE_DECORATIONS_PLUGIN_KEY,
+        state: {
+          init: (_config, state) => buildStandaloneImageDecorations(state.doc),
+          apply: (tr, value, oldState, newState) => {
+            if (!tr.docChanged) return value
+            const insertsDriveImage = transactionSlicesContainNodeType(tr, 'driveImage')
+            if (value === DecorationSet.empty && !insertsDriveImage) {
+              return DecorationSet.empty
+            }
+            if (
+              !insertsDriveImage
+              && isTextblockInlineOnlyEdit([tr], oldState, newState)
+              && !transactionEditedParentsContainNodeType(tr, 'driveImage')
+            ) {
+              return value.map(tr.mapping, newState.doc)
+            }
+            return buildStandaloneImageDecorations(newState.doc)
+          },
+        },
+        props: {
+          decorations: (state) =>
+            STANDALONE_IMAGE_DECORATIONS_PLUGIN_KEY.getState(state) ?? DecorationSet.empty,
+        },
+      }),
+    ]
+  },
 })
 
 type AtomicNodeViewOptions = {
@@ -969,7 +998,7 @@ function buildHierarchicalListMarkerDecorations(doc: ProseMirrorNode): Decoratio
       return
     }
 
-    if (node.isLeaf || node.isTextblock) return
+    if (node.isLeaf || node.isTextblock || node.type.name === 'table') return
     node.forEach((child, offset) => {
       walk(child, contentStartPos + offset + 1, ancestorPath)
     })
@@ -977,6 +1006,68 @@ function buildHierarchicalListMarkerDecorations(doc: ProseMirrorNode): Decoratio
 
   walk(doc, 0, [])
   return decorations.length > 0 ? DecorationSet.create(doc, decorations) : DecorationSet.empty
+}
+
+const STANDALONE_IMAGE_DECORATIONS_PLUGIN_KEY = new PluginKey<DecorationSet>(
+  'driveStandaloneImageDecorations',
+)
+
+function buildStandaloneImageDecorations(doc: ProseMirrorNode): DecorationSet {
+  const decorations: Decoration[] = []
+  doc.descendants((node, pos) => {
+    if (node.type.name === 'codeBlock' || node.isLeaf) return false
+    if (node.type.name === 'paragraph') {
+      if (node.childCount === 1 && node.child(0).type.name === 'driveImage') {
+        const imageNode = node.child(0)
+        decorations.push(
+          Decoration.node(
+            pos + 1,
+            pos + 1 + imageNode.nodeSize,
+            {},
+            { standaloneDriveImage: true },
+          ),
+        )
+      }
+      return false
+    }
+    return undefined
+  })
+  return decorations.length > 0 ? DecorationSet.create(doc, decorations) : DecorationSet.empty
+}
+
+function fragmentContainsNodeType(fragment: ProseMirrorNode['content'], typeName: string): boolean {
+  let found = false
+  fragment.descendants((node) => {
+    if (node.type.name === typeName) {
+      found = true
+      return false
+    }
+    return undefined
+  })
+  return found
+}
+
+function transactionSlicesContainNodeType(tr: Transaction, typeName: string): boolean {
+  for (const step of tr.steps) {
+    if (step instanceof ReplaceStep && fragmentContainsNodeType(step.slice.content, typeName)) {
+      return true
+    }
+  }
+  return false
+}
+
+function transactionEditedParentsContainNodeType(tr: Transaction, typeName: string): boolean {
+  for (let i = 0; i < tr.steps.length; i++) {
+    const step = tr.steps[i]
+    if (!(step instanceof ReplaceStep)) continue
+    const docBeforeStep = tr.docs[i]
+    if (!docBeforeStep || step.from < 0 || step.from > docBeforeStep.content.size) return true
+    const parent = docBeforeStep.resolve(step.from).parent
+    for (let j = 0; j < parent.childCount; j++) {
+      if (parent.child(j).type.name === typeName) return true
+    }
+  }
+  return false
 }
 
 export function isNonHeadingInlineOnlyEdit(
@@ -1012,6 +1103,9 @@ const DriveHierarchicalListMarkersExtension = Extension.create({
           init: (_config, state) => buildHierarchicalListMarkerDecorations(state.doc),
           apply: (tr, value, oldState, newState) => {
             if (!tr.docChanged) return value
+            if (value === DecorationSet.empty && !transactionSlicesContainNodeType(tr, 'orderedList')) {
+              return DecorationSet.empty
+            }
             if (isTextblockInlineOnlyEdit([tr], oldState, newState)) {
               return value.map(tr.mapping, newState.doc)
             }

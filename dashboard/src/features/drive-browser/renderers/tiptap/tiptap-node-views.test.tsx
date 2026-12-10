@@ -1072,4 +1072,47 @@ describe('tiptap-node-views', () => {
     expect(focusSpy).toHaveBeenCalled()
     expect(container.querySelector('[data-drive-raw-markdown-inline="true"]')).toBeNull()
   })
+
+  it('tracks standalone image paragraph state via extension decorations during inline edits', async () => {
+    const harness = await mountEditor({
+      content: {
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: '第一段' }] },
+          {
+            type: 'paragraph',
+            content: [{ type: 'driveImage', attrs: { src: '/object/img_standalone', alt: '独图' } }],
+          },
+          { type: 'paragraph', content: [{ type: 'text', text: '末段' }] },
+        ],
+      },
+    })
+
+    const imageWrapper = () =>
+      harness.container.querySelector<HTMLElement>('[data-drive-image-wrapper="true"]')!
+    expect(imageWrapper().getAttribute('data-standalone')).toBe('true')
+
+    // Editing an unrelated paragraph keeps the image standalone
+    await act(async () => {
+      harness.editor.commands.insertContentAt(1, '补充')
+    })
+    await flushEffects()
+    expect(imageWrapper().getAttribute('data-standalone')).toBe('true')
+
+    // Inserting inline text into the image's own paragraph drops standalone status
+    let imageParagraphEnd = -1
+    harness.editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === 'paragraph' && node.childCount === 1 && node.child(0).type.name === 'driveImage') {
+        imageParagraphEnd = pos + node.nodeSize - 1
+        return false
+      }
+      return undefined
+    })
+    expect(imageParagraphEnd).toBeGreaterThan(0)
+    await act(async () => {
+      harness.editor.commands.insertContentAt(imageParagraphEnd, '说明')
+    })
+    await flushEffects()
+    expect(imageWrapper().getAttribute('data-standalone')).toBeNull()
+  })
 })

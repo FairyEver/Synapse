@@ -14,7 +14,7 @@ import {
   type Key,
   type Selection,
 } from '@heroui/react'
-import { isInTable, selectedRect } from '@tiptap/pm/tables'
+import { CellSelection, isInTable, selectedRect } from '@tiptap/pm/tables'
 import { redoDepth, undoDepth } from '@tiptap/pm/history'
 import type { ResolvedPos } from '@tiptap/pm/model'
 import { useEditorState, type Editor } from '@tiptap/react'
@@ -219,50 +219,146 @@ export const DriveTipTapToolbar = memo(function DriveTipTapToolbar({
         return IDLE_TOOLBAR_STATE
       }
 
+      const pmState = activeEditor.state
+      const selection = pmState.selection
+
       let blockType: BlockTypeKey = 'paragraph'
-      for (const level of [1, 2, 3, 4, 5, 6] as const) {
-        if (activeEditor.isActive('heading', { level })) {
-          blockType = `h${level}` as BlockTypeKey
-          break
+      let listType: ListTypeKey | null = null
+      let isBold = false
+      let isItalic = false
+      let isStrike = false
+      let isCode = false
+      let isLink = false
+      let isBlockquote = false
+      let isCodeBlock = false
+      let isInTableFlag = false
+      let canDeleteTable = false
+      let tableNode: import('@tiptap/pm/model').Node | null = null
+      let rowNode: import('@tiptap/pm/model').Node | null = null
+      let cellNode: import('@tiptap/pm/model').Node | null = null
+
+      if (selection.empty) {
+        const $from = selection.$from
+        let hasBulletList = false
+        let hasOrderedList = false
+        let hasTaskList = false
+        for (let depth = $from.depth; depth > 0; depth--) {
+          const ancestor = $from.node(depth)
+          const typeName = ancestor.type.name
+          if (typeName === 'heading' && blockType === 'paragraph') {
+            const level = Number(ancestor.attrs.level)
+            if (level >= 1 && level <= 6) {
+              blockType = `h${level}` as BlockTypeKey
+            }
+          } else if (typeName === 'bulletList') {
+            hasBulletList = true
+          } else if (typeName === 'orderedList') {
+            hasOrderedList = true
+          } else if (typeName === 'taskList') {
+            hasTaskList = true
+          } else if (typeName === 'blockquote') {
+            isBlockquote = true
+          } else if (typeName === 'codeBlock') {
+            isCodeBlock = true
+          } else if (typeName === 'tableCell' || typeName === 'tableHeader') {
+            if (!cellNode) cellNode = ancestor
+          } else if (typeName === 'tableRow') {
+            if (!rowNode) rowNode = ancestor
+          } else if (typeName === 'table') {
+            isInTableFlag = true
+            canDeleteTable = true
+            if (!tableNode) tableNode = ancestor
+          }
         }
+        listType = hasBulletList
+          ? 'bulletList'
+          : hasOrderedList
+            ? 'orderedList'
+            : hasTaskList
+              ? 'taskList'
+              : null
+        const marks = pmState.storedMarks ?? $from.marks()
+        for (const mark of marks) {
+          switch (mark.type.name) {
+            case 'bold':
+              isBold = true
+              break
+            case 'italic':
+              isItalic = true
+              break
+            case 'strike':
+              isStrike = true
+              break
+            case 'code':
+              isCode = true
+              break
+            case 'link':
+              isLink = true
+              break
+          }
+        }
+      } else {
+        for (const level of [1, 2, 3, 4, 5, 6] as const) {
+          if (activeEditor.isActive('heading', { level })) {
+            blockType = `h${level}` as BlockTypeKey
+            break
+          }
+        }
+        listType = activeEditor.isActive('bulletList')
+          ? 'bulletList'
+          : activeEditor.isActive('orderedList')
+            ? 'orderedList'
+            : activeEditor.isActive('taskList')
+              ? 'taskList'
+              : null
+        isBold = activeEditor.isActive('bold')
+        isItalic = activeEditor.isActive('italic')
+        isStrike = activeEditor.isActive('strike')
+        isCode = activeEditor.isActive('code')
+        isBlockquote = activeEditor.isActive('blockquote')
+        isCodeBlock = activeEditor.isActive('codeBlock')
+        isLink = activeEditor.isActive('link')
+        canDeleteTable = hasTableAncestor(selection.$anchor)
+        isInTableFlag = canDeleteTable || activeEditor.isActive('table')
       }
 
-      const listType: ListTypeKey | null = activeEditor.isActive('bulletList')
-        ? 'bulletList'
-        : activeEditor.isActive('orderedList')
-          ? 'orderedList'
-          : activeEditor.isActive('taskList')
-            ? 'taskList'
-            : null
-
-      const pmState = activeEditor.state
-      const inTableCells = isInTable(pmState)
-      const canDeleteTable = hasTableAncestor(pmState.selection.$anchor)
+      const inTableCells = selection.empty ? cellNode !== null : isInTable(pmState)
       let canDeleteRow = false
       let canDeleteColumn = false
       if (inTableCells) {
-        try {
-          const rect = selectedRect(pmState)
-          canDeleteRow = !(rect.top === 0 && rect.bottom === rect.map.height)
-          canDeleteColumn = !(rect.left === 0 && rect.right === rect.map.width)
-        } catch {
-          canDeleteRow = false
-          canDeleteColumn = false
+        if (
+          !(selection instanceof CellSelection) &&
+          tableNode !== null &&
+          rowNode !== null &&
+          cellNode !== null &&
+          (cellNode.attrs.colspan ?? 1) === 1 &&
+          (cellNode.attrs.rowspan ?? 1) === 1
+        ) {
+          canDeleteRow = tableNode.childCount > 1
+          canDeleteColumn = rowNode.childCount > 1
+        } else {
+          try {
+            const rect = selectedRect(pmState)
+            canDeleteRow = !(rect.top === 0 && rect.bottom === rect.map.height)
+            canDeleteColumn = !(rect.left === 0 && rect.right === rect.map.width)
+          } catch {
+            canDeleteRow = false
+            canDeleteColumn = false
+          }
         }
       }
 
       return {
         blockType,
-        isBold: activeEditor.isActive('bold'),
-        isItalic: activeEditor.isActive('italic'),
-        isStrike: activeEditor.isActive('strike'),
-        isCode: activeEditor.isActive('code'),
+        isBold,
+        isItalic,
+        isStrike,
+        isCode,
         listType,
-        isBlockquote: activeEditor.isActive('blockquote'),
-        isCodeBlock: activeEditor.isActive('codeBlock'),
-        isLink: activeEditor.isActive('link'),
-        isInTable:
-          inTableCells || canDeleteTable || activeEditor.isActive('table'),
+        isBlockquote,
+        isCodeBlock,
+        isLink,
+        isInTable: inTableCells || isInTableFlag,
         canUndo: undoDepth(pmState) > 0,
         canRedo: redoDepth(pmState) > 0,
         canAddRowBefore: inTableCells,

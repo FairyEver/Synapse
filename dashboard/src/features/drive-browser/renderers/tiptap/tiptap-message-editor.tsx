@@ -407,6 +407,48 @@ export function TipTapMessageEditor({
         return IDLE_TOOLBAR_STATE
       }
 
+      const pmState = activeEditor.state
+      const selection = pmState.selection
+      if (selection.empty) {
+        const $from = selection.$from
+        let hasBulletList = false
+        let hasOrderedList = false
+        let hasTaskList = false
+        let isCodeBlock = false
+        for (let depth = $from.depth; depth > 0; depth--) {
+          const typeName = $from.node(depth).type.name
+          if (typeName === 'bulletList') hasBulletList = true
+          else if (typeName === 'orderedList') hasOrderedList = true
+          else if (typeName === 'taskList') hasTaskList = true
+          else if (typeName === 'codeBlock') isCodeBlock = true
+        }
+        let isBold = false
+        let isItalic = false
+        let isLink = false
+        const marks = pmState.storedMarks ?? $from.marks()
+        for (const mark of marks) {
+          if (mark.type.name === 'bold') isBold = true
+          else if (mark.type.name === 'italic') isItalic = true
+          else if (mark.type.name === 'link') isLink = true
+        }
+        const emptyListType: MessageListTypeKey | null = hasBulletList
+          ? 'bulletList'
+          : hasOrderedList
+            ? 'orderedList'
+            : hasTaskList
+              ? 'taskList'
+              : null
+        return {
+          isBold,
+          isItalic,
+          listType: emptyListType,
+          isCodeBlock,
+          isLink,
+          canUndo: undoDepth(pmState) > 0,
+          canRedo: redoDepth(pmState) > 0,
+        }
+      }
+
       const listType: MessageListTypeKey | null = activeEditor.isActive(
         'bulletList',
       )
@@ -423,8 +465,8 @@ export function TipTapMessageEditor({
         listType,
         isCodeBlock: activeEditor.isActive('codeBlock'),
         isLink: activeEditor.isActive('link'),
-        canUndo: undoDepth(activeEditor.state) > 0,
-        canRedo: redoDepth(activeEditor.state) > 0,
+        canUndo: undoDepth(pmState) > 0,
+        canRedo: redoDepth(pmState) > 0,
       }
     },
     equalityFn: areToolbarStatesEqual,
@@ -740,77 +782,79 @@ export function TipTapMessageEditor({
         </div>
       )}
 
-      <Modal.Backdrop isOpen={linkModalOpen} onOpenChange={setLinkModalOpen}>
-        <Modal.Container size="md">
-          <Modal.Dialog data-drive-markdown-comment-excluded="true">
-            <Modal.CloseTrigger />
-            <form
-              className="flex min-h-0 flex-1 flex-col"
-              onSubmit={handleLinkSubmit}
-            >
-              <Modal.Header className="gap-1 pe-8">
-                <Modal.Heading className="wrap-anywhere">编辑链接</Modal.Heading>
-              </Modal.Header>
-              <Modal.Body className="space-y-3">
-                <TextField
-                  className="w-full"
-                  name="href"
-                  isInvalid={Boolean(linkError)}
-                >
-                  <Label>链接地址</Label>
-                  <Input
-                    autoFocus
-                    variant="secondary"
-                    fullWidth
-                    value={linkHref}
-                    placeholder="https://example.com"
-                    onChange={(event) => {
-                      setLinkHref(event.currentTarget.value)
-                      setLinkError(null)
-                    }}
-                  />
-                  {linkError ? <FieldError>{linkError}</FieldError> : null}
-                </TextField>
-                <TextField className="w-full" name="text">
-                  <Label>显示文本</Label>
-                  <Input
-                    variant="secondary"
-                    fullWidth
-                    value={linkText}
-                    placeholder="留空则使用链接地址"
-                    onChange={(event) => setLinkText(event.currentTarget.value)}
-                  />
-                </TextField>
-              </Modal.Body>
-              <Modal.Footer className="flex-wrap justify-between gap-2">
-                {hasActiveLink ? (
-                  <Button
-                    type="button"
-                    variant="danger-soft"
-                    onPress={handleRemoveLink}
+      {linkModalOpen ? (
+        <Modal.Backdrop isOpen={linkModalOpen} onOpenChange={setLinkModalOpen}>
+          <Modal.Container size="md">
+            <Modal.Dialog data-drive-markdown-comment-excluded="true">
+              <Modal.CloseTrigger />
+              <form
+                className="flex min-h-0 flex-1 flex-col"
+                onSubmit={handleLinkSubmit}
+              >
+                <Modal.Header className="gap-1 pe-8">
+                  <Modal.Heading className="wrap-anywhere">编辑链接</Modal.Heading>
+                </Modal.Header>
+                <Modal.Body className="space-y-3">
+                  <TextField
+                    className="w-full"
+                    name="href"
+                    isInvalid={Boolean(linkError)}
                   >
-                    移除链接
-                  </Button>
-                ) : (
-                  <span />
-                )}
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onPress={() => setLinkModalOpen(false)}
-                  >
-                    取消
-                  </Button>
-                  <Button type="submit" variant="primary">
-                    确定
-                  </Button>
-                </div>
-              </Modal.Footer>
-            </form>
-          </Modal.Dialog>
-        </Modal.Container>
-      </Modal.Backdrop>
+                    <Label>链接地址</Label>
+                    <Input
+                      autoFocus
+                      variant="secondary"
+                      fullWidth
+                      value={linkHref}
+                      placeholder="https://example.com"
+                      onChange={(event) => {
+                        setLinkHref(event.currentTarget.value)
+                        setLinkError(null)
+                      }}
+                    />
+                    {linkError ? <FieldError>{linkError}</FieldError> : null}
+                  </TextField>
+                  <TextField className="w-full" name="text">
+                    <Label>显示文本</Label>
+                    <Input
+                      variant="secondary"
+                      fullWidth
+                      value={linkText}
+                      placeholder="留空则使用链接地址"
+                      onChange={(event) => setLinkText(event.currentTarget.value)}
+                    />
+                  </TextField>
+                </Modal.Body>
+                <Modal.Footer className="flex-wrap justify-between gap-2">
+                  {hasActiveLink ? (
+                    <Button
+                      type="button"
+                      variant="danger-soft"
+                      onPress={handleRemoveLink}
+                    >
+                      移除链接
+                    </Button>
+                  ) : (
+                    <span />
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onPress={() => setLinkModalOpen(false)}
+                    >
+                      取消
+                    </Button>
+                    <Button type="submit" variant="primary">
+                      确定
+                    </Button>
+                  </div>
+                </Modal.Footer>
+              </form>
+            </Modal.Dialog>
+          </Modal.Container>
+        </Modal.Backdrop>
+      ) : null}
     </div>
   )
 }

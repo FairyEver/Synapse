@@ -476,4 +476,22 @@ describe("drive markdown renderer", () => {
     expect(first).not.toContain("<script>")
     expect(second).toBe(first)
   })
+
+  it("caches prepared HTML per relative URL mapping without leaking between distinct mappings", async () => {
+    const prepared = await prepareDriveMarkdownDocument("# Notes\n\n![图](./image.png)", {
+      allowStandaloneRawImages: true,
+    })
+    expect(prepared.relativeImages).toHaveLength(1)
+
+    const mapA = new Map<string, string | null>([["./image.png", "/share/a/download"]])
+    const mapB = new Map<string, string | null>([["./image.png", "/share/b/download"]])
+    const a1 = await renderPreparedDriveMarkdownDocument(prepared, { relativeImageUrls: mapA, imageLoading: "browser" })
+    const a2 = await renderPreparedDriveMarkdownDocument(prepared, { relativeImageUrls: mapA, imageLoading: "browser" })
+    const b = await renderPreparedDriveMarkdownDocument(prepared, { relativeImageUrls: mapB, imageLoading: "browser" })
+
+    expect(a1.html).toContain('src="/share/a/download"')
+    expect(a2.html).toBe(a1.html)
+    expect(b.html).toContain('src="/share/b/download"')
+    expect(b.html).not.toContain("/share/a/download")
+  })
 })

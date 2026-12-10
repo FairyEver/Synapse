@@ -68,6 +68,7 @@ export class DriveCollaborationSession {
   private state: DriveCollaborationSnapshot
   private cachedUtf16ToCodePoint: Uint32Array | null = null
   private cachedStateVector: string | null = null
+  private cachedText: string | null = null
 
   constructor(private readonly input: DriveCollaborationSessionInput) {
     this.clientId = collaborationTabClientId
@@ -110,6 +111,13 @@ export class DriveCollaborationSession {
       this.cachedStateVector = bytesToBase64(Y.encodeStateVector(this.doc))
     }
     return this.cachedStateVector
+  }
+
+  getText = (): string => {
+    if (this.cachedText === null) {
+      this.cachedText = this.text.toString()
+    }
+    return this.cachedText
   }
 
   resolveRelativeRange = (selector: DriveAnnotationCrdtRangeSelector): DriveAnnotationTextPositionSelector | null => {
@@ -279,6 +287,7 @@ export class DriveCollaborationSession {
   private readonly handleDocumentUpdate = (update: Uint8Array, origin: unknown): void => {
     this.cachedUtf16ToCodePoint = null
     this.cachedStateVector = null
+    this.cachedText = null
     if (origin === this || !this.state.canWrite) return
     const socket = this.socket
     if (!this.joined || !socket || socket.readyState !== WebSocket.OPEN) {

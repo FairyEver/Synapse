@@ -189,6 +189,9 @@ export function useDriveBrowser(input: DriveBrowserInput): DriveBrowserState {
       })
       const savedSnapshot = snapshotAfterTextSave(variables.snapshot, result, variables.text)
       let nextSnapshot = savedSnapshot
+      const annotationInvalidation = queryClient.invalidateQueries({
+        queryKey: driveAnnotationsQueryKey(toDriveAnnotationContext(input, variables.snapshot)),
+      })
       try {
         nextSnapshot = requireDriveBrowserSnapshot(await loadDriveBrowser(input))
       } catch {
@@ -199,7 +202,7 @@ export function useDriveBrowser(input: DriveBrowserInput): DriveBrowserState {
       } else {
         setPagedSnapshotState({ keySignature: queryKeySignature, snapshot: nextSnapshot })
       }
-      await queryClient.invalidateQueries({ queryKey: driveAnnotationsQueryKey(toDriveAnnotationContext(input, variables.snapshot)) })
+      await annotationInvalidation
       return result
     },
   })
@@ -316,7 +319,7 @@ function snapshotAfterTextSave(
 
 function toDriveAnnotationContext(input: DriveBrowserInput, snapshot: DriveBrowserSnapshotDto): DriveAnnotationContext {
   return input.context === 'share'
-    ? { context: 'share', shareId: input.shareId, itemId: snapshot.current.id }
+    ? { context: 'share', shareId: input.shareId, itemId: input.itemId ?? null }
     : { context: 'owner', itemId: snapshot.current.id }
 }
 

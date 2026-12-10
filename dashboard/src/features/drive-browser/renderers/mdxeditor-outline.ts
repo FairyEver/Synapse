@@ -59,16 +59,36 @@ export function useDriveMdxEditorOutline({
       setActiveItemId(null)
       return
     }
-    const threshold = editorHeadingViewportTop(scroller, contentHostRef.current)
     let nextActiveId = nextItems[0]?.id ?? null
-    for (const item of nextItems) {
-      const heading = headingElementsRef.current.get(item.id)
-      if (!heading) continue
-      if (heading.getBoundingClientRect().top > threshold + HEADING_POSITION_EPSILON) break
-      nextActiveId = item.id
-    }
     if (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1) {
       nextActiveId = nextItems[nextItems.length - 1]?.id ?? nextActiveId
+    } else {
+      const threshold = editorHeadingViewportTop(scroller, contentHostRef.current) + HEADING_POSITION_EPSILON
+      let low = 0
+      let high = nextItems.length - 1
+      let bestIndex = -1
+      while (low <= high) {
+        const mid = (low + high) >>> 1
+        let probe = mid
+        let heading = headingElementsRef.current.get(nextItems[probe]!.id)
+        while (!heading && probe > low) {
+          probe -= 1
+          heading = headingElementsRef.current.get(nextItems[probe]!.id)
+        }
+        if (!heading) {
+          low = mid + 1
+          continue
+        }
+        if (heading.getBoundingClientRect().top <= threshold) {
+          bestIndex = probe
+          low = mid + 1
+        } else {
+          high = probe - 1
+        }
+      }
+      if (bestIndex >= 0) {
+        nextActiveId = nextItems[bestIndex]!.id
+      }
     }
     setActiveItemId((current) => current === nextActiveId ? current : nextActiveId)
   }, [scrollRef])
@@ -103,7 +123,11 @@ export function useDriveMdxEditorOutline({
     contentObserverRef.current = null
     if (!enabled || !element) return
     notifyEditorUpdate()
-    const observer = new MutationObserver(notifyEditorUpdate)
+    const observer = new MutationObserver((records) => {
+      if (hasRelevantMdxOutlineMutation(records)) {
+        notifyEditorUpdate()
+      }
+    })
     observer.observe(element, { characterData: true, childList: true, subtree: true })
     contentObserverRef.current = observer
   }, [enabled, notifyEditorUpdate])
@@ -241,4 +265,32 @@ function outlineItemsEqual(
       && item.depth === other.depth
       && outlineItemsEqual(item.children, other.children)
   })
+}
+
+function isHeadingNodeOrContainsHeading(node: Node): boolean {
+  if (!(node instanceof Element)) return false
+  if (node.matches(EDITOR_HEADING_SELECTOR)) return true
+  return node.querySelector(EDITOR_HEADING_SELECTOR) !== null
+}
+
+function isInsideHeading(node: Node): boolean {
+  const element = node instanceof Element ? node : node.parentElement
+  return Boolean(element?.closest(EDITOR_HEADING_SELECTOR))
+}
+
+function hasRelevantMdxOutlineMutation(records: readonly MutationRecord[]): boolean {
+  for (const record of records) {
+    if (record.type === 'characterData') {
+      if (isInsideHeading(record.target)) return true
+      continue
+    }
+    if (isInsideHeading(record.target)) return true
+    for (const added of record.addedNodes) {
+      if (isHeadingNodeOrContainsHeading(added)) return true
+    }
+    for (const removed of record.removedNodes) {
+      if (isHeadingNodeOrContainsHeading(removed)) return true
+    }
+  }
+  return false
 }

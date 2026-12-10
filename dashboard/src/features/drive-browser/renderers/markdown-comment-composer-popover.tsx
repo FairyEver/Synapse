@@ -130,8 +130,8 @@ export function MarkdownCommentComposerPopover({
         Math.max(TEXTAREA_MIN_HEIGHT, textarea.scrollHeight)
       )
       textarea.style.height = `${nextHeight}px`
+      scheduleMeasure()
     }
-    scheduleMeasure()
   }, [scheduleMeasure, value])
 
   useEffect(() => {

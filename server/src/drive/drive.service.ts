@@ -92,7 +92,7 @@ import {
   type DrivePasswordMaterial,
 } from "./drive-access-protection"
 import { prepareDriveMarkdownDocument, renderPreparedDriveMarkdownDocument } from "./drive-markdown-renderer"
-import { loadDriveMarkdownPreview, type CachedDriveMarkdownPreview } from "./drive-markdown-preview-cache"
+import { buildDriveMarkdownPreviewCacheKey, loadDriveMarkdownPreview, type CachedDriveMarkdownPreview } from "./drive-markdown-preview-cache"
 import { measureDrivePreview, traceDrivePreview } from "./drive-preview-diagnostics"
 import type { DriveMarkdownPdfImageReference } from "./drive-markdown-pdf-render-task"
 import { DRIVE_MARKDOWN_PARSER_VERSION, driveMarkdownImageResourceKey, mapDriveMarkdownSourceRanges } from "./drive-markdown-projection"
@@ -478,13 +478,12 @@ export class DriveService implements OnApplicationBootstrap {
   private readonly markdownPreviews = new AnnotationComputationCache<CachedDriveMarkdownPreview>({
     maxEntries: 16,
     maxBytes: 32 * 1024 * 1024,
-    sizeOf: (value) => JSON.stringify(value).length * 2 + 8 * value.document.renderedText.length,
+    sizeOf: (value) => estimatePreparedMarkdownBytes(value.document),
   })
   private readonly annotationDocuments = new AnnotationComputationCache<Pick<DriveAnnotationDocumentValue, "sourceText" | "renderedText" | "projection">>({
     maxEntries: 16,
     maxBytes: 32 * 1024 * 1024,
-    sizeOf: (document) => 2 * (document.sourceText.length + document.renderedText.length + JSON.stringify(document.projection).length)
-      + 8 * document.renderedText.length,
+    sizeOf: (document) => estimatePreparedMarkdownBytes(document),
   })
 
   constructor(
@@ -2801,20 +2800,23 @@ export class DriveService implements OnApplicationBootstrap {
     readonly childrenPage?: DriveBrowserChildrenPageInput
   }): Promise<DriveBrowserSnapshotDto> {
     return traceDrivePreview("owner", async () => {
-      const { root, current } = await measureDrivePreview("access", () => this.resolveOwnedBrowserCurrent(input))
+      const { root, current, breadcrumbs: breadcrumbItems } = await measureDrivePreview("access", () => this.resolveOwnedBrowserCurrent(input))
       const route: DriveBrowserRouteContext = { context: "owner", surface: input.surface }
-      const children = current.type === DRIVE_ITEM_TYPE.folder
-        ? await this.listActiveChildrenPage(root.userId, current.id, input.childrenPage)
-        : emptyDriveBrowserChildrenPage(input.childrenPage)
-      const preview = await this.buildBrowserPreview(current, route)
       const currentVersionId = await this.findCurrentDriveFileVersionId(current)
+      const [children, preview, collaboration] = await Promise.all([
+        current.type === DRIVE_ITEM_TYPE.folder
+          ? this.listActiveChildrenPage(root.userId, current.id, input.childrenPage)
+          : Promise.resolve(emptyDriveBrowserChildrenPage(input.childrenPage)),
+        this.buildBrowserPreview(current, route, currentVersionId),
+        this.buildCollaborationCapability(current, currentVersionId, true),
+      ])
 
       return {
         context: "owner",
         surface: input.surface,
         isOwner: true,
         current: buildDriveBrowserItemDto({ item: toDriveBrowserSourceItem(current), route }),
-        breadcrumbs: await this.buildOwnedBrowserBreadcrumbs(root.userId, root, current, route),
+        breadcrumbs: breadcrumbItems.map((item) => buildDriveBrowserBreadcrumb({ item: toDriveBrowserSourceItem(item), route })),
         children: children.items.map((item) => buildDriveBrowserItemDto({ item: toDriveBrowserSourceItem(item), route })),
         childrenPage: children.page,
         preview,
@@ -2825,7 +2827,7 @@ export class DriveService implements OnApplicationBootstrap {
           currentVersionId,
         }),
         annotation: buildDriveBrowserAnnotationCapability({ item: current, canComment: true }),
-        collaboration: await this.buildCollaborationCapability(current, currentVersionId, true),
+        collaboration,
         canDownload: current.type === DRIVE_ITEM_TYPE.file,
         canZip: current.type === DRIVE_ITEM_TYPE.folder,
       }
@@ -2934,26 +2936,36 @@ export class DriveService implements OnApplicationBootstrap {
         password: input.password,
         cookie: input.cookie ?? input.accessCookie,
     }))
-    const { root, current } = await measureDrivePreview("access", () => this.resolveShareBrowserCurrent(share, input.itemId))
+    const { root, current, breadcrumbs: breadcrumbItems } = await measureDrivePreview("access", () => this.resolveShareBrowserCurrent(share, input.itemId))
     const route: DriveBrowserRouteContext = {
       context: "share",
       surface: "standalone",
       shareId: input.shareId,
       rootItemId: root.id,
     }
-    const children = current.type === DRIVE_ITEM_TYPE.folder
-      ? await this.listActiveChildrenPage(share.ownerId, current.id, input.childrenPage)
-      : emptyDriveBrowserChildrenPage(input.childrenPage)
-    const preview = await this.buildBrowserPreview(current, route)
-    const shareWrite = await this.resolveShareWriteSnapshotState(share, input.actorUserId ?? null)
-    const currentVersionId = await this.findCurrentDriveFileVersionId(current)
+    const [currentVersionId, shareWrite] = await Promise.all([
+      this.findCurrentDriveFileVersionId(current),
+      this.resolveShareWriteSnapshotState(share, input.actorUserId ?? null),
+    ])
+    const [children, preview, collaboration] = await Promise.all([
+      current.type === DRIVE_ITEM_TYPE.folder
+        ? this.listActiveChildrenPage(share.ownerId, current.id, input.childrenPage)
+        : Promise.resolve(emptyDriveBrowserChildrenPage(input.childrenPage)),
+      this.buildBrowserPreview(current, route, currentVersionId),
+      this.buildCollaborationCapability(
+        current,
+        currentVersionId,
+        shareWrite.canWrite,
+        shareWrite.loginRequired ? "login_required" : "permission_denied",
+      ),
+    ])
 
     return {
       context: "share",
       surface: "standalone",
       isOwner: Boolean(input.actorUserId && input.actorUserId === share.ownerId),
       current: buildDriveBrowserItemDto({ item: toDriveBrowserSourceItem(current), route }),
-      breadcrumbs: await this.buildShareBrowserBreadcrumbs(share.ownerId, root, current, route),
+      breadcrumbs: breadcrumbItems.map((item) => buildDriveBrowserBreadcrumb({ item: toDriveBrowserSourceItem(item), route })),
       children: children.items.map((item) => buildDriveBrowserItemDto({ item: toDriveBrowserSourceItem(item), route })),
       childrenPage: children.page,
       preview,
@@ -2969,12 +2981,7 @@ export class DriveService implements OnApplicationBootstrap {
         canComment: Boolean(input.actorUserId),
         reason: input.actorUserId ? null : "login_required",
       }),
-      collaboration: await this.buildCollaborationCapability(
-        current,
-        currentVersionId,
-        shareWrite.canWrite,
-        shareWrite.loginRequired ? "login_required" : "permission_denied",
-      ),
+      collaboration,
       canDownload: current.type === DRIVE_ITEM_TYPE.file,
       canZip: current.type === DRIVE_ITEM_TYPE.folder,
     }
@@ -3154,23 +3161,46 @@ export class DriveService implements OnApplicationBootstrap {
     const liveDocument = this.collaboration?.getLiveDocument(item.id) ?? null
     const versionId = liveDocument?.checkpointVersionId ?? await measureAnnotationStage("version.read", () => this.findCurrentDriveFileVersionId(item))
     if (!versionId) throw new NotFoundException("文件版本不存在。")
-    const projectionRevision = liveDocument ? null : await measureAnnotationStage("document.projectionRevision", async () => this.projections?.getRevision(versionId)) ?? null
-    const cacheKey = (revision: string | null) => JSON.stringify([item.id, versionId, item.storageKey, DRIVE_MARKDOWN_PARSER_VERSION,
+    const [projectionRevision, epochRecord] = liveDocument
+      ? [null, null]
+      : await Promise.all([
+          measureAnnotationStage("document.projectionRevision", async () => this.projections?.getRevision(versionId))
+            .then((value) => value ?? null),
+          measureAnnotationStage("document.epoch", () => this.prisma.driveCollaborationDocument.findUnique({
+            where: { itemId: item.id }, select: { epoch: true },
+          })),
+        ])
+    const liveDigest = liveDocument
+      ? liveDocument.liveRevision !== undefined
+        ? `live:${liveDocument.liveRevision}`
+        : createHash("sha256").update(liveDocument.sourceText).update(liveDocument.projectionSource).update(JSON.stringify(liveDocument.projection)).digest("hex")
+      : null
+    const cacheKey = (revision: string | null) => buildDriveMarkdownPreviewCacheKey({
+      itemId: item.id,
+      versionId,
+      storageKey: item.storageKey!,
       allowStandaloneRawImages,
-      liveDocument?.epoch ?? null,
-      liveDocument ? createHash("sha256").update(liveDocument.sourceText)
-        .update(liveDocument.projectionSource).update(JSON.stringify(liveDocument.projection)).digest("hex") : revision])
-    const cached = await this.annotationDocuments.get(cacheKey(projectionRevision),
-      () => this.loadAnnotationMarkdown(item, versionId, liveDocument, allowStandaloneRawImages),
-      (value) => cacheKey(liveDocument ? null : createHash("sha256").update(JSON.stringify(value.projection)).digest("hex")))
+      liveEpoch: liveDocument?.epoch ?? null,
+      digest: liveDigest ?? revision,
+    })
+    const lookupKey = cacheKey(projectionRevision)
+    const cached = await this.annotationDocuments.get(lookupKey, async () => {
+      const previewHit = this.markdownPreviews.peek(lookupKey)
+      if (previewHit && !previewHit.truncated) {
+        return {
+          sourceText: previewHit.document.sourceText,
+          renderedText: previewHit.document.renderedText,
+          projection: previewHit.document.projection,
+        }
+      }
+      return this.loadAnnotationMarkdown(item, versionId, liveDocument, allowStandaloneRawImages)
+    }, (value) => cacheKey(liveDocument ? null : createHash("sha256").update(JSON.stringify(value.projection)).digest("hex")))
     recordAnnotationMetrics({
       documentCacheHit: Number(cached.status === "hit"), documentComputationShared: Number(cached.status === "shared"),
       sourceChars: cached.value.sourceText.length, renderedChars: cached.value.renderedText.length,
       hasLiveDocument: Number(Boolean(liveDocument)),
     })
-    const epoch = liveDocument?.epoch ?? (await measureAnnotationStage("document.epoch", () => this.prisma.driveCollaborationDocument.findUnique({
-      where: { itemId: item.id }, select: { epoch: true },
-    })))?.epoch ?? null
+    const epoch = liveDocument?.epoch ?? epochRecord?.epoch ?? null
     return { versionId, epoch, ...cached.value }
   }
 
@@ -4073,35 +4103,51 @@ export class DriveService implements OnApplicationBootstrap {
   private async resolveOwnedBrowserCurrent(input: {
     readonly userId: string
     readonly itemId: string
-  }): Promise<{ readonly root: DriveItemRecordWithStorage; readonly current: DriveItemRecordWithStorage }> {
+  }): Promise<{
+    readonly root: DriveItemRecordWithStorage
+    readonly current: DriveItemRecordWithStorage
+    readonly breadcrumbs: readonly DriveItemRecordWithStorage[]
+  }> {
     const current = await this.requireOwnedItem(input.userId, input.itemId) as DriveItemRecordWithStorage
     this.assertActiveBrowserItem(current)
-    const root = await this.findOwnerBrowserRoot(input.userId, current)
-    return { root, current }
-  }
-
-  private async findOwnerBrowserRoot(userId: string, item: DriveItemRecordWithStorage): Promise<DriveItemRecordWithStorage> {
-    let cursor = item
+    const breadcrumbs: DriveItemRecordWithStorage[] = [current]
+    let cursor = current
     while (cursor.parentId) {
-      const parent = await this.findActiveDriveItem(userId, cursor.parentId)
+      const parent = await this.findActiveDriveItem(input.userId, cursor.parentId)
       if (!parent) throw new NotFoundException("文件未找到")
+      breadcrumbs.push(parent)
       cursor = parent
     }
-    return cursor
+    breadcrumbs.reverse()
+    return { root: cursor, current, breadcrumbs }
   }
 
   private async resolveShareBrowserCurrent(
     share: DrivePublicShareValue,
     currentItemId?: string | null,
-  ): Promise<{ readonly root: DriveItemRecordWithStorage; readonly current: DriveItemRecordWithStorage }> {
+  ): Promise<{
+    readonly root: DriveItemRecordWithStorage
+    readonly current: DriveItemRecordWithStorage
+    readonly breadcrumbs: readonly DriveItemRecordWithStorage[]
+  }> {
     const root = await this.findActiveDriveItem(share.ownerId, share.item.id)
     if (!root) throw new NotFoundException("文件未找到")
-    if (!currentItemId || currentItemId === root.id) return { root, current: root }
+    if (!currentItemId || currentItemId === root.id) return { root, current: root, breadcrumbs: [root] }
     if (share.type !== "folder") throw new NotFoundException("文件未找到")
 
     const current = await this.findActiveDriveItem(share.ownerId, currentItemId)
-    if (!current || !await this.isDescendantOf(current.id, root.id)) throw new NotFoundException("文件未找到")
-    return { root, current }
+    if (!current) throw new NotFoundException("文件未找到")
+    const breadcrumbs: DriveItemRecordWithStorage[] = [current]
+    let cursor = current
+    while (cursor.id !== root.id) {
+      if (!cursor.parentId) throw new NotFoundException("文件未找到")
+      const parent = await this.findActiveDriveItem(share.ownerId, cursor.parentId)
+      if (!parent) throw new NotFoundException("文件未找到")
+      breadcrumbs.push(parent)
+      cursor = parent
+    }
+    breadcrumbs.reverse()
+    return { root, current, breadcrumbs }
   }
 
   private async findActiveDriveItem(userId: string, itemId: string): Promise<DriveItemRecordWithStorage | null> {
@@ -4300,6 +4346,7 @@ export class DriveService implements OnApplicationBootstrap {
   private async buildBrowserPreview(
     current: DriveItemRecordWithStorage,
     route: DriveBrowserRouteContext,
+    knownVersionId?: string | null,
   ) {
     if (current.type === DRIVE_ITEM_TYPE.folder) return null
     const item = toDriveBrowserSourceItem(current)
@@ -4309,7 +4356,8 @@ export class DriveService implements OnApplicationBootstrap {
       if (kind === "markdown") {
         const plainMarkdown = isPlainDriveMarkdownItem(item)
         const live = this.collaboration?.getLiveDocument(current.id) ?? null
-        const versionId = live?.checkpointVersionId ?? await this.findCurrentDriveFileVersionId(current)
+        const versionId = live?.checkpointVersionId
+          ?? (knownVersionId !== undefined ? knownVersionId : await this.findCurrentDriveFileVersionId(current))
         const prepared = await loadDriveMarkdownPreview(this.markdownPreviews, {
           itemId: current.id, versionId, storageKey, allowStandaloneRawImages: plainMarkdown, live,
         }, {
@@ -4321,7 +4369,9 @@ export class DriveService implements OnApplicationBootstrap {
         })
         const preview = { text: prepared.document.sourceText, truncated: prepared.truncated }
         const relativeImages = plainMarkdown
-          ? await measureDrivePreview("images", () => this.resolveDriveMarkdownRelativeImages(preview.text, current, route))
+          ? await measureDrivePreview("images", () =>
+              this.resolveDriveMarkdownRelativeImageReferences(prepared.document.relativeImages, current, route),
+            )
           : []
         const relativeImageUrls = new Map(relativeImages.map(({ reference, item: image }) => [
           reference.src,
@@ -4409,13 +4459,19 @@ export class DriveService implements OnApplicationBootstrap {
     const shareFileImageIds = route?.context === "share" && shareRoot?.type === DRIVE_ITEM_TYPE.file
       ? shareFileImageIdsOverride ?? await this.resolveShareMarkdownImageIds(route.shareId, shareRoot)
       : null
+    const lookupCache: RelativeImageLookupCache = {
+      itemById: new Map(),
+      childByParentAndName: new Map(),
+      folderChildrenByParentId: new Map(),
+      descendantById: new Map(),
+    }
 
     return Promise.all(references.map(async (reference) => {
       if (signal?.aborted) throw new Error("DRIVE_PDF_EXPORT_ABORTED")
-      const resolved = await this.resolveDriveMarkdownRelativeImageItem(markdownItem, reference)
+      const resolved = await this.resolveDriveMarkdownRelativeImageItem(markdownItem, reference, lookupCache)
       if (signal?.aborted) throw new Error("DRIVE_PDF_EXPORT_ABORTED")
       const allowed = resolved && (shareFolderRootId
-        ? await this.isDescendantOf(resolved.id, shareFolderRootId)
+        ? await this.isDescendantOfCached(resolved.id, shareFolderRootId, lookupCache)
         : shareFileImageIds
           ? shareFileImageIds.has(resolved.id)
           : true)
@@ -4424,9 +4480,23 @@ export class DriveService implements OnApplicationBootstrap {
     }))
   }
 
+  private async isDescendantOfCached(
+    itemId: string,
+    ancestorId: string,
+    lookupCache: RelativeImageLookupCache,
+  ): Promise<boolean> {
+    let pending = lookupCache.descendantById.get(itemId)
+    if (!pending) {
+      pending = this.isDescendantOf(itemId, ancestorId)
+      lookupCache.descendantById.set(itemId, pending)
+    }
+    return pending
+  }
+
   private async resolveDriveMarkdownRelativeImageItem(
     markdownItem: DriveItemRecordWithStorage,
     reference: DriveMarkdownRelativeImageReference,
+    lookupCache?: RelativeImageLookupCache,
   ): Promise<DriveItemRecordWithStorage | null> {
     if (reference.segments.length === 0 || reference.segments.length > DRIVE_MARKDOWN_IMAGE_PATH_MAX_SEGMENTS) return null
 
@@ -4441,14 +4511,16 @@ export class DriveService implements OnApplicationBootstrap {
       }
       if (segment === "..") {
         if (!folderId) return null
-        const folder = await this.findActiveDriveItem(markdownItem.userId, folderId)
+        const folder = lookupCache
+          ? await this.findActiveDriveItemCached(markdownItem.userId, folderId, lookupCache)
+          : await this.findActiveDriveItem(markdownItem.userId, folderId)
         if (!folder || folder.type !== DRIVE_ITEM_TYPE.folder) return null
         folderId = folder.parentId
         target = null
         continue
       }
 
-      const child = await this.findActiveDriveChildByName(markdownItem.userId, folderId, segment)
+      const child = await this.findActiveDriveChildByName(markdownItem.userId, folderId, segment, lookupCache)
       if (!child) return null
       if (finalSegment) {
         target = child
@@ -4463,33 +4535,63 @@ export class DriveService implements OnApplicationBootstrap {
     return target
   }
 
+  private async findActiveDriveItemCached(
+    userId: string,
+    itemId: string,
+    lookupCache: RelativeImageLookupCache,
+  ): Promise<DriveItemRecordWithStorage | null> {
+    let pending = lookupCache.itemById.get(itemId)
+    if (!pending) {
+      pending = this.findActiveDriveItem(userId, itemId)
+      lookupCache.itemById.set(itemId, pending)
+    }
+    return pending
+  }
+
   private async findActiveDriveChildByName(
     userId: string,
     parentId: string | null,
     normalizedName: string,
+    lookupCache?: RelativeImageLookupCache,
   ): Promise<DriveItemRecordWithStorage | null> {
-    const activeChildrenWhere = {
-      userId,
-      parentId,
-      deletedAt: null,
-      storageStatus: DRIVE_STORAGE_STATUS.active,
-      lifecycleStatus: DRIVE_ITEM_LIFECYCLE_STATUS.active,
-      publicAsset: null,
-    } as const
-    const directMatches = await this.prisma.driveItem.findMany({
-      where: { ...activeChildrenWhere, name: normalizedName },
-      include: driveItemWithShares,
-    }) as DriveItemRecordWithStorage[]
-    const exactDirectMatches = directMatches.filter((child) => child.name.normalize("NFC") === normalizedName)
-    if (exactDirectMatches.length === 1) return exactDirectMatches[0]
-    if (exactDirectMatches.length > 1) return null
+    const cacheKey = `${parentId ?? ""}\0${normalizedName}`
+    if (lookupCache) {
+      const existing = lookupCache.childByParentAndName.get(cacheKey)
+      if (existing) return existing
+    }
+    const loadChild = async (): Promise<DriveItemRecordWithStorage | null> => {
+      const activeChildrenWhere = {
+        userId,
+        parentId,
+        deletedAt: null,
+        storageStatus: DRIVE_STORAGE_STATUS.active,
+        lifecycleStatus: DRIVE_ITEM_LIFECYCLE_STATUS.active,
+        publicAsset: null,
+      } as const
+      const directMatches = await this.prisma.driveItem.findMany({
+        where: { ...activeChildrenWhere, name: normalizedName },
+        include: driveItemWithShares,
+      }) as DriveItemRecordWithStorage[]
+      const exactDirectMatches = directMatches.filter((child) => child.name.normalize("NFC") === normalizedName)
+      if (exactDirectMatches.length === 1) return exactDirectMatches[0]
+      if (exactDirectMatches.length > 1) return null
 
-    const normalizedMatches = await this.prisma.driveItem.findMany({
-      where: activeChildrenWhere,
-      include: driveItemWithShares,
-    }) as DriveItemRecordWithStorage[]
-    const exactNormalizedMatches = normalizedMatches.filter((child) => child.name.normalize("NFC") === normalizedName)
-    return exactNormalizedMatches.length === 1 ? exactNormalizedMatches[0] : null
+      const parentCacheKey = parentId ?? ""
+      let folderChildrenPromise = lookupCache?.folderChildrenByParentId.get(parentCacheKey)
+      if (!folderChildrenPromise) {
+        folderChildrenPromise = this.prisma.driveItem.findMany({
+          where: activeChildrenWhere,
+          include: driveItemWithShares,
+        }) as Promise<DriveItemRecordWithStorage[]>
+        lookupCache?.folderChildrenByParentId.set(parentCacheKey, folderChildrenPromise)
+      }
+      const normalizedMatches = await folderChildrenPromise
+      const exactNormalizedMatches = normalizedMatches.filter((child) => child.name.normalize("NFC") === normalizedName)
+      return exactNormalizedMatches.length === 1 ? exactNormalizedMatches[0] : null
+    }
+    const pending = loadChild()
+    lookupCache?.childByParentAndName.set(cacheKey, pending)
+    return pending
   }
 
   private async resolveShareMarkdownImageDownload(
@@ -5865,4 +5967,25 @@ function readUserAccessJwtSecret(source: NodeJS.ProcessEnv): string {
   const secret = source.USER_ACCESS_JWT_SECRET
   if (!secret || secret.length < 32) throw new Error("服务端环境变量无效：USER_ACCESS_JWT_SECRET")
   return secret
+}
+
+type RelativeImageLookupCache = {
+  readonly itemById: Map<string, Promise<DriveItemRecordWithStorage | null>>
+  readonly childByParentAndName: Map<string, Promise<DriveItemRecordWithStorage | null>>
+  readonly folderChildrenByParentId: Map<string, Promise<DriveItemRecordWithStorage[]>>
+  readonly descendantById: Map<string, Promise<boolean>>
+}
+
+function estimatePreparedMarkdownBytes(doc: {
+  readonly sourceText: string
+  readonly renderedText: string
+  readonly projection: DriveMarkdownProjectionDto
+}): number {
+  return (
+    doc.sourceText.length * 4
+    + doc.renderedText.length * 10
+    + doc.projection.blocks.length * 256
+    + doc.projection.segments.length * 128
+    + (doc.projection.images?.length ?? 0) * 256
+  )
 }

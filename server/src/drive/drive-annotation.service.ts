@@ -1020,7 +1020,7 @@ export class DriveAnnotationService {
     let cacheHits = 0
     let sharedComputations = 0
     let writes = 0
-    const refreshed = await Promise.all(prepared.map(async ({ thread, selectors, crdtSourceRange, resolutionKey, cachedResolution }) => {
+    const refreshed = await mapWithConcurrency(prepared, 8, async ({ thread, selectors, crdtSourceRange, resolutionKey, cachedResolution }) => {
       const diffSourceRange = diffSourceRangeByThreadId.get(thread.id) ?? null
       const cached = cachedResolution ? { value: cachedResolution, status: "hit" as const }
         : await this.anchorResolutions.get(resolutionKey, async () => measureAnnotationStageSync("anchor.resolve", () => selectors.kind === "image"
@@ -1059,7 +1059,7 @@ export class DriveAnnotationService {
         await measureAnnotationStage("thread.persist", () => this.prisma.driveAnnotationThread.update({ where: { id: thread.id }, data: { anchorStatus: legacyStatus } }))
       }
       return { ...thread, anchorStatus: legacyStatus, anchor }
-    }))
+    })
     recordAnnotationMetrics({ anchorCacheHitCount: cacheHits, anchorComputationSharedCount: sharedComputations, anchorWriteCount: writes })
     return refreshed
   }
@@ -1279,12 +1279,36 @@ function anchorRefreshData(selectors: DriveAnnotationSelectorsV2, versionId: str
 }
 
 function sameAnchorRefreshData(record: AnnotationAnchorRecord, update: ReturnType<typeof anchorRefreshData>): boolean {
-  return JSON.stringify(record.selectors) === JSON.stringify(update.selectors)
-    && record.positionStatus === update.positionStatus && record.quoteStatus === update.quoteStatus
+  return record.positionStatus === update.positionStatus
+    && record.quoteStatus === update.quoteStatus
     && record.lastResolvedVersionId === update.lastResolvedVersionId
-    && record.resolvedSourceStart === update.resolvedSourceStart && record.resolvedSourceEnd === update.resolvedSourceEnd
-    && record.resolvedRenderedStart === update.resolvedRenderedStart && record.resolvedRenderedEnd === update.resolvedRenderedEnd
+    && record.resolvedSourceStart === update.resolvedSourceStart
+    && record.resolvedSourceEnd === update.resolvedSourceEnd
+    && record.resolvedRenderedStart === update.resolvedRenderedStart
+    && record.resolvedRenderedEnd === update.resolvedRenderedEnd
     && record.confidence === update.confidence
+    && (record.selectors === update.selectors || JSON.stringify(record.selectors) === JSON.stringify(update.selectors))
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length <= 1) {
+    return items.length === 0 ? [] : [await worker(items[0], 0)]
+  }
+  const results = new Array<R>(items.length)
+  let nextIndex = 0
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (nextIndex < items.length) {
+      const currentIndex = nextIndex
+      nextIndex += 1
+      results[currentIndex] = await worker(items[currentIndex], currentIndex)
+    }
+  })
+  await Promise.all(workers)
+  return results
 }
 
 function buildAnchorCreateData(

@@ -1,5 +1,5 @@
 import { Button } from '@heroui/react'
-import { useCallback, useId, useState } from 'react'
+import { memo, useCallback, useId, useMemo, useState } from 'react'
 import type { DriveMarkdownOutlineItemDto } from '@synapse/shared'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -15,6 +15,7 @@ type DriveDocumentOutlineTreeProps = {
 type DriveDocumentOutlineListProps = DriveDocumentOutlineTreeProps & {
   readonly compact: boolean
   readonly collapsedItemIds: ReadonlySet<string>
+  readonly activeBranchIds: ReadonlySet<string> | null
   readonly onOpenChange: (itemId: string, open: boolean) => void
 }
 export function flattenDriveDocumentOutline(
@@ -25,7 +26,24 @@ export function flattenDriveDocumentOutline(
     ...flattenDriveDocumentOutline(item.children),
   ])
 }
-export function DriveDocumentOutlineTree({
+function collectOutlineActiveBranchIds(
+  items: readonly DriveMarkdownOutlineItemDto[],
+  activeItemId: string,
+  target: Set<string>
+): boolean {
+  for (const item of items) {
+    if (
+      item.id === activeItemId ||
+      (item.children.length > 0 &&
+        collectOutlineActiveBranchIds(item.children, activeItemId, target))
+    ) {
+      target.add(item.id)
+      return true
+    }
+  }
+  return false
+}
+export const DriveDocumentOutlineTree = memo(function DriveDocumentOutlineTree({
   items,
   compact = false,
   activeItemId,
@@ -42,33 +60,52 @@ export function DriveDocumentOutlineTree({
       return next
     })
   }, [])
+  const activeBranchIds = useMemo(() => {
+    if (!activeItemId) return null
+    const branch = new Set<string>()
+    collectOutlineActiveBranchIds(items, activeItemId, branch)
+    return branch
+  }, [activeItemId, items])
   return (
     <DriveDocumentOutlineList
       items={items}
       compact={compact}
       activeItemId={activeItemId}
+      activeBranchIds={activeBranchIds}
       onSelect={onSelect}
       collapsedItemIds={collapsedItemIds}
       onOpenChange={onOpenChange}
     />
   )
-}
+})
 function DriveDocumentOutlineList({
   items,
+  activeItemId,
+  activeBranchIds,
   ...props
 }: DriveDocumentOutlineListProps) {
   return (
     <ul className='flex flex-col gap-1'>
-      {items.map((item) => (
-        <DriveDocumentOutlineNode key={item.id} item={item} {...props} />
-      ))}
+      {items.map((item) => {
+        const inActiveBranch = Boolean(activeBranchIds?.has(item.id))
+        return (
+          <DriveDocumentOutlineNode
+            key={item.id}
+            item={item}
+            activeItemId={inActiveBranch ? activeItemId : null}
+            activeBranchIds={inActiveBranch ? activeBranchIds : null}
+            {...props}
+          />
+        )
+      })}
     </ul>
   )
 }
-function DriveDocumentOutlineNode({
+const DriveDocumentOutlineNode = memo(function DriveDocumentOutlineNode({
   item,
   compact,
   activeItemId,
+  activeBranchIds,
   onSelect,
   collapsedItemIds,
   onOpenChange,
@@ -135,6 +172,7 @@ function DriveDocumentOutlineNode({
             items={item.children}
             compact={compact}
             activeItemId={activeItemId}
+            activeBranchIds={activeBranchIds}
             onSelect={onSelect}
             collapsedItemIds={collapsedItemIds}
             onOpenChange={onOpenChange}
@@ -143,7 +181,7 @@ function DriveDocumentOutlineNode({
       ) : null}
     </li>
   )
-}
+})
 function outlineDepthClassName(depth: number): string {
   if (depth <= 1) return 'pl-0'
   if (depth === 2) return 'pl-3'

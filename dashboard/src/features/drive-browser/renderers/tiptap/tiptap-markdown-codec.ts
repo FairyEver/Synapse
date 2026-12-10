@@ -210,6 +210,11 @@ const remarkParser = unified()
   .use(remarkGfm)
   .use(remarkFrontmatter, ['yaml', 'toml'])
 
+const filteredUnsafeRulesCache = new WeakMap<
+  StringifyState['unsafe'],
+  StringifyState['unsafe']
+>()
+
 function createRemarkStringifier() {
   return unified()
     .use(remarkGfm)
@@ -225,9 +230,14 @@ function createRemarkStringifier() {
         text(node: { readonly value?: string }, _parent: unknown, state: unknown, info: StringifySafeConfig) {
           const stringifyState = state as StringifyState
           const originalUnsafe = stringifyState.unsafe
-          stringifyState.unsafe = originalUnsafe.filter(
-            (rule) => !(rule.character === '<' && rule.inConstruct !== 'destinationLiteral'),
-          )
+          let filteredUnsafe = filteredUnsafeRulesCache.get(originalUnsafe)
+          if (!filteredUnsafe) {
+            filteredUnsafe = originalUnsafe.filter(
+              (rule) => !(rule.character === '<' && rule.inConstruct !== 'destinationLiteral'),
+            )
+            filteredUnsafeRulesCache.set(originalUnsafe, filteredUnsafe)
+          }
+          stringifyState.unsafe = filteredUnsafe
           try {
             const safeValue = stringifyState.safe(node.value, info)
             return escapeSignificantAngleBrackets(safeValue)

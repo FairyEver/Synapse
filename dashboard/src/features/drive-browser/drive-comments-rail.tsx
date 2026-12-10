@@ -148,7 +148,7 @@ type AnchoredRailCard =
       readonly anchorTop: number
       readonly draft: MarkdownCommentDraft
     }
-export function DriveCommentsRail({
+export const DriveCommentsRail = memo(function DriveCommentsRail({
   mode = 'anchored',
   threads,
   draft,
@@ -456,7 +456,7 @@ export function DriveCommentsRail({
       {unlocatedDialog}
     </div>
   )
-}
+})
 function UnlocatedCommentsButton({
   count,
   label,
@@ -548,31 +548,33 @@ function UnlocatedCommentsDialog({
             <p>{`${threads.length} 条评论无法定位到当前文档`}</p>
           </Modal.Header>
           <Modal.Body data-drive-comments-dialog-scroll='true'>
-            <div className='space-y-2'>
-              {threads.map((item) => (
-                <div
-                  key={item.thread.id}
-                  data-markdown-comment-thread-id={item.thread.id}
-                >
-                  <ThreadView
-                    notificationLoading={loading}
-                    thread={item.thread}
-                    positionUnavailable={
-                      item.placement.status === 'unavailable' &&
-                      item.thread.anchorStatus !== 'orphaned'
-                    }
-                    active={item.thread.id === activeThreadId}
-                    canReply={canReply}
-                    compact={compact}
-                    onFocusThread={onFocusThread}
-                    onReply={onReply}
-                    onUpdateThreadStatus={onUpdateThreadStatus}
-                    onUpdateComment={onUpdateComment}
-                    onDeleteComment={onDeleteComment}
-                  />
-                </div>
-              ))}
-            </div>
+            {open ? (
+              <div className='space-y-2'>
+                {threads.map((item) => (
+                  <div
+                    key={item.thread.id}
+                    data-markdown-comment-thread-id={item.thread.id}
+                  >
+                    <ThreadView
+                      notificationLoading={loading}
+                      thread={item.thread}
+                      positionUnavailable={
+                        item.placement.status === 'unavailable' &&
+                        item.thread.anchorStatus !== 'orphaned'
+                      }
+                      active={item.thread.id === activeThreadId}
+                      canReply={canReply}
+                      compact={compact}
+                      onFocusThread={onFocusThread}
+                      onReply={onReply}
+                      onUpdateThreadStatus={onUpdateThreadStatus}
+                      onUpdateComment={onUpdateComment}
+                      onDeleteComment={onDeleteComment}
+                    />
+                  </div>
+                ))}
+              </div>
+            ) : null}
           </Modal.Body>
         </Modal.Dialog>
       </Modal.Container>

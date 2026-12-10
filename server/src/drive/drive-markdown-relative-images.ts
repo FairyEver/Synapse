@@ -48,6 +48,8 @@ const QUOTED_ATTRIBUTE_PATTERN = /\b([a-z][a-z\d:-]*)\s*=\s*(["'])(.*?)\2/giu
 const SAFE_RASTER_EXTENSION_PATTERN = /\.(?:png|jpe?g|webp|gif|avif|ico)$/iu
 const LOOSE_INLINE_IMAGE_PATTERN = /!\[([^\]\r\n]*)\]\(([^()\r\n]* [^()\r\n]*)\)/gu
 
+const relativeImageRemarkParser = unified().use(remarkParse).freeze()
+
 export function extractDriveMarkdownRelativeImages(
   markdown: string,
   limit = DRIVE_MARKDOWN_RELATIVE_IMAGE_LIMIT,
@@ -56,8 +58,19 @@ export function extractDriveMarkdownRelativeImages(
     readonly dedupeKey?: (reference: DriveMarkdownRelativeImageReference) => string
   } = {},
 ): DriveMarkdownRelativeImageReference[] {
-  const tree = unified().use(remarkParse).parse(markdown) as MarkdownAstNode
+  const tree = relativeImageRemarkParser.parse(markdown) as MarkdownAstNode
   normalizeDriveMarkdownLooseImageNodes(tree)
+  return extractDriveMarkdownRelativeImagesFromTree(tree, limit, options)
+}
+
+export function extractDriveMarkdownRelativeImagesFromTree(
+  tree: MarkdownAstNode,
+  limit = DRIVE_MARKDOWN_RELATIVE_IMAGE_LIMIT,
+  options: {
+    readonly includeStandaloneRawImages?: boolean
+    readonly dedupeKey?: (reference: DriveMarkdownRelativeImageReference) => string
+  } = {},
+): DriveMarkdownRelativeImageReference[] {
   const definitions = collectImageDefinitions(tree)
   const references = new Map<string, DriveMarkdownRelativeImageReference>()
 

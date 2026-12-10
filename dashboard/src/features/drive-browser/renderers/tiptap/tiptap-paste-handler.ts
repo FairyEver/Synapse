@@ -37,7 +37,7 @@ const HARMLESS_SINGLE_IMAGE_CONTAINERS = new Set([
 ])
 const DANGEROUS_PASTE_ELEMENTS_SELECTOR =
   'script, style, iframe, object, embed, noscript, template'
-const DATA_URI_RE = /^data:([^;,]+)((?:;[^;,=]+=[^;,]+)*)(;base64)?,([\s\S]*)$/iu
+const DATA_URI_HEADER_RE = /^data:([^;,]+)((?:;[^;,=]+=[^;,]+)*)(;base64)?$/iu
 
 const EXTENSION_BY_MIME = new Map<string, string>(
   Object.entries(DRIVE_PUBLIC_ASSET_IMAGE_MIME_BY_EXTENSION).map(
@@ -289,7 +289,7 @@ export function dataImageUriToFile(
   const rawHeader = trimmed.slice(0, commaIndex)
   const payload = trimmed.slice(commaIndex + 1)
   const normalizedHeader = rawHeader.replace(/[\u0000-\u0020\u007f]+/gu, '')
-  const match = DATA_URI_RE.exec(`${normalizedHeader},${payload}`)
+  const match = DATA_URI_HEADER_RE.exec(normalizedHeader)
   if (!match) {
     return { error: '格式不支持。' }
   }
@@ -708,6 +708,13 @@ export function createDriveTipTapPasteHandler(
     const hasHtml = html.trim().length > 0
 
     if (hasHtml) {
+      if (
+        imageFiles.length === 0 &&
+        slice.size > 0 &&
+        !/<img\b/iu.test(html)
+      ) {
+        return false
+      }
       const parsedDoc = new window.DOMParser().parseFromString(html, 'text/html')
       const bodyHasContent = hasMeaningfulBodyContent(parsedDoc.body)
       const isSingleImageHtml = isSingleImageDocument(parsedDoc)

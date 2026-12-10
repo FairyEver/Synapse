@@ -122,7 +122,6 @@ export function useDriveEditorCommentGeometry(input: DriveEditorCommentGeometryI
     if (modelDirtyRef.current || !modelRef.current) {
       const codeBlockTextByElement = codeBlockReader?.() ?? null
       const nextModel = createDriveEditorTextModel(contentRoot, codeBlockTextByElement)
-      observeContentImages(contentRoot, resizeObserverRef.current, observedImagesRef.current)
       const previousText = previousTextRef.current
       if (previousText === null || (current.isClean && previousText !== nextModel.text)) {
         workingRangesRef.current = initialWorkingRanges(current.threads, nextModel.text)
@@ -226,22 +225,35 @@ export function useDriveEditorCommentGeometry(input: DriveEditorCommentGeometryI
       ) {
         return
       }
-      const hasAddedElementNodes = records.some((record) =>
-        record.type === 'childList' && record.addedNodes.length > 0,
-      )
-      const rootChanged = updateObservedContentRoot(hasAddedElementNodes)
+      const rootChanged = updateObservedContentRoot(false)
       if (rootChanged) {
         schedule(true)
         return
       }
       if (!observedContentRoot) return
-      const contentChanged = records.some((record) => {
-        if (record.target !== observedContentRoot && !observedContentRoot?.contains(record.target)) {
-          return false
+      let contentChanged = false
+      let addedImageNodes = false
+      for (const record of records) {
+        if (record.target !== observedContentRoot && !observedContentRoot.contains(record.target)) {
+          continue
         }
-        if (hasCodeBlockReader && isInsideCodeMirror(record.target)) return false
-        return true
-      })
+        if (hasCodeBlockReader && isInsideCodeMirror(record.target)) continue
+        contentChanged = true
+        if (!addedImageNodes && record.type === 'childList' && record.addedNodes.length > 0) {
+          for (const addedNode of record.addedNodes) {
+            if (
+              addedNode instanceof HTMLImageElement
+              || (addedNode instanceof Element && addedNode.querySelector('img:not(.ProseMirror-separator)') !== null)
+            ) {
+              addedImageNodes = true
+              break
+            }
+          }
+        }
+      }
+      if (addedImageNodes) {
+        observeContentImages(observedContentRoot, resizeObserver, observedImages)
+      }
       if (contentChanged) schedule(true)
     })
     mutationObserver.observe(contentHost, { characterData: true, childList: true, subtree: true })
@@ -785,6 +797,7 @@ function measureGeometry(input: {
   const overlayRects: DriveEditorCommentOverlayRect[] = []
   const measuredRanges = new Map<string, readonly DOMRect[]>()
   let imageCandidates: readonly DriveEditorImageCandidate[] | null = null
+  let imageCandidateRectByElement: Map<HTMLElement, DOMRect> | null = null
 
   for (const thread of input.threads) {
     const positionUnavailable = thread.anchor
@@ -795,7 +808,15 @@ function measureGeometry(input: {
       continue
     }
     if (thread.target.kind === 'image') {
-      imageCandidates ??= collectDriveEditorImageCandidates(input.contentRoot)
+      if (!imageCandidates) {
+        imageCandidates = collectDriveEditorImageCandidates(input.contentRoot)
+        imageCandidateRectByElement = new Map()
+        for (const candidate of imageCandidates) {
+          if (candidate.rect) {
+            imageCandidateRectByElement.set(candidate.element, candidate.rect)
+          }
+        }
+      }
       const image = findDriveEditorCommentImage(
         input.contentRoot,
         thread,
@@ -807,7 +828,7 @@ function measureGeometry(input: {
         anchorTopByThreadId[thread.id] = null
         continue
       }
-      const rect = image.getBoundingClientRect()
+      const rect = imageCandidateRectByElement?.get(image) ?? image.getBoundingClientRect()
       if ((hostRect.width > 0 || hostRect.height > 0) && (rect.width <= 0 || rect.height <= 0)) {
         anchorTopByThreadId[thread.id] = null
         continue
@@ -842,7 +863,7 @@ function measureGeometry(input: {
   return {
     anchorTopByThreadId,
     overlayRects,
-    naturalHeight: input.contentHost.getBoundingClientRect().height,
+    naturalHeight: hostRect.height,
   }
 }
 
@@ -988,6 +1009,7 @@ type DriveEditorImageCandidate = {
   readonly fallbackAuthoredSrc: string | null
   readonly alt: string
   readonly title: string | null
+  readonly rect: DOMRect | null
 }
 
 function resolvePreviewImageSource(
@@ -998,25 +1020,31 @@ function resolvePreviewImageSource(
   return imagePreviewUrls.get(authoredSource) ?? null
 }
 
-function isHiddenOrCollapsedCommentElement(element: HTMLElement, rootHasLayout: boolean): boolean {
+function measureVisibleCommentElementRect(
+  element: HTMLElement,
+  rootHasLayout: boolean,
+): { readonly visible: boolean; readonly rect: DOMRect | null } {
   if (
     element.hidden
     || element.hasAttribute('hidden')
     || element.getAttribute('aria-hidden') === 'true'
     || Boolean(element.closest('[hidden], [aria-hidden="true"]'))
   ) {
-    return true
+    return { visible: false, rect: null }
   }
-  if (element.style.display === 'none') return true
-  if (element.isConnected) {
+  if (element.style.display === 'none') return { visible: false, rect: null }
+  if (element.isConnected && element.offsetParent === null) {
     const view = element.ownerDocument.defaultView
-    if (view?.getComputedStyle(element).display === 'none') return true
+    if (view?.getComputedStyle(element).display === 'none') {
+      return { visible: false, rect: null }
+    }
   }
   if (rootHasLayout) {
     const rect = element.getBoundingClientRect()
-    if (rect.width <= 0 || rect.height <= 0) return true
+    if (rect.width <= 0 || rect.height <= 0) return { visible: false, rect: null }
+    return { visible: true, rect }
   }
-  return false
+  return { visible: true, rect: null }
 }
 
 function collectDriveEditorImageCandidates(root: HTMLElement): readonly DriveEditorImageCandidate[] {
@@ -1028,7 +1056,8 @@ function collectDriveEditorImageCandidates(root: HTMLElement): readonly DriveEdi
   for (const element of root.querySelectorAll<HTMLElement>(
     'img[src]:not(.ProseMirror-separator), [data-drive-markdown-image-fallback="true"]',
   )) {
-    if (isHiddenOrCollapsedCommentElement(element, rootHasLayout)) continue
+    const visibility = measureVisibleCommentElementRect(element, rootHasLayout)
+    if (!visibility.visible) continue
     if (element instanceof HTMLImageElement) {
       const wrapper = element.closest('[data-drive-image-wrapper="true"]')
       if (wrapper) seenWrappers.add(wrapper)
@@ -1038,6 +1067,7 @@ function collectDriveEditorImageCandidates(root: HTMLElement): readonly DriveEdi
         fallbackAuthoredSrc: null,
         alt: element.alt,
         title: normalizeImageTitle(element.getAttribute('title')),
+        rect: visibility.rect,
       })
       continue
     }
@@ -1056,6 +1086,7 @@ function collectDriveEditorImageCandidates(root: HTMLElement): readonly DriveEdi
       fallbackAuthoredSrc,
       alt,
       title,
+      rect: visibility.rect,
     })
   }
 

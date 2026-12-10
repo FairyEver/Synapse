@@ -27,8 +27,15 @@ export type DriveRendererToolbarContextValue = {
   readonly clearScope: (scope: string) => void
 }
 
+type DriveRendererToolbarActionsContextValue = Pick<
+  DriveRendererToolbarContextValue,
+  'registerItems' | 'registerUnsavedState' | 'clearScope'
+>
+
 const DriveRendererToolbarContext =
   createContext<DriveRendererToolbarContextValue | null>(null)
+const DriveRendererToolbarActionsContext =
+  createContext<DriveRendererToolbarActionsContextValue | null>(null)
 const useIsoLayoutEffect =
   typeof window === 'undefined' ? useEffect : useLayoutEffect
 
@@ -62,6 +69,7 @@ export function DriveRendererToolbarProvider({
   const registerItems = useCallback(
     (scope: string, items: readonly DriveRendererToolbarItem[]) => {
       setItemsByScope((current) => {
+        if (current.get(scope) === items) return current
         const next = new Map(current)
         next.set(scope, items)
         return next
@@ -93,6 +101,15 @@ export function DriveRendererToolbarProvider({
     [unsavedByScope]
   )
 
+  const actions = useMemo<DriveRendererToolbarActionsContextValue>(
+    () => ({
+      registerItems,
+      registerUnsavedState,
+      clearScope,
+    }),
+    [clearScope, registerItems, registerUnsavedState]
+  )
+
   const value = useMemo<DriveRendererToolbarContextValue>(
     () => ({
       hasUnsavedChanges,
@@ -105,9 +122,11 @@ export function DriveRendererToolbarProvider({
   )
 
   return (
-    <DriveRendererToolbarContext.Provider value={value}>
-      {children}
-    </DriveRendererToolbarContext.Provider>
+    <DriveRendererToolbarActionsContext.Provider value={actions}>
+      <DriveRendererToolbarContext.Provider value={value}>
+        {children}
+      </DriveRendererToolbarContext.Provider>
+    </DriveRendererToolbarActionsContext.Provider>
   )
 }
 
@@ -128,8 +147,8 @@ export function useRegisterDriveRendererToolbarItems(
   scope: string,
   items: readonly DriveRendererToolbarItem[]
 ): void {
-  const toolbar = useOptionalDriveRendererToolbar()
-  const registerItems = toolbar?.registerItems
+  const actions = useContext(DriveRendererToolbarActionsContext)
+  const registerItems = actions?.registerItems
   useIsoLayoutEffect(() => {
     if (!registerItems) return undefined
     return registerItems(scope, items)
@@ -140,8 +159,8 @@ export function useRegisterDriveRendererUnsavedState(
   scope: string,
   dirty: boolean
 ): void {
-  const toolbar = useOptionalDriveRendererToolbar()
-  const registerUnsavedState = toolbar?.registerUnsavedState
+  const actions = useContext(DriveRendererToolbarActionsContext)
+  const registerUnsavedState = actions?.registerUnsavedState
   useIsoLayoutEffect(() => {
     if (!registerUnsavedState) return undefined
     return registerUnsavedState(scope, dirty)

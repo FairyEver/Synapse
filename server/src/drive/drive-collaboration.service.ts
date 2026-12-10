@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, OnApplicationShutdown } from "@nestjs/common"
-import { codePointCount, DRIVE_MAX_FILE_BYTES, DRIVE_MAX_FILE_SIZE_LABEL, isPlainDriveMarkdownItem, type DriveAnnotationCrdtRangeSelector, type DriveAnnotationTextPositionSelector, type DriveCollaborationControlMessage, type DriveFileContentUpdateResult, type DriveMarkdownOutlineItemDto, type DriveMarkdownProjectionDto } from "@synapse/shared"
+import { DRIVE_MAX_FILE_BYTES, DRIVE_MAX_FILE_SIZE_LABEL, isPlainDriveMarkdownItem, type DriveAnnotationCrdtRangeSelector, type DriveAnnotationTextPositionSelector, type DriveCollaborationControlMessage, type DriveFileContentUpdateResult, type DriveMarkdownOutlineItemDto, type DriveMarkdownProjectionDto } from "@synapse/shared"
 import { createHash, randomUUID } from "node:crypto"
 import * as Y from "yjs"
 import { Awareness } from "y-protocols/awareness"
@@ -75,6 +75,10 @@ type CollaborationRoom = {
   previewTimer: NodeJS.Timeout | null
   dirtySince: number | null
   acceptingWrites: boolean
+  cachedText: string | null
+  cachedUtf8Bytes: number | null
+  cachedUtf16ToCodePoint: Uint32Array | null
+  liveRevision: number
 }
 
 const persistenceBatchDelayMs = 250
@@ -92,6 +96,7 @@ const initializationOrigin = Symbol("drive-collaboration-initialization")
 export class DriveCollaborationService implements OnApplicationShutdown {
   private readonly logger = new Logger(DriveCollaborationService.name)
   private readonly rooms = new Map<string, CollaborationRoom>()
+  private readonly pendingRooms = new Map<string, Promise<CollaborationRoom>>()
   private readonly enabled = loadEnv(process.env).driveCollaborationEnabled
 
   constructor(
@@ -107,6 +112,11 @@ export class DriveCollaborationService implements OnApplicationShutdown {
   }
 
   async ensureDocument(itemId: string, checkpointVersionId: string): Promise<{ readonly epoch: string; readonly checkpointVersionId: string }> {
+    const fastExisting = await this.prisma.driveCollaborationDocument.findUnique({
+      where: { itemId },
+      select: { epoch: true, checkpointVersionId: true },
+    })
+    if (fastExisting?.checkpointVersionId === checkpointVersionId) return fastExisting
     return this.prisma.$transaction(async (tx) => {
       await lockDriveItem(tx, itemId)
       const existing = await tx.driveCollaborationDocument.findUnique({ where: { itemId } })
@@ -134,9 +144,11 @@ export class DriveCollaborationService implements OnApplicationShutdown {
     readonly epoch: string
     readonly checkpointVersionId: string
     readonly durableSequence: bigint
+    readonly hasLiveChanges: boolean
   }> {
     if (!this.enabled) throw new BadRequestException("实时协同未启用。")
     const room = await this.getOrLoadRoom(access)
+    const hasLiveChanges = room.durableSequence !== room.checkpointSequence || room.pending.length > 0
     if (expectedEpoch && expectedEpoch !== room.epoch) {
       return {
         accepted: false,
@@ -144,6 +156,7 @@ export class DriveCollaborationService implements OnApplicationShutdown {
         epoch: room.epoch,
         checkpointVersionId: room.checkpointVersionId,
         durableSequence: room.durableSequence,
+        hasLiveChanges,
       }
     }
     const previous = room.connections.get(connection.clientId)
@@ -159,6 +172,7 @@ export class DriveCollaborationService implements OnApplicationShutdown {
       epoch: room.epoch,
       checkpointVersionId: room.checkpointVersionId,
       durableSequence: room.durableSequence,
+      hasLiveChanges,
     }
   }
 
@@ -171,9 +185,22 @@ export class DriveCollaborationService implements OnApplicationShutdown {
     if (room.leaveCheckpointTimer) clearTimeout(room.leaveCheckpointTimer)
     room.leaveCheckpointTimer = setTimeout(() => {
       room.leaveCheckpointTimer = null
-      void this.checkpoint(itemId, "last_editor_left").catch((error: unknown) => {
-        this.logRoomFailure(room, "Drive collaboration leave checkpoint failed", error)
-      })
+      void (async () => {
+        try {
+          if (room.durableSequence !== room.checkpointSequence || room.pending.length > 0 || room.dirtySince !== null) {
+            await this.checkpoint(itemId, "last_editor_left")
+          }
+        } catch (error: unknown) {
+          this.logRoomFailure(room, "Drive collaboration leave checkpoint failed", error)
+          return
+        }
+        if (this.rooms.get(itemId) === room && room.connections.size === 0 && room.pending.length === 0 && !room.flushPromise) {
+          this.rooms.delete(itemId)
+          this.clearRoomTimers(room)
+          room.awareness.destroy()
+          room.doc.destroy()
+        }
+      })()
     }, leaveCheckpointDelayMs)
     room.leaveCheckpointTimer.unref?.()
   }
@@ -182,15 +209,17 @@ export class DriveCollaborationService implements OnApplicationShutdown {
     const room = this.rooms.get(itemId)
     const connection = room?.connections.get(clientId)
     if (!room || !room.acceptingWrites || !connection || !connection.canWrite || !connection.userId) throw new ConflictException("当前连接不可编辑。")
-    const candidate = new Y.Doc()
-    Y.applyUpdate(candidate, Y.encodeStateAsUpdate(room.doc), initializationOrigin)
-    Y.applyUpdate(candidate, update, initializationOrigin)
-    const candidateSize = Buffer.byteLength(candidate.getText("content").toString(), "utf8")
-    candidate.destroy()
-    if (candidateSize > DRIVE_MAX_FILE_BYTES) {
-      const message = `文件超过 ${DRIVE_MAX_FILE_SIZE_LABEL} 限制。`
-      connection.sendControl({ type: "error", code: "DRIVE_COLLABORATION_TOO_LARGE", message })
-      throw new BadRequestException(message)
+    if (getRoomUtf8Bytes(room) + update.byteLength > DRIVE_MAX_FILE_BYTES) {
+      const candidate = new Y.Doc()
+      Y.applyUpdate(candidate, Y.encodeStateAsUpdate(room.doc), initializationOrigin)
+      Y.applyUpdate(candidate, update, initializationOrigin)
+      const candidateSize = Buffer.byteLength(candidate.getText("content").toString(), "utf8")
+      candidate.destroy()
+      if (candidateSize > DRIVE_MAX_FILE_BYTES) {
+        const message = `文件超过 ${DRIVE_MAX_FILE_SIZE_LABEL} 限制。`
+        connection.sendControl({ type: "error", code: "DRIVE_COLLABORATION_TOO_LARGE", message })
+        throw new BadRequestException(message)
+      }
     }
     Y.applyUpdate(room.doc, update, connection)
     room.pending.push({ update, connection, updateId: randomUUID() })
@@ -212,14 +241,16 @@ export class DriveCollaborationService implements OnApplicationShutdown {
     readonly checkpointVersionId: string
     readonly projection: DriveMarkdownProjectionDto
     readonly projectionSource: string
+    readonly liveRevision: number
   } | null {
     const room = this.rooms.get(itemId)
     return room ? {
-      sourceText: room.text.toString(),
+      sourceText: getRoomText(room),
       epoch: room.epoch,
       checkpointVersionId: room.checkpointVersionId,
       projection: room.projectionState.projection,
       projectionSource: room.projectionState.source,
+      liveRevision: room.liveRevision,
     } : null
   }
 
@@ -244,10 +275,13 @@ export class DriveCollaborationService implements OnApplicationShutdown {
       const start = Y.createAbsolutePositionFromRelativePosition(Y.decodeRelativePosition(Buffer.from(selector.start, "base64")), room.doc)
       const end = Y.createAbsolutePositionFromRelativePosition(Y.decodeRelativePosition(Buffer.from(selector.end, "base64")), room.doc)
       if (!start || !end || start.type !== room.text || end.type !== room.text || end.index < start.index) return null
-      const sourceText = room.text.toString()
+      const utf16ToCodePoint = getRoomUtf16ToCodePoint(room)
+      const maxUtf16 = utf16ToCodePoint.length - 1
+      const clampedStart = Math.max(0, Math.min(start.index, maxUtf16))
+      const clampedEnd = Math.max(clampedStart, Math.min(end.index, maxUtf16))
       return {
-        start: codePointCount(sourceText.slice(0, start.index)),
-        end: codePointCount(sourceText.slice(0, end.index)),
+        start: utf16ToCodePoint[clampedStart] ?? 0,
+        end: utf16ToCodePoint[clampedEnd] ?? 0,
       }
     } catch {
       return null
@@ -270,7 +304,7 @@ export class DriveCollaborationService implements OnApplicationShutdown {
     await this.flushRoom(room)
     if (room.pending.length > 0) throw new ConflictException("协同更新尚未持久化。")
 
-    const body = Buffer.from(room.text.toString(), "utf8")
+    const body = Buffer.from(getRoomText(room), "utf8")
     const current = await this.prisma.driveItem.findFirst({
       where: { id: itemId, userId: room.ownerId, type: DRIVE_ITEM_TYPE.file, deletedAt: null, lifecycleStatus: DRIVE_ITEM_LIFECYCLE_STATUS.active },
       include: { fileVersions: { where: { id: room.checkpointVersionId, deletedAt: null }, take: 1 } },
@@ -502,8 +536,21 @@ export class DriveCollaborationService implements OnApplicationShutdown {
       if (durable?.epoch === existing.epoch && durable.checkpointVersionId === existing.checkpointVersionId) return existing
       this.rooms.delete(access.itemId)
       this.clearRoomTimers(existing)
+      existing.awareness.destroy()
       existing.doc.destroy()
     }
+    const pending = this.pendingRooms.get(access.itemId)
+    if (pending) return pending
+    const loadPromise = this.loadRoomFromStorage(access).finally(() => {
+      if (this.pendingRooms.get(access.itemId) === loadPromise) {
+        this.pendingRooms.delete(access.itemId)
+      }
+    })
+    this.pendingRooms.set(access.itemId, loadPromise)
+    return loadPromise
+  }
+
+  private async loadRoomFromStorage(access: DriveCollaborationAccess): Promise<CollaborationRoom> {
     const item = await this.prisma.driveItem.findFirst({
       where: {
         id: access.itemId,
@@ -520,30 +567,45 @@ export class DriveCollaborationService implements OnApplicationShutdown {
     })
     if (!version) throw new BadRequestException("文件版本不存在。")
     await this.ensureDocument(item.id, version.id)
-    const document = await this.prisma.driveCollaborationDocument.findUniqueOrThrow({ where: { itemId: item.id } })
+    const [document, checkpointObject, checkpointProjection] = await Promise.all([
+      this.prisma.driveCollaborationDocument.findUniqueOrThrow({ where: { itemId: item.id } }),
+      this.storage.getObjectStream({ key: version.storageKey }),
+      this.projections.load(version.id),
+    ])
     const doc = new Y.Doc()
-    const checkpointObject = await this.storage.getObjectStream({ key: version.storageKey })
     const checkpointSource = await readStreamBuffer(checkpointObject.stream, DRIVE_MAX_FILE_BYTES)
-    if (document.snapshotStorageKey) {
-      const snapshotObject = await this.storage.getObjectStream({ key: document.snapshotStorageKey })
-      const snapshot = await readStreamBuffer(snapshotObject.stream, objectReadMaxBytes)
-      if (document.snapshotSha256 && sha256(snapshot) !== document.snapshotSha256) throw new Error("collaboration_snapshot_hash_mismatch")
-      Y.applyUpdate(doc, snapshot, initializationOrigin)
+    const checkpointSourceText = checkpointSource.toString("utf8")
+    const [segments, snapshotBuffer] = await Promise.all([
+      this.prisma.driveCollaborationSegment.findMany({
+        where: { itemId: item.id, epoch: document.epoch, deletePending: false },
+        orderBy: { sequenceStart: "asc" },
+      }),
+      document.snapshotStorageKey
+        ? this.storage.getObjectStream({ key: document.snapshotStorageKey }).then((snapshotObject) =>
+            readStreamBuffer(snapshotObject.stream, objectReadMaxBytes),
+          )
+        : Promise.resolve(null),
+    ])
+    if (snapshotBuffer) {
+      if (document.snapshotSha256 && sha256(snapshotBuffer) !== document.snapshotSha256) throw new Error("collaboration_snapshot_hash_mismatch")
+      Y.applyUpdate(doc, snapshotBuffer, initializationOrigin)
     } else {
-      doc.getText("content").insert(0, checkpointSource.toString("utf8"))
+      doc.getText("content").insert(0, checkpointSourceText)
     }
-    const segments = await this.prisma.driveCollaborationSegment.findMany({
-      where: { itemId: item.id, epoch: document.epoch, deletePending: false },
-      orderBy: { sequenceStart: "asc" },
-    })
-    for (const segment of segments) {
-      const object = await this.storage.getObjectStream({ key: segment.storageKey })
-      const update = await readStreamBuffer(object.stream, persistenceBatchMaxBytes * 4)
-      if (sha256(update) !== segment.sha256) throw new Error("collaboration_segment_hash_mismatch")
-      Y.applyUpdate(doc, update, initializationOrigin)
+    if (segments.length > 0) {
+      const segmentBuffers = await Promise.all(
+        segments.map(async (segment) => {
+          const object = await this.storage.getObjectStream({ key: segment.storageKey })
+          const update = await readStreamBuffer(object.stream, persistenceBatchMaxBytes * 4)
+          if (sha256(update) !== segment.sha256) throw new Error("collaboration_segment_hash_mismatch")
+          return update
+        }),
+      )
+      for (const update of segmentBuffers) {
+        Y.applyUpdate(doc, update, initializationOrigin)
+      }
     }
     const currentSource = doc.getText("content").toString()
-    const checkpointProjection = await this.projections.load(version.id)
     const currentProjection = await renderDriveMarkdownFragment(currentSource, {
       allowStandaloneRawImages: isPlainDriveMarkdownItem({
         name: item.name,
@@ -551,9 +613,13 @@ export class DriveCollaborationService implements OnApplicationShutdown {
         mimeType: item.mimeType,
       }),
       imageLoading: "browser",
-      previousProjection: checkpointProjection
-        ? { source: checkpointSource.toString("utf8"), projection: checkpointProjection }
-        : null,
+      ...(checkpointProjection && currentSource === checkpointSourceText
+        ? { projection: checkpointProjection }
+        : {
+            previousProjection: checkpointProjection
+              ? { source: checkpointSourceText, projection: checkpointProjection }
+              : null,
+          }),
     })
     const awareness = new Awareness(doc)
     awareness.setLocalState(null)
@@ -588,7 +654,17 @@ export class DriveCollaborationService implements OnApplicationShutdown {
       previewTimer: null,
       dirtySince: null,
       acceptingWrites: true,
+      cachedText: currentSource,
+      cachedUtf8Bytes: Buffer.byteLength(currentSource, "utf8"),
+      cachedUtf16ToCodePoint: null,
+      liveRevision: 0,
     }
+    doc.on("update", () => {
+      room.cachedText = null
+      room.cachedUtf8Bytes = null
+      room.cachedUtf16ToCodePoint = null
+      room.liveRevision += 1
+    })
     this.rooms.set(item.id, room)
     return room
   }
@@ -650,7 +726,7 @@ export class DriveCollaborationService implements OnApplicationShutdown {
       this.schedulePersistence(room, { retry: true })
       throw error
     }
-    const bodySize = BigInt(Buffer.byteLength(room.text.toString(), "utf8"))
+    const bodySize = BigInt(getRoomUtf8Bytes(room))
     try {
       await this.prisma.$transaction(async (tx) => {
         await lockDriveItem(tx, room.itemId)
@@ -714,7 +790,7 @@ export class DriveCollaborationService implements OnApplicationShutdown {
     if (room.previewTimer) clearTimeout(room.previewTimer)
     room.previewTimer = setTimeout(() => {
       room.previewTimer = null
-      const source = room.text.toString()
+      const source = getRoomText(room)
       void renderDriveMarkdownFragment(source, {
         allowStandaloneRawImages: isPlainDriveMarkdownItem({
           name: room.itemName,
@@ -730,6 +806,7 @@ export class DriveCollaborationService implements OnApplicationShutdown {
           outline: rendered.outline,
           projection: rendered.projection,
         }
+        room.liveRevision += 1
         this.bus.publish(room.itemId, {
           type: "preview.changed",
           itemId: room.itemId,
@@ -869,4 +946,44 @@ async function readStreamBuffer(stream: NodeJS.ReadableStream, maxBytes: number)
 
 function sha256(value: string | Buffer): string {
   return createHash("sha256").update(value).digest("hex")
+}
+
+function getRoomText(room: CollaborationRoom): string {
+  if (room.cachedText === null) {
+    room.cachedText = room.text.toString()
+  }
+  return room.cachedText
+}
+
+function getRoomUtf8Bytes(room: CollaborationRoom): number {
+  if (room.cachedUtf8Bytes === null) {
+    room.cachedUtf8Bytes = Buffer.byteLength(getRoomText(room), "utf8")
+  }
+  return room.cachedUtf8Bytes
+}
+
+function getRoomUtf16ToCodePoint(room: CollaborationRoom): Uint32Array {
+  if (!room.cachedUtf16ToCodePoint) {
+    const text = getRoomText(room)
+    const table = new Uint32Array(text.length + 1)
+    let codePoints = 0
+    for (let i = 0; i < text.length; ) {
+      table[i] = codePoints
+      const code = text.charCodeAt(i)
+      if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+        const next = text.charCodeAt(i + 1)
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          table[i + 1] = codePoints
+          codePoints += 1
+          i += 2
+          continue
+        }
+      }
+      codePoints += 1
+      i += 1
+    }
+    table[text.length] = codePoints
+    room.cachedUtf16ToCodePoint = table
+  }
+  return room.cachedUtf16ToCodePoint
 }

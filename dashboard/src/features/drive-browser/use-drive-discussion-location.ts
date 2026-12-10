@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useState, type RefObject } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type RefObject } from 'react'
 import { parseDriveDiscussionFragment, type DriveDiscussionLocation } from '@synapse/shared'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -21,7 +21,10 @@ export function useDriveDiscussionLocation(itemId: string) {
     })
     return () => { window.removeEventListener('hashchange', read); window.removeEventListener('popstate', read); unsubscribe() }
   }, [itemId])
-  return { location, requestKey: `${itemId}:${requestKey}`, error, consume, cancel: consume, unavailable }
+  return useMemo(
+    () => ({ location, requestKey: `${itemId}:${requestKey}`, error, consume, cancel: consume, unavailable }),
+    [consume, error, itemId, location, requestKey, unavailable],
+  )
 }
 export const DriveDiscussionLocationContext = createContext<ReturnType<typeof useDriveDiscussionLocation> | null>(null)
 export const usePendingDriveDiscussion = () => useContext(DriveDiscussionLocationContext)

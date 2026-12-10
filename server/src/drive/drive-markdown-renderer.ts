@@ -9,9 +9,12 @@ import {
   type MarkdownProjectionNode,
 } from "./drive-markdown-projection"
 import {
+  DRIVE_MARKDOWN_RELATIVE_IMAGE_LIMIT,
+  extractDriveMarkdownRelativeImagesFromTree,
   normalizeDriveMarkdownLooseImageNodes,
   parseDriveMarkdownRelativeImageSrc,
   parseStandaloneDriveMarkdownRawImage,
+  type DriveMarkdownRelativeImageReference,
 } from "./drive-markdown-relative-images"
 
 type MarkdownAstNode = {
@@ -211,6 +214,25 @@ export type PreparedDriveMarkdownDocument = {
   readonly projection: DriveMarkdownProjectionDto
   readonly outline: readonly DriveMarkdownOutlineItemDto[]
   readonly renderedText: string
+  readonly relativeImages: readonly DriveMarkdownRelativeImageReference[]
+}
+
+const PREPARED_HTML_CACHE_MAX_VARIANTS = 8
+const preparedHtmlCache = new WeakMap<PreparedDriveMarkdownDocument, Map<string, string>>()
+
+function buildPreparedHtmlCacheKey(options: DriveMarkdownRenderOptions): string | null {
+  if (
+    (options.pdfImageUrlsById && options.pdfImageUrlsById.size > 0)
+    || (options.pdfImageResourceKeysById && options.pdfImageResourceKeysById.size > 0)
+    || (options.pdfImageResourceKeys && options.pdfImageResourceKeys.size > 0)
+  ) {
+    return null
+  }
+  const loading = options.imageLoading ?? "default"
+  const relative = options.relativeImageUrls
+  if (!relative || relative.size === 0) return loading
+  const entries = [...relative.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return `${loading}\0${JSON.stringify(entries)}`
 }
 
 export async function prepareDriveMarkdownDocument(
@@ -221,6 +243,9 @@ export async function prepareDriveMarkdownDocument(
   const tree = remarkParser.parse(markdown) as MarkdownAstNode & MarkdownProjectionNode
   normalizeTableColumnCounts(tree)
   normalizeDriveMarkdownLooseImageNodes(tree)
+  const relativeImages = extractDriveMarkdownRelativeImagesFromTree(tree, DRIVE_MARKDOWN_RELATIVE_IMAGE_LIMIT, {
+    includeStandaloneRawImages: options.allowStandaloneRawImages === true,
+  })
   if (options.allowStandaloneRawImages === true) visitRawImageAst(tree)
   normalizeSafeTableHtmlBreaks(tree)
   normalizeEscapedRawHtmlNodes(tree)
@@ -239,13 +264,26 @@ export async function prepareDriveMarkdownDocument(
   annotateMarkdownProjectionTree(tree, projection, markdown)
   const outlineState = { counts: new Map<string, number>(), items: [] as MutableDriveMarkdownOutlineItem[], sequence: 0 }
   createHeadingOutlinePlugin(outlineState)(tree)
-  return { sourceText: markdown, tree, projection, outline: outlineState.items, renderedText }
+  return { sourceText: markdown, tree, projection, outline: outlineState.items, renderedText, relativeImages }
 }
 
 export async function renderPreparedDriveMarkdownDocument(
   prepared: PreparedDriveMarkdownDocument,
   options: DriveMarkdownRenderOptions = {},
 ): Promise<DriveMarkdownRenderResult> {
+  const cacheKey = buildPreparedHtmlCacheKey(options)
+  if (cacheKey !== null) {
+    const variants = preparedHtmlCache.get(prepared)
+    const cachedHtml = variants?.get(cacheKey)
+    if (cachedHtml !== undefined) {
+      return {
+        html: cachedHtml,
+        outline: prepared.outline,
+        projection: prepared.projection,
+        renderedText: prepared.renderedText,
+      }
+    }
+  }
   const pdfImageResourceKeysById = {
     current: options.pdfImageResourceKeys
       ? new Map((prepared.projection.images ?? []).map((image) => [image.imageId, options.pdfImageResourceKeys?.get(image.resourceKey) ?? null]))
@@ -264,8 +302,21 @@ export async function renderPreparedDriveMarkdownDocument(
     .use(openCompleteWebUrlsExternallyPlugin)
     .use(rehypeStringify)
   const transformed = await processor.run(structuredClone(prepared.tree) as never)
+  const html = String(processor.stringify(transformed))
+  if (cacheKey !== null) {
+    let variants = preparedHtmlCache.get(prepared)
+    if (!variants) {
+      variants = new Map()
+      preparedHtmlCache.set(prepared, variants)
+    }
+    if (variants.size >= PREPARED_HTML_CACHE_MAX_VARIANTS) {
+      const oldest = variants.keys().next().value
+      if (oldest !== undefined) variants.delete(oldest)
+    }
+    variants.set(cacheKey, html)
+  }
   return {
-    html: String(processor.stringify(transformed)),
+    html,
     outline: prepared.outline,
     projection: prepared.projection,
     renderedText: prepared.renderedText,

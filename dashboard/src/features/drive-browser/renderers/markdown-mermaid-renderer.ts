@@ -61,11 +61,12 @@ export async function renderDriveMermaidDiagrams({
   root,
   signal,
   loadMermaid = loadMermaidModule,
-}: RenderDriveMermaidDiagramsInput): Promise<void> {
-  restoreDriveMermaidDiagrams(root)
+}: RenderDriveMermaidDiagramsInput): Promise<boolean> {
+  const restored = restoreDriveMermaidDiagrams(root)
   const codeBlocks = Array.from(root.querySelectorAll<HTMLElement>(MERMAID_SOURCE_SELECTOR))
-  if (codeBlocks.length === 0 || signal?.aborted) return
+  if (codeBlocks.length === 0 || signal?.aborted) return restored
 
+  let mutated = restored
   let mermaid: DriveMermaidApi
   try {
     mermaid = await loadMermaid()
@@ -73,30 +74,36 @@ export async function renderDriveMermaidDiagrams({
     if (!signal?.aborted) {
       codeBlocks.forEach((code) => {
         const pre = code.parentElement
-        if (pre?.tagName === 'PRE' && pre.isConnected) showMermaidRenderError(pre)
+        if (pre?.tagName === 'PRE' && pre.isConnected) {
+          showMermaidRenderError(pre)
+          mutated = true
+        }
       })
     }
-    return
+    return mutated
   }
-  if (signal?.aborted) return
+  if (signal?.aborted) return mutated
   const config = createDriveMermaidConfig(root)
   const useCache = loadMermaid === loadMermaidModule
   const configCacheKey = useCache ? buildMermaidConfigCacheKey(config) : null
 
   for (const code of codeBlocks) {
-    if (signal?.aborted) return
+    if (signal?.aborted) return mutated
     const source = code.textContent ?? ''
     const pre = code.parentElement
     if (!pre || pre.tagName !== 'PRE') continue
     try {
       const svg = await renderMermaidMarkup(mermaid, config, source, signal, configCacheKey)
-      if (signal?.aborted || !pre.isConnected) return
+      if (signal?.aborted || !pre.isConnected) return mutated
       replaceMermaidSourceWithDiagram(pre, svg)
+      mutated = true
     } catch {
-      if (signal?.aborted || !pre.isConnected) return
+      if (signal?.aborted || !pre.isConnected) return mutated
       showMermaidRenderError(pre)
+      mutated = true
     }
   }
+  return mutated
 }
 
 export async function renderDriveMermaidSvg({
@@ -115,8 +122,11 @@ export async function renderDriveMermaidSvg({
   return parseDriveMermaidSvg(root.ownerDocument, svgMarkup)
 }
 
-export function restoreDriveMermaidDiagrams(root: HTMLElement): void {
-  root.querySelectorAll<HTMLElement>(MERMAID_DIAGRAM_SELECTOR).forEach((diagram) => {
+export function restoreDriveMermaidDiagrams(root: HTMLElement): boolean {
+  const diagrams = root.querySelectorAll<HTMLElement>(MERMAID_DIAGRAM_SELECTOR)
+  const errors = root.querySelectorAll<HTMLElement>(MERMAID_ERROR_SELECTOR)
+  if (diagrams.length === 0 && errors.length === 0) return false
+  diagrams.forEach((diagram) => {
     const source = diagram.querySelector<HTMLElement>('pre[data-drive-mermaid-source="true"]')
     if (!source) {
       diagram.remove()
@@ -125,7 +135,8 @@ export function restoreDriveMermaidDiagrams(root: HTMLElement): void {
     restoreMermaidSource(source)
     diagram.replaceWith(source)
   })
-  root.querySelectorAll<HTMLElement>(MERMAID_ERROR_SELECTOR).forEach((error) => error.remove())
+  errors.forEach((error) => error.remove())
+  return true
 }
 
 export function createDriveMermaidConfig(root: HTMLElement): MermaidConfig {

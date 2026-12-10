@@ -200,8 +200,10 @@ export class DriveCollaborationGateway implements OnApplicationShutdown {
       durableSequence: room.durableSequence.toString(),
     })
     sendSyncStep1(entry.socket, room.doc)
-    const preview = this.collaboration.getRoomPreview(access.itemId)
-    if (preview) sendControl(entry.socket, preview)
+    if (!join.epoch || room.hasLiveChanges) {
+      const preview = this.collaboration.getRoomPreview(access.itemId)
+      if (preview) sendControl(entry.socket, preview)
+    }
     if (access.userId) {
       const awareness = this.collaboration.getRoomAwareness(access.itemId)
       const clientIds = awareness ? [...awareness.getStates().keys()] : []

@@ -259,6 +259,32 @@ describe("DriveCollaborationService", () => {
     expect(live?.projection.images).toHaveLength(1)
     expect(live?.projection.segments.at(-1)?.renderedEnd).toBe("NotesBody".length)
   })
+
+  it("uses lock-free ensureDocument fast path when checkpointVersionId already matches", async () => {
+    const { service, prisma } = createService("# Notes")
+
+    const result = await service.ensureDocument("item-1", "version-1")
+
+    expect(result).toMatchObject({ epoch: "epoch-current", checkpointVersionId: "version-1" })
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+  })
+
+  it("evicts idle unmodified collaboration rooms after the leave delay", async () => {
+    vi.useFakeTimers()
+    try {
+      const { service, connection } = createService("# Notes")
+      await service.join(access, connection, null)
+      expect(service.getRoomDocument("item-1")).not.toBeNull()
+
+      service.leave("item-1", connection)
+      await vi.advanceTimersByTimeAsync(5_001)
+
+      expect(service.getRoomDocument("item-1")).toBeNull()
+    } finally {
+      vi.clearAllTimers()
+      vi.useRealTimers()
+    }
+  })
 })
 
 const access: DriveCollaborationAccess = {

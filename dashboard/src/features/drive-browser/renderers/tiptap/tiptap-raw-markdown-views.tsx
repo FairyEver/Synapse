@@ -151,7 +151,7 @@ export function DriveRawMarkdownBlockView({
         <code>{raw}</code>
       </pre>
 
-      {!isReadOnly ? (
+      {!isReadOnly && editOpen ? (
         <Modal.Backdrop isOpen={editOpen} onOpenChange={setEditOpen}>
           <Modal.Container size="lg">
             <Modal.Dialog data-drive-markdown-comment-excluded="true">

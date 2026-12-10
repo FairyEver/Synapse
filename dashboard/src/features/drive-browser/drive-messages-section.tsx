@@ -43,7 +43,7 @@ type PendingDelete = {
   readonly id: string
   readonly messageId: string
 }
-export function DriveMessagesSection({
+export const DriveMessagesSection = memo(function DriveMessagesSection({
   messages,
   sectionRef,
   fieldVariant = 'primary',
@@ -253,7 +253,7 @@ export function DriveMessagesSection({
       ) : null}
     </section>
   )
-}
+})
 const MessageItem = memo(function MessageItem({
   message,
   canFocus,
@@ -466,7 +466,7 @@ const MessageItem = memo(function MessageItem({
     </article>
   )
 })
-function MessageCommentRow({
+const MessageCommentRow = memo(function MessageCommentRow({
   id,
   messageId,
   canFocus,
@@ -498,7 +498,7 @@ function MessageCommentRow({
       {children}
     </div>
   )
-}
+})
 function MessageHeader({
   author,
   createdAt,
