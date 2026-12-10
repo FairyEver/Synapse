@@ -1693,10 +1693,11 @@ describe('DriveMarkdownRenderer', () => {
     expect(pendingOverlay()?.className).toContain('bg-warning/25')
   })
 
-  it('creates one selection anchor for the pointer release event sequence', async () => {
+  it('creates one selection anchor for the pointer release event sequence without cloning DOM ranges', async () => {
     renderMarkdown()
     selectStrongText()
     const cloneContents = vi.spyOn(Range.prototype, 'cloneContents')
+    const cloneRange = vi.spyOn(Range.prototype, 'cloneRange')
 
     await act(async () => {
       dispatchPointerUpOnMarkdownBody()
@@ -1705,7 +1706,8 @@ describe('DriveMarkdownRenderer', () => {
         ?.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
     })
 
-    expect(cloneContents).toHaveBeenCalledTimes(2)
+    expect(cloneContents).not.toHaveBeenCalled()
+    expect(cloneRange).toHaveBeenCalledTimes(1)
     expect(buttonWithText('添加评论')).not.toBeNull()
   })
 

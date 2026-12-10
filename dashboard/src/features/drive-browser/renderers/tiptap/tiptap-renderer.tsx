@@ -77,6 +77,7 @@ import {
 } from './tiptap-paste-handler'
 import {
   createDriveTipTapExtensions,
+  isNonHeadingInlineOnlyEdit,
   replaceEditorDocWithResetHistory,
 } from './tiptap-schema-extensions'
 import { DriveTipTapToolbar } from './tiptap-toolbar'
@@ -459,7 +460,15 @@ export function DriveTipTapRenderer({
           !activeEditor.state.doc.eq(cleanDocRef.current)
         setDirtyStateRef.current(nextDirty)
         commentsNotifyRef.current()
-        outlineNotifyRef.current()
+        if (
+          !isNonHeadingInlineOnlyEdit(
+            transaction,
+            { doc: transaction.before } as typeof activeEditor.state,
+            activeEditor.state,
+          )
+        ) {
+          outlineNotifyRef.current()
+        }
       },
     },
     [extensions],

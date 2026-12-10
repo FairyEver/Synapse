@@ -9,6 +9,7 @@ import {
   toast,
 } from '@heroui/react'
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -680,7 +681,7 @@ function CommentDraftCard({
     </section>
   )
 }
-function ThreadView({
+const ThreadView = memo(function ThreadView({
   notificationLoading,
   thread,
   positionUnavailable,
@@ -746,6 +747,10 @@ function ThreadView({
   const authorByCommentId = useMemo(
     () =>
       new Map(thread.comments.map((comment) => [comment.id, comment.author])),
+    [thread.comments]
+  )
+  const deleteDescriptionByCommentId = useMemo(
+    () => buildCommentDeleteDescriptions(thread.comments),
     [thread.comments]
   )
   const replyingToComment =
@@ -1036,10 +1041,10 @@ function ThreadView({
             }
             canReply={canReply}
             compact={compact}
-            deleteDescription={commentDeleteDescription(
-              comment,
-              thread.comments
-            )}
+            deleteDescription={
+              deleteDescriptionByCommentId.get(comment.id) ??
+              '删除后无法恢复。'
+            }
             editComposer={
               composer.kind === 'edit' && composer.commentId === comment.id
                 ? composer
@@ -1103,7 +1108,7 @@ function ThreadView({
       ) : null}
     </section>
   )
-}
+})
 function annotationPositionLabel(thread: DriveAnnotationThreadDto): string {
   if (thread.targetKind === 'image') return '图片已替换或删除'
   if (thread.anchor?.positionStatus === 'source_deleted') return '原文已删除'
@@ -1608,34 +1613,44 @@ function hasSelectionWithin(element: HTMLElement): boolean {
     (node) => node && element.contains(node)
   )
 }
-function commentDeleteDescription(
-  comment: DriveAnnotationCommentDto,
+function buildCommentDeleteDescriptions(
   comments: readonly DriveAnnotationCommentDto[]
-): string {
-  const visibleComments = comments.filter((item) => !item.deleted)
-  if (visibleComments[0]?.id === comment.id)
-    return '删除后，整条讨论及原文标记将一并移除，且无法恢复。'
-  if (hasVisibleDescendant(comment.id, visibleComments))
-    return '删除后，该评论及其所有回复将一并删除，且无法恢复。'
-  return '删除后无法恢复。'
-}
-function hasVisibleDescendant(
-  commentId: string,
-  comments: readonly DriveAnnotationCommentDto[]
-): boolean {
-  const parentById = new Map(
-    comments.map((comment) => [comment.id, comment.parentCommentId])
-  )
-  return comments.some((comment) => {
-    let parentCommentId = comment.parentCommentId
-    const visited = new Set<string>()
-    while (parentCommentId && !visited.has(parentCommentId)) {
-      if (parentCommentId === commentId) return true
-      visited.add(parentCommentId)
-      parentCommentId = parentById.get(parentCommentId) ?? null
+): Map<string, string> {
+  let firstVisibleId: string | null = null
+  const visibleParentById = new Map<string, string | null>()
+  for (const comment of comments) {
+    if (comment.deleted) continue
+    if (firstVisibleId === null) firstVisibleId = comment.id
+    visibleParentById.set(comment.id, comment.parentCommentId)
+  }
+  const hasDescendant = new Set<string>()
+  const expanded = new Set<string>()
+  for (const [, initialParentId] of visibleParentById) {
+    let parentCommentId = initialParentId
+    while (parentCommentId) {
+      hasDescendant.add(parentCommentId)
+      if (expanded.has(parentCommentId)) break
+      expanded.add(parentCommentId)
+      parentCommentId = visibleParentById.get(parentCommentId) ?? null
     }
-    return false
-  })
+  }
+  const descriptions = new Map<string, string>()
+  for (const comment of comments) {
+    if (firstVisibleId === comment.id) {
+      descriptions.set(
+        comment.id,
+        '删除后，整条讨论及原文标记将一并移除，且无法恢复。'
+      )
+    } else if (hasDescendant.has(comment.id)) {
+      descriptions.set(
+        comment.id,
+        '删除后，该评论及其所有回复将一并删除，且无法恢复。'
+      )
+    } else {
+      descriptions.set(comment.id, '删除后无法恢复。')
+    }
+  }
+  return descriptions
 }
 function annotationQuoteExcerpt(thread: DriveAnnotationThreadDto): string {
   if (thread.target.kind === 'image') {

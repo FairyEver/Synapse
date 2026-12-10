@@ -42,15 +42,19 @@ const MERMAID_THEME_TOKENS = [
   '--surface-secondary',
 ] as const
 
+const MERMAID_SVG_CACHE_MAX_ENTRIES = 64
+
 let nextMermaidDiagramId = 1
 let mermaidRenderQueue: Promise<void> = Promise.resolve()
 let mermaidThemeCache = new WeakMap<
   Document,
   { readonly key: string; readonly variables: Record<string, string | boolean> }
 >()
+const mermaidSvgCache = new Map<string, string>()
 
 export function resetDriveMermaidThemeCache(): void {
   mermaidThemeCache = new WeakMap()
+  mermaidSvgCache.clear()
 }
 
 export async function renderDriveMermaidDiagrams({
@@ -76,6 +80,8 @@ export async function renderDriveMermaidDiagrams({
   }
   if (signal?.aborted) return
   const config = createDriveMermaidConfig(root)
+  const useCache = loadMermaid === loadMermaidModule
+  const configCacheKey = useCache ? buildMermaidConfigCacheKey(config) : null
 
   for (const code of codeBlocks) {
     if (signal?.aborted) return
@@ -83,7 +89,7 @@ export async function renderDriveMermaidDiagrams({
     const pre = code.parentElement
     if (!pre || pre.tagName !== 'PRE') continue
     try {
-      const svg = await renderMermaidMarkup(mermaid, config, source, signal)
+      const svg = await renderMermaidMarkup(mermaid, config, source, signal, configCacheKey)
       if (signal?.aborted || !pre.isConnected) return
       replaceMermaidSourceWithDiagram(pre, svg)
     } catch {
@@ -103,7 +109,8 @@ export async function renderDriveMermaidSvg({
   const mermaid = await loadMermaid()
   throwIfAborted(signal)
   const config = createDriveMermaidConfig(root)
-  const svgMarkup = await renderMermaidMarkup(mermaid, config, source, signal)
+  const configCacheKey = loadMermaid === loadMermaidModule ? buildMermaidConfigCacheKey(config) : null
+  const svgMarkup = await renderMermaidMarkup(mermaid, config, source, signal, configCacheKey)
   throwIfAborted(signal)
   return parseDriveMermaidSvg(root.ownerDocument, svgMarkup)
 }
@@ -277,16 +284,49 @@ function restoreMermaidSource(source: HTMLElement): void {
   source.classList.remove('hidden')
 }
 
+function buildMermaidConfigCacheKey(config: MermaidConfig): string {
+  return JSON.stringify([config.theme, config.fontFamily ?? '', config.themeVariables ?? null])
+}
+
+function getCachedMermaidSvg(key: string): string | undefined {
+  const cached = mermaidSvgCache.get(key)
+  if (cached !== undefined) {
+    mermaidSvgCache.delete(key)
+    mermaidSvgCache.set(key, cached)
+  }
+  return cached
+}
+
+function setCachedMermaidSvg(key: string, svg: string): void {
+  mermaidSvgCache.delete(key)
+  mermaidSvgCache.set(key, svg)
+  if (mermaidSvgCache.size > MERMAID_SVG_CACHE_MAX_ENTRIES) {
+    const oldestKey = mermaidSvgCache.keys().next().value
+    if (oldestKey !== undefined) mermaidSvgCache.delete(oldestKey)
+  }
+}
+
 function renderMermaidMarkup(
   mermaid: DriveMermaidApi,
   config: MermaidConfig,
   source: string,
   signal?: AbortSignal,
+  configCacheKey: string | null = null,
 ): Promise<string> {
+  const cacheKey = configCacheKey !== null ? `${configCacheKey}\0${source}` : null
+  if (cacheKey !== null) {
+    const cached = getCachedMermaidSvg(cacheKey)
+    if (cached !== undefined) return Promise.resolve(cached)
+  }
   return enqueueMermaidRender(async () => {
     throwIfAborted(signal)
+    if (cacheKey !== null) {
+      const cached = getCachedMermaidSvg(cacheKey)
+      if (cached !== undefined) return cached
+    }
     mermaid.initialize(config)
     const result = await mermaid.render(`drive-mermaid-${nextMermaidDiagramId++}`, source)
+    if (cacheKey !== null) setCachedMermaidSvg(cacheKey, result.svg)
     return result.svg
   })
 }

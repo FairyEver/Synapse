@@ -1200,5 +1200,47 @@ describe('tiptap-schema-extensions', () => {
       expect(codeBetweenLists.state.doc.child(1).type.name).toBe('paragraph')
       expect(codeBetweenLists.state.doc.child(2).type.name).toBe('bulletList')
     })
+
+    it('preserves hierarchical ordered list markers accurately during inline paragraph typing', () => {
+      const editor = createTestEditor({
+        type: 'doc',
+        content: [
+          {
+            type: 'orderedList',
+            attrs: { start: 1 },
+            content: [
+              {
+                type: 'listItem',
+                content: [
+                  { type: 'paragraph', content: [{ type: 'text', text: 'First' }] },
+                  {
+                    type: 'orderedList',
+                    attrs: { start: 1 },
+                    content: [
+                      {
+                        type: 'listItem',
+                        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Nested' }] }],
+                      },
+                    ],
+                  },
+                ],
+              },
+              {
+                type: 'listItem',
+                content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Second' }] }],
+              },
+            ],
+          },
+        ],
+      })
+
+      const firstPos = findTextPos(editor, 'First', 'end')
+      editor.commands.insertContentAt(firstPos, ' edited')
+
+      const markers = Array.from(editor.view.dom.querySelectorAll('li[data-drive-list-marker]')).map(
+        (item) => item.getAttribute('data-drive-list-marker')
+      )
+      expect(markers).toEqual(['1.', '1.1', '2.'])
+    })
   })
 })

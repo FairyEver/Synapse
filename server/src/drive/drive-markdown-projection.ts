@@ -282,7 +282,16 @@ export function annotateMarkdownProjectionTree(
 }
 
 export function codePointLength(value: string): number {
-  return Array.from(value).length
+  let count = 0
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index)
+    if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
+      const next = value.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) index += 1
+    }
+    count += 1
+  }
+  return count
 }
 
 export function driveMarkdownImageResourceKey(source: string): string {
@@ -391,12 +400,42 @@ function inheritBlockIds(
   const exactRangeCandidates = new Map<string, typeof mappedPreviousRanges>()
   for (const candidate of mappedPreviousRanges) {
     const key = blockRangeKey(candidate.block.type, candidate.sourceStart, candidate.sourceEnd)
-    exactRangeCandidates.set(key, [...(exactRangeCandidates.get(key) ?? []), candidate])
+    let bucket = exactRangeCandidates.get(key)
+    if (!bucket) {
+      bucket = []
+      exactRangeCandidates.set(key, bucket)
+    }
+    bucket.push(candidate)
+  }
+  const overlapIndexByType = new Map<
+    string,
+    Array<{ readonly candidate: (typeof mappedPreviousRanges)[number]; readonly maxSourceEnd: number }>
+  >()
+  for (const candidate of mappedPreviousRanges) {
+    let bucket = overlapIndexByType.get(candidate.block.type)
+    if (!bucket) {
+      bucket = []
+      overlapIndexByType.set(candidate.block.type, bucket)
+    }
+    bucket.push({ candidate, maxSourceEnd: candidate.sourceEnd })
+  }
+  for (const bucket of overlapIndexByType.values()) {
+    bucket.sort((left, right) => left.candidate.sourceStart - right.candidate.sourceStart)
+    let runningMaxEnd = -Infinity
+    for (let index = 0; index < bucket.length; index += 1) {
+      runningMaxEnd = Math.max(runningMaxEnd, bucket[index]!.candidate.sourceEnd)
+      bucket[index] = { candidate: bucket[index]!.candidate, maxSourceEnd: runningMaxEnd }
+    }
   }
   const fingerprintCandidates = new Map<string, DriveMarkdownProjectionBlockDto[]>()
   for (const candidate of previous?.projection.blocks ?? []) {
     const key = blockFingerprintKey(candidate)
-    fingerprintCandidates.set(key, [...(fingerprintCandidates.get(key) ?? []), candidate])
+    let bucket = fingerprintCandidates.get(key)
+    if (!bucket) {
+      bucket = []
+      fingerprintCandidates.set(key, bucket)
+    }
+    bucket.push(candidate)
   }
   for (const [index, block] of blocks.entries()) {
     const exactCandidates = (exactRangeCandidates.get(blockRangeKey(
@@ -409,14 +448,35 @@ function inheritBlockIds(
       used.add(block.blockId)
       continue
     }
-    const overlapCandidates = mappedPreviousRanges
-      .filter((candidate) => candidate.block.type === block.type && !used.has(candidate.block.blockId))
-      .map((candidate) => ({ candidate, overlap: overlapRatio(block, candidate) }))
-      .filter(({ overlap }) => overlap >= 0.6)
-      .sort((left, right) => right.overlap - left.overlap)
-    const overlapWinner = overlapCandidates[0]
-    if (overlapWinner && (!overlapCandidates[1] || overlapWinner.overlap > overlapCandidates[1].overlap)) {
-      block.blockId = overlapWinner.candidate.block.blockId
+    const typedCandidates = overlapIndexByType.get(block.type)
+    let bestOverlapCandidate: (typeof mappedPreviousRanges)[number] | null = null
+    let bestOverlap = 0
+    let secondOverlap = 0
+    if (typedCandidates && typedCandidates.length > 0 && block.sourceEnd > block.sourceStart) {
+      let low = 0
+      let high = typedCandidates.length
+      while (low < high) {
+        const middle = (low + high) >>> 1
+        if (typedCandidates[middle]!.candidate.sourceStart < block.sourceEnd) low = middle + 1
+        else high = middle
+      }
+      for (let cursor = low - 1; cursor >= 0; cursor -= 1) {
+        const entry = typedCandidates[cursor]!
+        if (entry.maxSourceEnd <= block.sourceStart) break
+        if (used.has(entry.candidate.block.blockId)) continue
+        const overlap = overlapRatio(block, entry.candidate)
+        if (overlap < 0.6) continue
+        if (overlap > bestOverlap) {
+          secondOverlap = bestOverlap
+          bestOverlap = overlap
+          bestOverlapCandidate = entry.candidate
+        } else if (overlap > secondOverlap) {
+          secondOverlap = overlap
+        }
+      }
+    }
+    if (bestOverlapCandidate && bestOverlap > secondOverlap) {
+      block.blockId = bestOverlapCandidate.block.blockId
       used.add(block.blockId)
       continue
     }
@@ -472,8 +532,8 @@ function mapPreviousBlockRanges(
     }
   }
   return blocks.flatMap((block) => {
-    const startChunk = unchanged.find((chunk) => block.sourceStart >= chunk.oldStart && block.sourceStart <= chunk.oldEnd)
-    const endChunk = unchanged.find((chunk) => block.sourceEnd >= chunk.oldStart && block.sourceEnd <= chunk.oldEnd)
+    const startChunk = findContainingUnchangedChunk(unchanged, block.sourceStart)
+    const endChunk = findContainingUnchangedChunk(unchanged, block.sourceEnd)
     if (!startChunk || !endChunk) return []
     return [{
       block,
@@ -483,20 +543,50 @@ function mapPreviousBlockRanges(
   })
 }
 
+type UnchangedDiffChunk = {
+  readonly oldStart: number
+  readonly oldEnd: number
+  readonly newStart: number
+  readonly newEnd: number
+}
+
+function findContainingUnchangedChunk(
+  unchanged: readonly UnchangedDiffChunk[],
+  offset: number,
+): UnchangedDiffChunk | undefined {
+  let low = 0
+  let high = unchanged.length
+  while (low < high) {
+    const middle = (low + high) >>> 1
+    if (unchanged[middle]!.oldEnd < offset) low = middle + 1
+    else high = middle
+  }
+  const candidate = unchanged[low]
+  return candidate && offset >= candidate.oldStart && offset <= candidate.oldEnd ? candidate : undefined
+}
+
 function mapSourceBoundary(
   offset: number,
-  unchanged: readonly { oldStart: number; oldEnd: number; newStart: number; newEnd: number }[],
+  unchanged: readonly UnchangedDiffChunk[],
   nextLength: number,
   affinity: "start" | "end",
 ): number | null {
-  const containing = unchanged.find((chunk) => offset >= chunk.oldStart && offset <= chunk.oldEnd)
-  if (containing) return containing.newStart + (offset - containing.oldStart)
+  let low = 0
+  let high = unchanged.length
+  while (low < high) {
+    const middle = (low + high) >>> 1
+    if (unchanged[middle]!.oldEnd < offset) low = middle + 1
+    else high = middle
+  }
+  const candidate = unchanged[low]
+  if (candidate && offset >= candidate.oldStart && offset <= candidate.oldEnd) {
+    return candidate.newStart + (offset - candidate.oldStart)
+  }
   if (affinity === "start") {
-    const previous = [...unchanged].reverse().find((chunk) => chunk.oldEnd <= offset)
+    const previous = low > 0 ? unchanged[low - 1] : undefined
     return previous?.newEnd ?? 0
   }
-  const next = unchanged.find((chunk) => chunk.oldStart >= offset)
-  return next?.newStart ?? nextLength
+  return candidate && candidate.oldStart >= offset ? candidate.newStart : nextLength
 }
 
 function overlapRatio(

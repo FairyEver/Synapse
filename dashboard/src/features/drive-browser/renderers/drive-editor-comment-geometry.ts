@@ -24,7 +24,6 @@ type DriveEditorTextSegment = {
   readonly start: number
   readonly end: number
   readonly node: Text | null
-  readonly utf16Offsets: readonly number[]
   readonly unmeasurable?: boolean
   readonly domBoundary?: DriveEditorDomBoundary
 }
@@ -93,13 +92,16 @@ export function useDriveEditorCommentGeometry(input: DriveEditorCommentGeometryI
   const observedImagesRef = useRef(new WeakSet<HTMLImageElement>())
   const [geometry, setGeometry] = useState<DriveEditorCommentGeometry>(EMPTY_GEOMETRY)
 
+  const hasThreads = input.threads.length > 0
+  const active = input.enabled && hasThreads
+
   const measure = useCallback(() => {
     const current = inputRef.current
     const scroller = current.scrollRef.current
     const contentHost = current.contentHostRef.current
     const contentRootSelector = current.contentRootSelector ?? DEFAULT_CONTENT_ROOT_SELECTOR
     const contentRoot = contentHost?.querySelector<HTMLElement>(contentRootSelector) ?? null
-    if (!current.enabled || !scroller || !contentHost || !contentRoot) {
+    if (!current.enabled || current.threads.length === 0 || !scroller || !contentHost || !contentRoot) {
       setGeometry((existing) => sameGeometry(existing, EMPTY_GEOMETRY) ? existing : EMPTY_GEOMETRY)
       return
     }
@@ -149,6 +151,8 @@ export function useDriveEditorCommentGeometry(input: DriveEditorCommentGeometryI
   }, [])
 
   const schedule = useCallback((modelDirty: boolean) => {
+    const current = inputRef.current
+    if (!current.enabled || current.threads.length === 0) return
     if (modelDirty) modelDirtyRef.current = true
     geometryDirtyRef.current = true
     if (frameRef.current !== null) return
@@ -165,7 +169,7 @@ export function useDriveEditorCommentGeometry(input: DriveEditorCommentGeometryI
     const current = inputRef.current
     const scroller = current.scrollRef.current
     const contentHost = current.contentHostRef.current
-    if (!current.enabled || !scroller || !contentHost) {
+    if (!active || !scroller || !contentHost) {
       previousTextRef.current = null
       codeBlockReaderReadyRef.current = false
       workingRangesRef.current = new Map()
@@ -186,11 +190,15 @@ export function useDriveEditorCommentGeometry(input: DriveEditorCommentGeometryI
     resizeObserver?.observe(contentHost)
 
     let observedContentRoot: HTMLElement | null = null
-    const updateObservedContentRoot = () => {
+    const updateObservedContentRoot = (scanImages: boolean) => {
+      if (observedContentRoot?.isConnected) {
+        if (scanImages) observeContentImages(observedContentRoot, resizeObserver, observedImages)
+        return false
+      }
       const contentRootSelector = inputRef.current.contentRootSelector ?? DEFAULT_CONTENT_ROOT_SELECTOR
       const nextContentRoot = contentHost.querySelector<HTMLElement>(contentRootSelector)
       if (nextContentRoot === observedContentRoot) {
-        if (nextContentRoot) observeContentImages(nextContentRoot, resizeObserver, observedImages)
+        if (nextContentRoot && scanImages) observeContentImages(nextContentRoot, resizeObserver, observedImages)
         return false
       }
       if (observedContentRoot) {
@@ -218,7 +226,10 @@ export function useDriveEditorCommentGeometry(input: DriveEditorCommentGeometryI
       ) {
         return
       }
-      const rootChanged = updateObservedContentRoot()
+      const hasAddedElementNodes = records.some((record) =>
+        record.type === 'childList' && record.addedNodes.length > 0,
+      )
+      const rootChanged = updateObservedContentRoot(hasAddedElementNodes)
       if (rootChanged) {
         schedule(true)
         return
@@ -247,7 +258,7 @@ export function useDriveEditorCommentGeometry(input: DriveEditorCommentGeometryI
     contentHost.addEventListener('scroll', handleContentAssetLayout, { capture: true, passive: true })
     document.addEventListener('visibilitychange', handleVisibilityChange)
     document.fonts?.addEventListener?.('loadingdone', handleAssetLayout)
-    if (updateObservedContentRoot()) schedule(true)
+    if (updateObservedContentRoot(true)) schedule(true)
 
     return () => {
       mutationObserver.disconnect()
@@ -263,7 +274,7 @@ export function useDriveEditorCommentGeometry(input: DriveEditorCommentGeometryI
         frameRef.current = null
       }
     }
-  }, [input.enabled, input.layoutKey, input.resetKey, input.contentRootSelector, schedule])
+  }, [active, input.layoutKey, input.resetKey, input.contentRootSelector, schedule])
 
   return { geometry, notifyEditorUpdate, scheduleGeometry }
 }
@@ -283,9 +294,8 @@ export function createDriveEditorTextModel(
 
   const appendText = (node: Text, value = node.data) => {
     if (!value) return
-    const utf16Offsets = codePointUtf16Offsets(node.data)
-    const length = utf16Offsets.length - 1
-    segments.push({ start: cursor, end: cursor + length, node, utf16Offsets })
+    const length = codePointLength(value)
+    segments.push({ start: cursor, end: cursor + length, node })
     values.push(value)
     cursor += length
   }
@@ -302,7 +312,6 @@ export function createDriveEditorTextModel(
       start: cursor,
       end: cursor + length,
       node: null,
-      utf16Offsets: [],
       unmeasurable: options?.unmeasurable ?? true,
       ...(options?.domBoundary ? { domBoundary: options.domBoundary } : {}),
     })
@@ -775,6 +784,7 @@ function measureGeometry(input: {
   const anchorTopByThreadId: Record<string, number | null> = {}
   const overlayRects: DriveEditorCommentOverlayRect[] = []
   const measuredRanges = new Map<string, readonly DOMRect[]>()
+  let imageCandidates: readonly DriveEditorImageCandidate[] | null = null
 
   for (const thread of input.threads) {
     const positionUnavailable = thread.anchor
@@ -785,7 +795,14 @@ function measureGeometry(input: {
       continue
     }
     if (thread.target.kind === 'image') {
-      const image = findDriveEditorCommentImage(input.contentRoot, thread, input.projection, input.imagePreviewUrls)
+      imageCandidates ??= collectDriveEditorImageCandidates(input.contentRoot)
+      const image = findDriveEditorCommentImage(
+        input.contentRoot,
+        thread,
+        input.projection,
+        input.imagePreviewUrls,
+        imageCandidates,
+      )
       if (!image) {
         anchorTopByThreadId[thread.id] = null
         continue
@@ -862,13 +879,30 @@ function resolveSegmentDomPoint(
 ): { readonly node: Node; readonly offset: number } | null {
   if (segment.node) {
     const fallback = bias === 'start' ? 0 : segment.node.length
-    return { node: segment.node, offset: segment.utf16Offsets[offset] ?? fallback }
+    const resolvedOffset = codePointOffsetToUtf16InText(segment.node.data, offset)
+    return { node: segment.node, offset: resolvedOffset ?? fallback }
   }
   if (!segment.unmeasurable && segment.domBoundary) {
     return {
       node: segment.domBoundary.parent,
       offset: offset === 0 ? segment.domBoundary.startOffset : segment.domBoundary.endOffset,
     }
+  }
+  return null
+}
+
+function codePointOffsetToUtf16InText(value: string, targetCodePoint: number): number | null {
+  if (targetCodePoint < 0) return null
+  if (targetCodePoint === 0) return 0
+  let cp = 0
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index)
+    if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
+      const next = value.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) index += 1
+    }
+    cp += 1
+    if (cp === targetCodePoint) return index + 1
   }
   return null
 }
@@ -900,6 +934,7 @@ export function findDriveEditorCommentImage(
   thread: DriveAnnotationThreadDto,
   projection: DriveMarkdownProjectionDto | null | undefined,
   imagePreviewUrls: ReadonlyMap<string, string | null>,
+  precollectedCandidates?: readonly DriveEditorImageCandidate[],
 ): HTMLElement | null {
   if (thread.target.kind !== 'image') return null
   const target = thread.target
@@ -928,7 +963,7 @@ export function findDriveEditorCommentImage(
     if (!projectionImage || projectionImage.resourceKey !== resourceKey) return null
   }
   if (!projectionImage) return null
-  const candidates = collectDriveEditorImageCandidates(root)
+  const candidates = precollectedCandidates ?? collectDriveEditorImageCandidates(root)
   const matching = candidates.filter((candidate) =>
     candidateMatchesProjectedSource(candidate, projectionImage, imagePreviewUrls),
   )

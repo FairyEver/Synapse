@@ -7,7 +7,7 @@ import type {
   DriveMarkdownOutlineItemDto,
   DriveMarkdownProjectionDto,
 } from '@synapse/shared'
-import { codePointCount, DRIVE_COLLABORATION_PROTOCOL_VERSION } from '@synapse/shared'
+import { DRIVE_COLLABORATION_PROTOCOL_VERSION } from '@synapse/shared'
 import * as Y from 'yjs'
 import * as awarenessProtocol from 'y-protocols/awareness'
 import { Awareness } from 'y-protocols/awareness'
@@ -66,6 +66,8 @@ export class DriveCollaborationSession {
   private destroyed = false
   private joined = false
   private state: DriveCollaborationSnapshot
+  private cachedUtf16ToCodePoint: Uint32Array | null = null
+  private cachedStateVector: string | null = null
 
   constructor(private readonly input: DriveCollaborationSessionInput) {
     this.clientId = collaborationTabClientId
@@ -103,6 +105,13 @@ export class DriveCollaborationSession {
 
   getSnapshot = (): DriveCollaborationSnapshot => this.state
 
+  getEncodedStateVector = (): string => {
+    if (this.cachedStateVector === null) {
+      this.cachedStateVector = bytesToBase64(Y.encodeStateVector(this.doc))
+    }
+    return this.cachedStateVector
+  }
+
   resolveRelativeRange = (selector: DriveAnnotationCrdtRangeSelector): DriveAnnotationTextPositionSelector | null => {
     if (this.state.epoch !== selector.epoch) return null
     try {
@@ -115,10 +124,15 @@ export class DriveCollaborationSession {
         this.doc,
       )
       if (!start || !end || start.type !== this.text || end.type !== this.text || end.index < start.index) return null
-      const source = this.text.toString()
+      if (!this.cachedUtf16ToCodePoint) {
+        this.cachedUtf16ToCodePoint = buildUtf16ToCodePointTable(this.text.toString())
+      }
+      const table = this.cachedUtf16ToCodePoint
+      const clampedStart = Math.max(0, Math.min(start.index, table.length - 1))
+      const clampedEnd = Math.max(0, Math.min(end.index, table.length - 1))
       return {
-        start: codePointCount(source.slice(0, start.index)),
-        end: codePointCount(source.slice(0, end.index)),
+        start: table[clampedStart]!,
+        end: table[clampedEnd]!,
       }
     } catch {
       return null
@@ -263,6 +277,8 @@ export class DriveCollaborationSession {
   }
 
   private readonly handleDocumentUpdate = (update: Uint8Array, origin: unknown): void => {
+    this.cachedUtf16ToCodePoint = null
+    this.cachedStateVector = null
     if (origin === this || !this.state.canWrite) return
     const socket = this.socket
     if (!this.joined || !socket || socket.readyState !== WebSocket.OPEN) {
@@ -332,9 +348,36 @@ export class DriveCollaborationSession {
   }
 
   private setState(patch: Partial<DriveCollaborationSnapshot>): void {
+    let changed = false
+    for (const key of Object.keys(patch) as Array<keyof DriveCollaborationSnapshot>) {
+      if (!Object.is(this.state[key], patch[key])) {
+        changed = true
+        break
+      }
+    }
+    if (!changed) return
     this.state = { ...this.state, ...patch }
     for (const listener of this.listeners) listener()
   }
+}
+
+function buildUtf16ToCodePointTable(value: string): Uint32Array {
+  const table = new Uint32Array(value.length + 1)
+  let cp = 0
+  for (let index = 0; index < value.length; index += 1) {
+    table[index] = cp
+    const code = value.charCodeAt(index)
+    if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
+      const next = value.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        table[index + 1] = cp
+        index += 1
+      }
+    }
+    cp += 1
+  }
+  table[value.length] = cp
+  return table
 }
 
 function persistenceKey(input: DriveCollaborationSessionInput): string {

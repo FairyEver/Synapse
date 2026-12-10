@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest"
-import { prepareDriveMarkdownDocument, renderPreparedDriveMarkdownDocument, renderDriveMarkdownFragment } from "./drive-markdown-renderer"
+import {
+  prepareDriveMarkdownDocument,
+  renderPreparedDriveMarkdownDocument,
+  renderDriveMarkdownFragment,
+  renderDriveMarkdownMessageHtml,
+} from "./drive-markdown-renderer"
 
 describe("drive markdown renderer", () => {
   it("defers browser images after the first and explicitly loads all PDF images", async () => {
@@ -458,5 +463,17 @@ describe("drive markdown renderer", () => {
     expect(result.html).toContain(">原型_说明</a>")
     expect(result.html).toContain("图片_说明 通过=已通过")
     expect(result.html).not.toContain("\\")
+  })
+
+  it("renders sanitized message HTML via the lightweight message renderer and reuses cached results", async () => {
+    const markdown = '## 留言\n\n支持 **加粗**、[链接](https://example.com) 与 <script>alert(1)</script>'
+    const first = await renderDriveMarkdownMessageHtml(markdown)
+    const second = await renderDriveMarkdownMessageHtml(markdown)
+
+    expect(first).toContain("<h2>留言</h2>")
+    expect(first).toContain("<strong>加粗</strong>")
+    expect(first).toContain('href="https://example.com"')
+    expect(first).not.toContain("<script>")
+    expect(second).toBe(first)
   })
 })

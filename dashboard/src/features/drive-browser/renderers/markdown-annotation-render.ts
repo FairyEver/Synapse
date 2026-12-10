@@ -34,6 +34,56 @@ export type MarkdownAnnotationHtmlResult = {
   readonly resolved: readonly MarkdownAnnotationResolvedRange[]
 }
 
+type CachedParsedAnnotationHtml = {
+  readonly html: string
+  readonly projection: DriveMarkdownProjectionDto | null
+  readonly renderedText: string
+  utf16Offsets: Uint32Array | null
+  imageIds: Set<string | undefined> | null
+}
+
+const PARSED_ANNOTATION_HTML_CACHE_MAX = 4
+const parsedAnnotationHtmlCache: CachedParsedAnnotationHtml[] = []
+
+function getParsedAnnotationHtml(
+  html: string,
+  projection: DriveMarkdownProjectionDto | null,
+): CachedParsedAnnotationHtml {
+  for (let index = parsedAnnotationHtmlCache.length - 1; index >= 0; index -= 1) {
+    const entry = parsedAnnotationHtmlCache[index]!
+    if (entry.html === html && entry.projection === projection) {
+      if (index !== parsedAnnotationHtmlCache.length - 1) {
+        parsedAnnotationHtmlCache.splice(index, 1)
+        parsedAnnotationHtmlCache.push(entry)
+      }
+      return entry
+    }
+  }
+  const template = document.createElement('template')
+  template.innerHTML = html
+  const renderedText = getMarkdownRenderedText(template.content, projection)
+  const imageIds = html.includes('data-drive-markdown-image-id')
+    ? new Set(
+        Array.from(
+          template.content.querySelectorAll<HTMLElement>('[data-drive-markdown-image-id]'),
+          (element) => element.dataset.driveMarkdownImageId,
+        ),
+      )
+    : new Set<string | undefined>()
+  const entry: CachedParsedAnnotationHtml = {
+    html,
+    projection,
+    renderedText,
+    utf16Offsets: null,
+    imageIds,
+  }
+  parsedAnnotationHtmlCache.push(entry)
+  if (parsedAnnotationHtmlCache.length > PARSED_ANNOTATION_HTML_CACHE_MAX) {
+    parsedAnnotationHtmlCache.shift()
+  }
+  return entry
+}
+
 export function renderMarkdownAnnotationHtml(
   html: string,
   threads: readonly DriveAnnotationThreadDto[],
@@ -42,23 +92,21 @@ export function renderMarkdownAnnotationHtml(
   currentProjection: DriveMarkdownProjectionDto | null = null,
 ): MarkdownAnnotationHtmlResult {
   if (threads.length === 0) return { html, resolved: [] }
-  const template = document.createElement('template')
-  template.innerHTML = html
-  const renderedText = getMarkdownRenderedText(template.content, liveDocument?.projection ?? currentProjection)
-  let utf16Offsets: readonly number[] | null = null
-  let imageIds: Set<string | undefined> | null = null
+  const effectiveProjection = liveDocument?.projection ?? currentProjection
+  const parsed = getParsedAnnotationHtml(html, effectiveProjection)
+  const renderedText = parsed.renderedText
   const toUtf16Range = (range: { readonly start: number; readonly end: number }) => {
-    utf16Offsets ??= codePointUtf16Offsets(renderedText)
+    parsed.utf16Offsets ??= codePointUtf16Offsets(renderedText)
     return {
-      start: codePointOffsetToUtf16(utf16Offsets, range.start),
-      end: codePointOffsetToUtf16(utf16Offsets, range.end),
+      start: codePointOffsetToUtf16(parsed.utf16Offsets, range.start),
+      end: codePointOffsetToUtf16(parsed.utf16Offsets, range.end),
     }
   }
   const resolved = threads.map((thread) => {
     const refreshedSourceRange = thread.anchor?.resolvedSourceRange ?? null
     if (thread.target.kind === 'image') {
       const targetImageId = thread.target.imageId
-      const imageProjection = liveDocument?.projection ?? currentProjection
+      const imageProjection = effectiveProjection
       if (thread.anchor?.selectors.kind === 'image' && imageProjection) {
         const resolution = resolveDriveImageAnnotationAnchor({
           selectors: thread.anchor.selectors,
@@ -84,13 +132,9 @@ export function renderMarkdownAnnotationHtml(
           confidence: resolution.confidence,
         }
       }
-      imageIds ??= new Set(Array.from(
-        template.content.querySelectorAll<HTMLElement>('[data-drive-markdown-image-id]'),
-        (element) => element.dataset.driveMarkdownImageId,
-      ))
       const attached = thread.anchorStatus !== 'orphaned'
         && thread.anchor?.positionStatus === 'attached'
-        && imageIds.has(targetImageId)
+        && Boolean(parsed.imageIds?.has(targetImageId))
       return {
         threadId: thread.id,
         imageId: attached ? targetImageId : null,
@@ -158,17 +202,24 @@ export function renderMarkdownAnnotationHtml(
   return { html, resolved }
 }
 
-function codePointUtf16Offsets(value: string): readonly number[] {
-  const offsets = [0]
+function codePointUtf16Offsets(value: string): Uint32Array {
+  const offsets = new Uint32Array(value.length + 1)
+  let count = 0
   let offset = 0
-  for (const codePoint of value) {
-    offset += codePoint.length
-    offsets.push(offset)
+  for (let index = 0; index < value.length; index += 1) {
+    offsets[count++] = index
+    const code = value.charCodeAt(index)
+    if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
+      const next = value.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) index += 1
+    }
+    offset = index + 1
   }
-  return offsets
+  offsets[count] = offset
+  return offsets.subarray(0, count + 1)
 }
 
-function codePointOffsetToUtf16(offsets: readonly number[], offset: number): number {
+function codePointOffsetToUtf16(offsets: Uint32Array, offset: number): number {
   const length = offsets.length - 1
   const index = Math.trunc(offset) || 0
   return offsets[index < 0 ? Math.max(0, length + index) : Math.min(index, length)]!

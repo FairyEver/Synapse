@@ -10,7 +10,7 @@ import { DRIVE_ITEM_LIFECYCLE_STATUS, DRIVE_STORAGE_STATUS } from "./drive.const
 import { DriveService } from "./drive.service"
 import { LocalDriveCollaborationBus } from "./drive-collaboration-bus"
 import { DriveDocumentHostedImageService } from "./drive-document-hosted-image.service"
-import { renderDriveMarkdownFragment } from "./drive-markdown-renderer"
+import { renderDriveMarkdownMessageHtml } from "./drive-markdown-renderer"
 
 export type DriveMessageAccess =
   | { readonly kind: "owned"; readonly itemId: string }
@@ -211,7 +211,12 @@ export class DriveMessageService {
       const children = new Map<string, string[]>()
       for (const row of comments) {
         if (!row.parentCommentId) continue
-        children.set(row.parentCommentId, [...(children.get(row.parentCommentId) ?? []), row.id])
+        let list = children.get(row.parentCommentId)
+        if (!list) {
+          list = []
+          children.set(row.parentCommentId, list)
+        }
+        list.push(row.id)
       }
       const ids = new Set<string>()
       const pending = [commentId]
@@ -301,7 +306,7 @@ function assertCanDelete(authorId: string, actorId: string, ownerId: string) {
 async function toMessageDto(record: MessageRecord, actorId: string | null, ownerId: string, redactEmail: boolean): Promise<DriveMessageDto> {
   return {
     id: record.id, itemId: record.itemId, body: record.body,
-    bodyHtml: (await renderDriveMarkdownFragment(record.body)).html,
+    bodyHtml: await renderDriveMarkdownMessageHtml(record.body),
     author: toAuthor(record.createdByUser, redactEmail),
     createdAt: record.createdAt.toISOString(), updatedAt: record.updatedAt.toISOString(), editedAt: record.editedAt?.toISOString() ?? null,
     comments: await Promise.all(record.comments.map((comment) => toCommentDto(comment, actorId, ownerId, redactEmail))),
@@ -312,7 +317,7 @@ async function toMessageDto(record: MessageRecord, actorId: string | null, owner
 async function toCommentDto(record: MessageCommentRecord, actorId: string | null, ownerId: string, redactEmail: boolean): Promise<DriveMessageCommentDto> {
   return {
     id: record.id, messageId: record.messageId, parentCommentId: record.parentCommentId, body: record.body,
-    bodyHtml: (await renderDriveMarkdownFragment(record.body)).html,
+    bodyHtml: await renderDriveMarkdownMessageHtml(record.body),
     author: toAuthor(record.createdByUser, redactEmail),
     createdAt: record.createdAt.toISOString(), updatedAt: record.updatedAt.toISOString(), editedAt: record.editedAt?.toISOString() ?? null,
     permissions: { canEdit: actorId === record.createdByUserId, canDelete: Boolean(actorId && (actorId === record.createdByUserId || actorId === ownerId)) },

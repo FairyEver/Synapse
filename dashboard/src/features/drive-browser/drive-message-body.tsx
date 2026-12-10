@@ -1,5 +1,5 @@
 import 'github-markdown-css/github-markdown-light.css'
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ImageLightbox,
   type ImageLightboxPreview,
@@ -14,9 +14,14 @@ const MESSAGE_BODY_CLASSNAME = cn(
   '[&>:first-child]:mt-0! [&>:last-child]:mb-0!'
 )
 
-export function DriveMessageBody({ html }: { readonly html: string }) {
+export const DriveMessageBody = memo(function DriveMessageBody({
+  html,
+}: {
+  readonly html: string
+}) {
   const rootRef = useRef<HTMLDivElement | null>(null)
   const [preview, setPreview] = useState<ImageLightboxPreview | null>(null)
+  const markup = useMemo(() => ({ __html: html }), [html])
   useEffect(() => {
     for (const image of rootRef.current?.querySelectorAll('img') ?? []) {
       image.tabIndex = 0
@@ -42,7 +47,7 @@ export function DriveMessageBody({ html }: { readonly html: string }) {
       <div
         ref={rootRef}
         className={MESSAGE_BODY_CLASSNAME}
-        dangerouslySetInnerHTML={{ __html: html }}
+        dangerouslySetInnerHTML={markup}
         onClick={(event) => {
           if (event.target instanceof HTMLImageElement) {
             event.preventDefault()
@@ -66,4 +71,4 @@ export function DriveMessageBody({ html }: { readonly html: string }) {
       ) : null}
     </>
   )
-}
+})

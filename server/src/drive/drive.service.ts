@@ -91,7 +91,7 @@ import {
   verifyDrivePasswordInput,
   type DrivePasswordMaterial,
 } from "./drive-access-protection"
-import { renderDriveMarkdownFragment, renderPreparedDriveMarkdownDocument } from "./drive-markdown-renderer"
+import { prepareDriveMarkdownDocument, renderPreparedDriveMarkdownDocument } from "./drive-markdown-renderer"
 import { loadDriveMarkdownPreview, type CachedDriveMarkdownPreview } from "./drive-markdown-preview-cache"
 import { measureDrivePreview, traceDrivePreview } from "./drive-preview-diagnostics"
 import type { DriveMarkdownPdfImageReference } from "./drive-markdown-pdf-render-task"
@@ -3187,7 +3187,7 @@ export class DriveService implements OnApplicationBootstrap {
     const projectionMatchesSource = storedProjection?.sourceSha256 === createHash("sha256").update(sourceText).digest("hex")
     const storedProjectionHasImages = projectionMatchesSource && storedProjection?.imageAnchorsVersion === 1
     recordAnnotationMetrics({ sourceChars: sourceText.length, hasLiveDocument: Number(Boolean(liveDocument)), hasStoredProjection: Number(Boolean(storedProjection)) })
-    const rendered = await measureAnnotationStage("document.render", async () => renderDriveMarkdownFragment(sourceText, liveDocument
+    const rendered = await measureAnnotationStage("document.render", async () => prepareDriveMarkdownDocument(sourceText, liveDocument
       ? {
           allowStandaloneRawImages,
           projection: liveDocument.projectionSource === sourceText && liveDocument.projection.imageAnchorsVersion === 1 && liveDocument.projection.parserVersion === DRIVE_MARKDOWN_PARSER_VERSION

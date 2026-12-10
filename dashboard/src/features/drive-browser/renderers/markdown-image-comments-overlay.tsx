@@ -91,25 +91,22 @@ export function MarkdownImageCommentsOverlay({
       const currentContainer = containerRef.current
       if (!currentRoot || !currentContainer) return
       const containerRect = currentContainer.getBoundingClientRect()
-      const next = images.flatMap((image): ImageElementPosition[] => {
-        const element = findVisibleMarkdownImageElement(
-          currentRoot,
-          image.imageId
-        )
-        if (!element) return []
+      const elementByImageId = collectVisibleMarkdownImageElements(currentRoot)
+      const next: ImageElementPosition[] = []
+      for (const image of images) {
+        const element = elementByImageId.get(image.imageId)
+        if (!element) continue
         const rect = element.getBoundingClientRect()
-        if (rect.width <= 0 || rect.height <= 0) return []
-        return [
-          {
-            imageId: image.imageId,
-            element,
-            top: rect.top - containerRect.top,
-            left: rect.left - containerRect.left,
-            width: rect.width,
-            height: rect.height,
-          },
-        ]
-      })
+        if (rect.width <= 0 || rect.height <= 0) continue
+        next.push({
+          imageId: image.imageId,
+          element,
+          top: rect.top - containerRect.top,
+          left: rect.left - containerRect.left,
+          width: rect.width,
+          height: rect.height,
+        })
+      }
       setPositions((current) => (samePositions(current, next) ? current : next))
     }
     const scheduleMeasure = () => {
@@ -123,17 +120,13 @@ export function MarkdownImageCommentsOverlay({
     observer?.observe(root)
     observer?.observe(container)
     root.addEventListener('load', scheduleMeasure, true)
-    root.addEventListener('scroll', scheduleMeasure, true)
-    scrollRef.current?.addEventListener('scroll', scheduleMeasure, {
-      passive: true,
-    })
+    root.addEventListener('scroll', scheduleMeasure, { capture: true, passive: true })
     window.addEventListener('resize', scheduleMeasure)
     measure()
     return () => {
       observer?.disconnect()
       root.removeEventListener('load', scheduleMeasure, true)
       root.removeEventListener('scroll', scheduleMeasure, true)
-      scrollRef.current?.removeEventListener('scroll', scheduleMeasure)
       window.removeEventListener('resize', scheduleMeasure)
       if (frame !== null) window.cancelAnimationFrame(frame)
     }
@@ -326,23 +319,24 @@ export function MarkdownImageCommentsOverlay({
     </>
   )
 }
-function findVisibleMarkdownImageElement(
+function collectVisibleMarkdownImageElements(
   root: HTMLElement,
-  imageId: string
-): HTMLElement | null {
-  const candidates = Array.from(
-    root.querySelectorAll<HTMLElement>('[data-drive-markdown-image-id]')
-  ).filter(
-    (element) =>
-      element.dataset.driveMarkdownImageId === imageId && !element.hidden
-  )
-  return (
-    candidates.find((element) =>
-      element.hasAttribute('data-drive-markdown-image-fallback-host')
-    ) ??
-    candidates.find((element) => element.tagName === 'IMG') ??
-    null
-  )
+): Map<string, HTMLElement> {
+  const byId = new Map<string, HTMLElement>()
+  for (const element of root.querySelectorAll<HTMLElement>('[data-drive-markdown-image-id]')) {
+    if (element.hidden) continue
+    const imageId = element.dataset.driveMarkdownImageId
+    if (!imageId) continue
+    const isFallbackHost = element.hasAttribute('data-drive-markdown-image-fallback-host')
+    if (isFallbackHost) {
+      byId.set(imageId, element)
+      continue
+    }
+    if (element.tagName === 'IMG' && !byId.has(imageId)) {
+      byId.set(imageId, element)
+    }
+  }
+  return byId
 }
 function samePositions(
   left: readonly ImageElementPosition[],

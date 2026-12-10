@@ -78,6 +78,124 @@ type MutableDriveMarkdownOutlineItem = {
 const safeHtmlBreakPattern = /^<br\s*\/?>$/iu
 const markdownEscapedPunctuationPattern = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/gu
 
+type CachedMarkdownModules = {
+  readonly unified: (typeof import("unified"))["unified"]
+  readonly remarkParse: (typeof import("remark-parse"))["default"]
+  readonly remarkGfm: (typeof import("remark-gfm"))["default"]
+  readonly remarkRehype: (typeof import("remark-rehype"))["default"]
+  readonly rehypeSanitize: (typeof import("rehype-sanitize"))["default"]
+  readonly defaultSchema: (typeof import("rehype-sanitize"))["defaultSchema"]
+  readonly rehypeStringify: (typeof import("rehype-stringify"))["default"]
+  readonly sanitizeSchema: Record<string, unknown>
+  readonly remarkParser: { parse(markdown: string): unknown }
+  readonly messageHtmlProcessor: { run(tree: unknown): Promise<unknown>; stringify(tree: unknown): unknown }
+}
+
+let cachedMarkdownModulesPromise: Promise<CachedMarkdownModules> | null = null
+
+const MESSAGE_HTML_CACHE_MAX_ENTRIES = 512
+const MESSAGE_HTML_CACHE_MAX_BYTES = 2 * 1024 * 1024
+const messageHtmlCache = new Map<string, { readonly html: string; readonly bytes: number }>()
+let messageHtmlCacheBytes = 0
+
+function loadMarkdownModules(): Promise<CachedMarkdownModules> {
+  if (!cachedMarkdownModulesPromise) {
+    cachedMarkdownModulesPromise = Promise.all([
+      import("unified"),
+      import("remark-parse"),
+      import("remark-gfm"),
+      import("remark-rehype"),
+      import("rehype-sanitize"),
+      import("rehype-stringify"),
+    ]).then(([
+      { unified },
+      { default: remarkParse },
+      { default: remarkGfm },
+      { default: remarkRehype },
+      { default: rehypeSanitize, defaultSchema },
+      { default: rehypeStringify },
+    ]) => {
+      const sanitizeSchema = {
+        ...defaultSchema,
+        clobberPrefix: "",
+        attributes: {
+          ...defaultSchema.attributes,
+          "*": [
+            ...(defaultSchema.attributes?.["*"] ?? []),
+            "data-drive-markdown-block-id",
+            "data-drive-markdown-segment-id",
+            "data-drive-markdown-image-id",
+          ],
+          a: [...(defaultSchema.attributes?.a ?? []), "target", "rel"],
+          img: [...(defaultSchema.attributes?.img ?? []), "alt", "title", "width", "height", "loading", "data-drive-markdown-relative-src", "data-drive-pdf-resource-key"],
+          span: [...(defaultSchema.attributes?.span ?? []), "data-drive-pdf-image-missing"],
+        },
+        protocols: {
+          ...defaultSchema.protocols,
+          src: [...(defaultSchema.protocols?.src ?? []), "data", "blob"],
+        },
+      }
+      const remarkParser = unified().use(remarkParse).use(remarkGfm).freeze()
+      const messageHtmlProcessor = unified()
+        .use(escapeRawHtmlPlugin)
+        .use(remarkRehype)
+        .use(() => resolveRelativeResourceUrlsPlugin(new Map()))
+        .use(rehypeSanitize, sanitizeSchema)
+        .use(wrapTablesPlugin)
+        .use(openCompleteWebUrlsExternallyPlugin)
+        .use(rehypeStringify)
+        .freeze()
+      return {
+        unified,
+        remarkParse,
+        remarkGfm,
+        remarkRehype,
+        rehypeSanitize,
+        defaultSchema,
+        rehypeStringify,
+        sanitizeSchema,
+        remarkParser,
+        messageHtmlProcessor,
+      }
+    }).catch((error) => {
+      cachedMarkdownModulesPromise = null
+      throw error
+    })
+  }
+  return cachedMarkdownModulesPromise
+}
+
+export async function renderDriveMarkdownMessageHtml(markdown: string): Promise<string> {
+  const cached = messageHtmlCache.get(markdown)
+  if (cached !== undefined) {
+    messageHtmlCache.delete(markdown)
+    messageHtmlCache.set(markdown, cached)
+    return cached.html
+  }
+  const modules = await loadMarkdownModules()
+  const tree = modules.remarkParser.parse(markdown) as MarkdownAstNode & MarkdownProjectionNode
+  normalizeTableColumnCounts(tree)
+  normalizeDriveMarkdownLooseImageNodes(tree)
+  normalizeSafeTableHtmlBreaks(tree)
+  normalizeEscapedRawHtmlNodes(tree)
+  normalizeEscapedAutolinkNodes(tree)
+  const transformed = await modules.messageHtmlProcessor.run(tree)
+  const html = String(modules.messageHtmlProcessor.stringify(transformed))
+  const bytes = Buffer.byteLength(markdown, "utf8") + Buffer.byteLength(html, "utf8")
+  if (bytes <= MESSAGE_HTML_CACHE_MAX_BYTES) {
+    messageHtmlCache.set(markdown, { html, bytes })
+    messageHtmlCacheBytes += bytes
+    while (messageHtmlCache.size > MESSAGE_HTML_CACHE_MAX_ENTRIES || messageHtmlCacheBytes > MESSAGE_HTML_CACHE_MAX_BYTES) {
+      const oldestKey = messageHtmlCache.keys().next().value
+      if (oldestKey === undefined) break
+      const oldest = messageHtmlCache.get(oldestKey)
+      messageHtmlCache.delete(oldestKey)
+      if (oldest) messageHtmlCacheBytes -= oldest.bytes
+    }
+  }
+  return html
+}
+
 export async function renderDriveMarkdownFragment(
   markdown: string,
   options: DriveMarkdownRenderOptions = {},
@@ -99,10 +217,8 @@ export async function prepareDriveMarkdownDocument(
   markdown: string,
   options: DriveMarkdownRenderOptions = {},
 ): Promise<PreparedDriveMarkdownDocument> {
-  const [{ unified }, { default: remarkParse }, { default: remarkGfm }] = await Promise.all([
-    import("unified"), import("remark-parse"), import("remark-gfm"),
-  ])
-  const tree = unified().use(remarkParse).use(remarkGfm).parse(markdown) as MarkdownAstNode & MarkdownProjectionNode
+  const { remarkParser } = await loadMarkdownModules()
+  const tree = remarkParser.parse(markdown) as MarkdownAstNode & MarkdownProjectionNode
   normalizeTableColumnCounts(tree)
   normalizeDriveMarkdownLooseImageNodes(tree)
   if (options.allowStandaloneRawImages === true) visitRawImageAst(tree)
@@ -135,35 +251,14 @@ export async function renderPreparedDriveMarkdownDocument(
       ? new Map((prepared.projection.images ?? []).map((image) => [image.imageId, options.pdfImageResourceKeys?.get(image.resourceKey) ?? null]))
       : options.pdfImageResourceKeysById,
   }
-  const [{ unified }, { default: remarkRehype }, { default: rehypeSanitize, defaultSchema }, { default: rehypeStringify }] = await Promise.all([
-    import("unified"), import("remark-rehype"), import("rehype-sanitize"), import("rehype-stringify"),
-  ])
+  const { unified, remarkRehype, rehypeSanitize, sanitizeSchema, rehypeStringify } = await loadMarkdownModules()
   const processor = unified()
     .use(escapeRawHtmlPlugin)
     .use(remarkRehype)
     .use(() => resolveRelativeResourceUrlsPlugin(options.relativeImageUrls ?? new Map()))
     .use(() => resolvePdfImageUrlsPlugin(options.pdfImageUrlsById))
     .use(() => resolvePdfImageResourceKeysPlugin(() => pdfImageResourceKeysById.current))
-    .use(rehypeSanitize, {
-      ...defaultSchema,
-      clobberPrefix: "",
-      attributes: {
-        ...defaultSchema.attributes,
-        "*": [
-          ...(defaultSchema.attributes?.["*"] ?? []),
-          "data-drive-markdown-block-id",
-          "data-drive-markdown-segment-id",
-          "data-drive-markdown-image-id",
-        ],
-        a: [...(defaultSchema.attributes?.a ?? []), "target", "rel"],
-        img: [...(defaultSchema.attributes?.img ?? []), "alt", "title", "width", "height", "loading", "data-drive-markdown-relative-src", "data-drive-pdf-resource-key"],
-        span: [...(defaultSchema.attributes?.span ?? []), "data-drive-pdf-image-missing"],
-      },
-      protocols: {
-        ...defaultSchema.protocols,
-        src: [...(defaultSchema.protocols?.src ?? []), "data", "blob"],
-      },
-    })
+    .use(rehypeSanitize, sanitizeSchema)
     .use(() => applyImageLoadingPlugin(options.imageLoading))
     .use(wrapTablesPlugin)
     .use(openCompleteWebUrlsExternallyPlugin)

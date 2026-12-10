@@ -91,12 +91,12 @@ export function resolveDriveAnnotationAnchor(input: {
 
   const exactMatches = textIndex(input).matches(exact)
   if (exactMatches.length === 1) {
-    return withSourceRange(projection, exactMatches[0], "attached", "exact", 0.9)
+    return withSourceRange(textIndex(input), exactMatches[0], "attached", "exact", 0.9)
   }
   if (exactMatches.length > 1) {
     const [best, second] = bestQuoteCandidates(input, exactMatches)
     if (best && best.score >= 4 && (!second || best.score - second.score >= 2)) {
-      return withSourceRange(projection, best.range, "attached", "exact", Math.min(0.89, 0.72 + best.score / 40))
+      return withSourceRange(textIndex(input), best.range, "attached", "exact", Math.min(0.89, 0.72 + best.score / 40))
     }
     return {
       positionStatus: "ambiguous",
@@ -111,7 +111,7 @@ export function resolveDriveAnnotationAnchor(input: {
   const [contextualBest, contextualSecond] = bestQuoteCandidates(input, contextualMatches)
   if (contextualBest && contextualBest.score >= 10
     && (!contextualSecond || contextualBest.score - contextualSecond.score >= 2)) {
-    const sourceRange = renderedToSourceRange(projection, contextualBest.range)
+    const sourceRange = textIndex(input).renderedToSourceRange(contextualBest.range)
     if (sourceRange) {
       const resolution = classifyCandidate(input, { sourceRange, renderedRange: contextualBest.range }, 0.82, false)
       if (resolution) return resolution
@@ -232,11 +232,56 @@ function contextualCandidateRanges(
 }
 
 export function sliceByCodePoints(value: string, start: number, end?: number): string {
-  return Array.from(value).slice(start, end).join("")
+  const rawStart = Math.trunc(start) || 0
+  const rawEnd = end === undefined ? undefined : (Math.trunc(end) || 0)
+  if (rawStart < 0 || (rawEnd !== undefined && rawEnd < 0)) {
+    const total = codePointCount(value)
+    const normalizedStart = rawStart < 0 ? Math.max(0, total + rawStart) : Math.min(rawStart, total)
+    const normalizedEnd = rawEnd === undefined
+      ? total
+      : rawEnd < 0 ? Math.max(0, total + rawEnd) : Math.min(rawEnd, total)
+    if (normalizedEnd <= normalizedStart) return ""
+    return sliceByNonNegativeCodePoints(value, normalizedStart, normalizedEnd)
+  }
+  if (rawEnd !== undefined && rawEnd <= rawStart) return ""
+  return sliceByNonNegativeCodePoints(value, rawStart, rawEnd)
+}
+
+function sliceByNonNegativeCodePoints(value: string, start: number, end: number | undefined): string {
+  let cpIndex = 0
+  let utf16Start = -1
+  let utf16End = value.length
+  for (let index = 0; index < value.length; index += 1) {
+    if (cpIndex === start) {
+      utf16Start = index
+      if (end === undefined) return value.slice(utf16Start)
+    }
+    if (end !== undefined && cpIndex === end) {
+      utf16End = index
+      break
+    }
+    const code = value.charCodeAt(index)
+    if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
+      const next = value.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) index += 1
+    }
+    cpIndex += 1
+  }
+  if (utf16Start === -1) return ""
+  return value.slice(utf16Start, utf16End)
 }
 
 export function codePointCount(value: string): number {
-  return Array.from(value).length
+  let count = 0
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index)
+    if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
+      const next = value.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) index += 1
+    }
+    count += 1
+  }
+  return count
 }
 
 function classifyCandidate(
@@ -282,7 +327,7 @@ function resolveNearbyModifiedCandidate(
   )
   if (!match || match.score < 0.72) return null
   const renderedRange = { start: windowStart + match.start, end: windowStart + match.end }
-  const sourceRange = renderedToSourceRange(input.projection!, renderedRange)
+  const sourceRange = textIndex(input).renderedToSourceRange(renderedRange)
   if (!sourceRange) return null
   const selected = textIndex(input).slice(renderedRange.start, renderedRange.end)
   return {
@@ -437,7 +482,7 @@ function semanticCandidateRanges(
   const candidates = localRanges.flatMap((range) => {
     const renderedRange = { start: block.renderedStart + range.start, end: block.renderedStart + range.end }
     if (renderedRange.start < block.renderedStart || renderedRange.end > block.renderedEnd || renderedRange.end < renderedRange.start) return []
-    const sourceRange = renderedToSourceRange(projection, renderedRange)
+    const sourceRange = index.renderedToSourceRange(renderedRange)
     return sourceRange ? [{ sourceRange, renderedRange }] : []
   })
   return { candidates, requiresExactMatch }
@@ -447,11 +492,25 @@ function sourceToRenderedCandidate(
   projection: DriveMarkdownProjectionDto,
   sourceRange: DriveAnnotationTextPositionSelector,
 ): { readonly sourceRange: DriveAnnotationTextPositionSelector; readonly renderedRange: DriveAnnotationTextPositionSelector } | null {
-  const first = projection.segments.find((segment) =>
-    segment.mapping === "identity" && segment.sourceStart <= sourceRange.start && segment.sourceEnd > sourceRange.start)
-  const last = [...projection.segments].reverse().find((segment) =>
-    segment.mapping === "identity" && segment.sourceStart < sourceRange.end && segment.sourceEnd >= sourceRange.end)
-  if (!first || !last) return null
+  const segments = projection.segments
+  let first: DriveMarkdownProjectionDto["segments"][number] | undefined
+  for (let index = 0; index < segments.length; index += 1) {
+    const segment = segments[index]!
+    if (segment.mapping === "identity" && segment.sourceStart <= sourceRange.start && segment.sourceEnd > sourceRange.start) {
+      first = segment
+      break
+    }
+  }
+  if (!first) return null
+  let last: DriveMarkdownProjectionDto["segments"][number] | undefined
+  for (let index = segments.length - 1; index >= 0; index -= 1) {
+    const segment = segments[index]!
+    if (segment.mapping === "identity" && segment.sourceStart < sourceRange.end && segment.sourceEnd >= sourceRange.end) {
+      last = segment
+      break
+    }
+  }
+  if (!last) return null
   return {
     sourceRange,
     renderedRange: {
@@ -461,27 +520,8 @@ function sourceToRenderedCandidate(
   }
 }
 
-function renderedToSourceRange(
-  projection: DriveMarkdownProjectionDto,
-  renderedRange: DriveAnnotationTextPositionSelector,
-): DriveAnnotationTextPositionSelector | null {
-  const overlapping = projection.segments.filter((segment) =>
-    segment.renderedEnd > renderedRange.start && segment.renderedStart < renderedRange.end)
-  if (overlapping.length === 0) return null
-  const first = overlapping[0]
-  const last = overlapping[overlapping.length - 1]
-  return {
-    start: first.mapping === "identity"
-      ? first.sourceStart + Math.max(0, renderedRange.start - first.renderedStart)
-      : first.sourceStart,
-    end: last.mapping === "identity"
-      ? last.sourceStart + Math.max(0, renderedRange.end - last.renderedStart)
-      : last.sourceEnd,
-  }
-}
-
 function withSourceRange(
-  projection: DriveMarkdownProjectionDto,
+  index: ReturnType<typeof getDriveAnnotationTextIndex>,
   renderedRange: DriveAnnotationTextPositionSelector,
   positionStatus: DriveAnnotationPositionStatus,
   quoteStatus: DriveAnnotationQuoteStatus,
@@ -490,7 +530,7 @@ function withSourceRange(
   return {
     positionStatus,
     quoteStatus,
-    sourceRange: renderedToSourceRange(projection, renderedRange),
+    sourceRange: index.renderedToSourceRange(renderedRange),
     renderedRange,
     confidence,
   }

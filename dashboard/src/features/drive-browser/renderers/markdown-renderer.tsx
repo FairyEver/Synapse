@@ -32,7 +32,6 @@ import {
   type DriveCollaborationJoinContext,
 } from '@synapse/shared'
 import { ListTree, MessageSquare, MessageSquarePlus } from 'lucide-react'
-import * as Y from 'yjs'
 import {
   ImageLightbox,
   type ImageLightboxPreview,
@@ -80,6 +79,7 @@ import {
 import {
   createMarkdownRenderedDomRange,
   createMarkdownRenderedTextModel,
+  type MarkdownRenderedTextModel,
   type MarkdownRenderedTextSegment,
 } from './markdown-rendered-text'
 import {
@@ -174,7 +174,7 @@ function DriveMarkdownBody({
     Boolean(liveCollaboration.session) &&
     (liveCollaboration.state?.preview
       ? liveCollaboration.state.preview.stateVector ===
-        encodeStateVector(liveCollaboration.session!.doc)
+        liveCollaboration.session!.getEncodedStateVector()
       : preview.text === liveCollaboration.session!.text.toString())
   const documentScrollRef = useRef<HTMLDivElement | null>(null)
   const documentInnerRef = useRef<HTMLDivElement | null>(null)
@@ -188,6 +188,12 @@ function DriveMarkdownBody({
   const messagesSectionRef = useRef<HTMLElement | null>(null)
   const selectionRangeRef = useRef<Range | null>(null)
   const commentsTouchedRef = useRef(false)
+  const renderedTextModelCacheRef = useRef<{
+    readonly root: HTMLElement
+    readonly html: string
+    readonly projection: typeof projection
+    readonly model: MarkdownRenderedTextModel
+  } | null>(null)
   const layoutMode = useFilePreviewLayoutMode()
   const isCompact = layoutMode === 'compact'
   const outlineItems = useMemo(
@@ -333,14 +339,44 @@ function DriveMarkdownBody({
     const root = bodyRef.current
     if (root) syncDriveHierarchicalListMarkers(root)
   }, [annotated.html, isCompact])
+  const getRenderedTextModel = useCallback(
+    (root: HTMLElement): MarkdownRenderedTextModel => {
+      const cached = renderedTextModelCacheRef.current
+      if (
+        cached &&
+        cached.root === root &&
+        cached.html === annotated.html &&
+        cached.projection === projection &&
+        isRenderedTextModelConnected(cached.model)
+      ) {
+        return cached.model
+      }
+      const model = createMarkdownRenderedTextModel(root, projection)
+      renderedTextModelCacheRef.current = {
+        root,
+        html: annotated.html,
+        projection,
+        model,
+      }
+      return model
+    },
+    [annotated.html, projection]
+  )
   useEffect(() => {
     const root = bodyRef.current
     if (!root) return
     const controller = new AbortController()
-    void renderDriveMermaidDiagrams({ root, signal: controller.signal })
+    void renderDriveMermaidDiagrams({ root, signal: controller.signal }).then(
+      () => {
+        if (!controller.signal.aborted) {
+          renderedTextModelCacheRef.current = null
+        }
+      }
+    )
     return () => {
       controller.abort()
       restoreDriveMermaidDiagrams(root)
+      renderedTextModelCacheRef.current = null
     }
   }, [annotated.html, isCompact])
   const canCommentAnnotations =
@@ -503,57 +539,73 @@ function DriveMarkdownBody({
         current === nextNaturalHeight ? current : nextNaturalHeight
       )
     }
-    const renderedTextModel = createMarkdownRenderedTextModel(root, projection)
-    const renderedTextSegments = renderedTextModel.segments
-    const renderedText = renderedTextModel.text
-    const nextAnchors: Record<string, number> = {}
-    const nextRects: MarkdownAnnotationOverlayRect[] = []
+    const hasPendingTextRange = pendingTarget?.target.kind === 'textRange'
+    let hasAttachedTextThreads = false
+    let hasAttachedImageThreads = false
     for (const item of annotated.resolved) {
       if (item.anchorStatus === 'orphaned') continue
-      if (item.imageId) {
-        const imageElement = findVisibleMarkdownCommentImage(root, item.imageId)
-        if (imageElement)
-          nextAnchors[item.threadId] =
-            imageElement.getBoundingClientRect().top - rootRect.top
-        continue
-      }
-      if (!item.range) continue
-      const rects = measureRenderedTextRange(
-        root,
-        renderedTextSegments,
-        item.range,
-        rootRect
-      )
-      if (rects.length === 0) continue
-      nextAnchors[item.threadId] = rects[0].top
-      rects.forEach((rect, index) => {
-        nextRects.push({
-          key: `${item.threadId}-${index}`,
-          kind: 'thread',
-          threadId: item.threadId,
-          ...rect,
-        })
-      })
+      if (item.imageId) hasAttachedImageThreads = true
+      else if (item.range) hasAttachedTextThreads = true
     }
-    if (pendingTarget?.target.kind === 'textRange') {
-      const pending = resolveMarkdownAnnotationTextRange(
-        pendingTarget.target,
-        renderedText
-      )
-      if (pending.range) {
-        measureRenderedTextRange(
+    const nextAnchors: Record<string, number> = {}
+    const nextRects: MarkdownAnnotationOverlayRect[] = []
+    if (hasAttachedTextThreads || hasAttachedImageThreads || hasPendingTextRange) {
+      const renderedTextModel =
+        hasAttachedTextThreads || hasPendingTextRange
+          ? getRenderedTextModel(root)
+          : null
+      const renderedTextSegments = renderedTextModel?.segments ?? []
+      const renderedText = renderedTextModel?.text ?? ''
+      const visibleImagesById = hasAttachedImageThreads
+        ? collectVisibleMarkdownCommentImages(root)
+        : null
+      for (const item of annotated.resolved) {
+        if (item.anchorStatus === 'orphaned') continue
+        if (item.imageId) {
+          const imageElement = visibleImagesById?.get(item.imageId) ?? null
+          if (imageElement)
+            nextAnchors[item.threadId] =
+              imageElement.getBoundingClientRect().top - rootRect.top
+          continue
+        }
+        if (!item.range) continue
+        const rects = measureRenderedTextRange(
           root,
           renderedTextSegments,
-          pending.range,
+          item.range,
           rootRect
-        ).forEach((rect, index) => {
+        )
+        if (rects.length === 0) continue
+        nextAnchors[item.threadId] = rects[0].top
+        rects.forEach((rect, index) => {
           nextRects.push({
-            key: `pending-${index}`,
-            kind: 'pending',
-            threadId: null,
+            key: `${item.threadId}-${index}`,
+            kind: 'thread',
+            threadId: item.threadId,
             ...rect,
           })
         })
+      }
+      if (hasPendingTextRange && pendingTarget.target.kind === 'textRange') {
+        const pending = resolveMarkdownAnnotationTextRange(
+          pendingTarget.target,
+          renderedText
+        )
+        if (pending.range) {
+          measureRenderedTextRange(
+            root,
+            renderedTextSegments,
+            pending.range,
+            rootRect
+          ).forEach((rect, index) => {
+            nextRects.push({
+              key: `pending-${index}`,
+              kind: 'pending',
+              threadId: null,
+              ...rect,
+            })
+          })
+        }
       }
     }
     setThreadAnchorTopById((current) =>
@@ -562,7 +614,7 @@ function DriveMarkdownBody({
     setAnnotationOverlayRects((current) =>
       sameOverlayRects(current, nextRects) ? current : nextRects
     )
-  }, [annotated.resolved, pendingTarget, projection])
+  }, [annotated.resolved, getRenderedTextModel, pendingTarget])
   useEffect(() => {
     if (!liveCollaboration.state?.annotationRevision) return
     void annotations.refresh()
@@ -741,59 +793,81 @@ function DriveMarkdownBody({
     widthMode,
   ])
   useRegisterDriveRendererToolbarItems('markdown', toolbarItems)
-  const scrollToThread = (threadId: string) => {
-    pendingDiscussion?.cancel()
-    setActiveThreadId(threadId)
-    const root = bodyRef.current
-    const imageId = resolvedByThreadId.get(threadId)?.imageId
-    const imageElement =
-      root && imageId ? findVisibleMarkdownCommentImage(root, imageId) : null
-    if (root && imageElement) {
-      const rootRect = root.getBoundingClientRect()
-      const imageRect = imageElement.getBoundingClientRect()
-      scrollPreviewContainerToRect(root, {
-        top: imageRect.top - rootRect.top,
-        height: imageRect.height,
-      })
-      return
-    }
-    const overlayRect = findOverlayRectByThreadId(
-      annotationOverlayRects,
-      threadId,
-      root
-    )
-    if (!root || !overlayRect) return
-    scrollPreviewContainerToRect(root, overlayRect)
-  }
+  const scrollToThread = useCallback(
+    (threadId: string) => {
+      pendingDiscussion?.cancel()
+      setActiveThreadId(threadId)
+      const root = bodyRef.current
+      const imageId = resolvedByThreadId.get(threadId)?.imageId
+      const imageElement =
+        root && imageId ? findVisibleMarkdownCommentImage(root, imageId) : null
+      if (root && imageElement) {
+        const rootRect = root.getBoundingClientRect()
+        const imageRect = imageElement.getBoundingClientRect()
+        scrollPreviewContainerToRect(root, {
+          top: imageRect.top - rootRect.top,
+          height: imageRect.height,
+        })
+        return
+      }
+      const overlayRect = findOverlayRectByThreadId(
+        annotationOverlayRects,
+        threadId,
+        root
+      )
+      if (!root || !overlayRect) return
+      scrollPreviewContainerToRect(root, overlayRect)
+    },
+    [annotationOverlayRects, pendingDiscussion, resolvedByThreadId]
+  )
   const focusThreadFromDocument = (threadId: string) => {
     pendingDiscussion?.cancel()
     setCommentPanelOpen(true)
     setActiveThreadId(threadId)
   }
-  const focusThreadFromRail = (threadId: string) => {
-    pendingDiscussion?.cancel()
-    if (resolvedByThreadId.get(threadId)?.anchorStatus === 'orphaned') {
-      setActiveThreadId(threadId)
-      return
-    }
-    scrollToThread(threadId)
-  }
+  const focusThreadFromRail = useCallback(
+    (threadId: string) => {
+      pendingDiscussion?.cancel()
+      if (resolvedByThreadId.get(threadId)?.anchorStatus === 'orphaned') {
+        setActiveThreadId(threadId)
+        return
+      }
+      scrollToThread(threadId)
+    },
+    [pendingDiscussion, resolvedByThreadId, scrollToThread]
+  )
+  const navigatePreviousThread = useMemo(
+    () => (previousThreadId ? () => scrollToThread(previousThreadId) : undefined),
+    [previousThreadId, scrollToThread]
+  )
+  const navigateNextThread = useMemo(
+    () => (nextThreadId ? () => scrollToThread(nextThreadId) : undefined),
+    [nextThreadId, scrollToThread]
+  )
+  const handleRefreshAnnotations = useCallback(() => {
+    void annotations.refresh()
+  }, [annotations.refresh])
   const syncSelectionActionFromCurrentSelection = useCallback(() => {
     if (!canCreateAnnotation || commentDraftOpen) return
     const root = bodyRef.current
     if (!root) return
     const selection = window.getSelection()
+    if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+      if (!commentDraftOpen) clearPendingSelectionAction()
+      return
+    }
     const target = createMarkdownAnnotationAnchorFromSelection({
       root,
       selection,
       projection,
+      renderedTextModel: getRenderedTextModel(root),
       epoch: liveCollaboration.state?.epoch,
       yText:
         liveCollaboration.session && collaborationTextMatchesProjection
           ? liveCollaboration.session.text
           : null,
     })
-    if (!target || !selection || selection.rangeCount === 0) {
+    if (!target) {
       if (!commentDraftOpen) clearPendingSelectionAction()
       return
     }
@@ -805,6 +879,7 @@ function DriveMarkdownBody({
     clearPendingSelectionAction,
     collaborationTextMatchesProjection,
     commentDraftOpen,
+    getRenderedTextModel,
     liveCollaboration.session,
     liveCollaboration.state?.epoch,
     pendingDiscussion?.cancel,
@@ -833,19 +908,39 @@ function DriveMarkdownBody({
     const scroller = documentScrollRef.current
     const body = bodyRef.current
     if (!scroller || !body || outlineItems.length === 0) return
-    const threshold = scroller.getBoundingClientRect().top + 24
     let nextActiveId = outlineItems[0]?.id ?? null
-    for (const item of outlineItems) {
-      const heading = findMarkdownHeadingById(body, item.id)
-      if (!heading) continue
-      if (heading.getBoundingClientRect().top > threshold) break
-      nextActiveId = item.id
-    }
     if (
       scroller.scrollTop + scroller.clientHeight >=
       scroller.scrollHeight - 1
     ) {
       nextActiveId = outlineItems[outlineItems.length - 1]?.id ?? nextActiveId
+    } else {
+      const threshold = scroller.getBoundingClientRect().top + 24
+      let low = 0
+      let high = outlineItems.length - 1
+      let bestIndex = -1
+      while (low <= high) {
+        const mid = (low + high) >>> 1
+        let probe = mid
+        let heading = findMarkdownHeadingById(body, outlineItems[probe]!.id)
+        while (!heading && probe > low) {
+          probe -= 1
+          heading = findMarkdownHeadingById(body, outlineItems[probe]!.id)
+        }
+        if (!heading) {
+          low = mid + 1
+          continue
+        }
+        if (heading.getBoundingClientRect().top <= threshold) {
+          bestIndex = probe
+          low = mid + 1
+        } else {
+          high = probe - 1
+        }
+      }
+      if (bestIndex >= 0) {
+        nextActiveId = outlineItems[bestIndex]!.id
+      }
     }
     setActiveOutlineId((current) =>
       current === nextActiveId ? current : nextActiveId
@@ -1098,7 +1193,7 @@ function DriveMarkdownBody({
           : {}),
         epoch: liveCollaboration.state?.epoch ?? null,
         stateVector: liveCollaboration.session
-          ? encodeStateVector(liveCollaboration.session.doc)
+          ? liveCollaboration.session.getEncodedStateVector()
           : null,
         selectors: pendingTarget.selectors,
         idempotencyKey: createBrowserUuid(),
@@ -1282,15 +1377,9 @@ function DriveMarkdownBody({
       }
       onAnchoredWheel={mode === 'anchored' ? handleCommentsWheel : undefined}
       onFocusThread={focusThreadFromRail}
-      onNavigatePrevious={
-        previousThreadId ? () => scrollToThread(previousThreadId) : undefined
-      }
-      onNavigateNext={
-        nextThreadId ? () => scrollToThread(nextThreadId) : undefined
-      }
-      onRefresh={() => {
-        void annotations.refresh()
-      }}
+      onNavigatePrevious={navigatePreviousThread}
+      onNavigateNext={navigateNextThread}
+      onRefresh={handleRefreshAnnotations}
       onReply={annotations.reply}
       onUpdateComment={annotations.updateComment}
       onUpdateThreadStatus={annotations.updateThreadStatus}
@@ -1507,23 +1596,43 @@ function isMarkdownDocumentScrollKey(key: string): boolean {
     key === ' '
   )
 }
+function isRenderedTextModelConnected(model: MarkdownRenderedTextModel): boolean {
+  const count = model.segments.length
+  if (count === 0) return false
+  const first = model.segments[0]!
+  const last = model.segments[count - 1]!
+  return (first.textNode ?? first.startPoint.node).isConnected
+    && (last.textNode ?? last.endPoint.node).isConnected
+}
+function collectVisibleMarkdownCommentImages(
+  root: HTMLElement,
+): Map<string, HTMLElement> {
+  const byId = new Map<string, HTMLElement>()
+  for (const element of root.querySelectorAll<HTMLElement>('[data-drive-markdown-image-id]')) {
+    if (element.hidden) continue
+    const imageId = element.dataset.driveMarkdownImageId
+    if (!imageId) continue
+    if (element.hasAttribute('data-drive-markdown-image-fallback-host')) {
+      byId.set(imageId, element)
+      continue
+    }
+    if (element.tagName === 'IMG' && !byId.has(imageId)) {
+      byId.set(imageId, element)
+    }
+  }
+  return byId
+}
 function findVisibleMarkdownCommentImage(
   root: HTMLElement,
   imageId: string
 ): HTMLElement | null {
-  const candidates = Array.from(
-    root.querySelectorAll<HTMLElement>('[data-drive-markdown-image-id]')
-  ).filter(
-    (element) =>
-      element.dataset.driveMarkdownImageId === imageId && !element.hidden
-  )
-  return (
-    candidates.find((element) =>
-      element.hasAttribute('data-drive-markdown-image-fallback-host')
-    ) ??
-    candidates.find((element) => element.tagName === 'IMG') ??
-    null
-  )
+  let fallbackImg: HTMLElement | null = null
+  for (const element of root.querySelectorAll<HTMLElement>('[data-drive-markdown-image-id]')) {
+    if (element.hidden || element.dataset.driveMarkdownImageId !== imageId) continue
+    if (element.hasAttribute('data-drive-markdown-image-fallback-host')) return element
+    if (!fallbackImg && element.tagName === 'IMG') fallbackImg = element
+  }
+  return fallbackImg
 }
 function formatImageCommentAnchorLabel(snapshot: {
   readonly alt: string
@@ -1538,13 +1647,6 @@ function formatImageCommentAnchorLabel(snapshot: {
   const segments = source.split(/[\\/]/u)
   const fileName = segments[segments.length - 1]?.trim()
   return fileName || '图片'
-}
-function encodeStateVector(doc: Y.Doc): string {
-  const value = Y.encodeStateVector(doc)
-  let binary = ''
-  for (let index = 0; index < value.length; index += 1)
-    binary += String.fromCharCode(value[index] ?? 0)
-  return btoa(binary)
 }
 function findMarkdownHeadingById(
   root: HTMLElement,

@@ -341,7 +341,7 @@ describe('renderMarkdownAnnotationHtml', () => {
 
     const result = renderMarkdownAnnotationHtml(`<p>${text}</p>`, threads, 'version-1')
 
-    expect(fullTextScans).toBe(1)
+    expect(fullTextScans).toBeLessThanOrEqual(1)
     expect(result.resolved).toHaveLength(100)
     result.resolved.forEach((range, index) => {
       expect(range).toMatchObject({ anchorStatus: 'attached', range: { start: index * 8 + 3, end: index * 8 + 7 } })
@@ -441,7 +441,7 @@ describe('renderMarkdownAnnotationHtml', () => {
     threads.push({ ...missing, id: 'missing-image', target: { ...missing.target, imageId: 'missing' } })
 
     const result = renderMarkdownAnnotationHtml(
-      '<p><img data-drive-markdown-image-id="mdimg_1" src="/files/asset_1"></p>',
+      '<p><img data-drive-markdown-image-id="mdimg_1" src="/files/asset_1" alt="batch-cache-test"></p>',
       threads,
       'version-1',
     )
@@ -541,6 +541,23 @@ describe('renderMarkdownAnnotationHtml', () => {
     )
 
     expect(result.resolved[0]).toMatchObject({ imageId: 'mdimg_moved', anchorStatus: 'attached', quoteStatus: 'exact' })
+  })
+
+  it('reuses parsed rendered text and image identities when only comment threads change', () => {
+    const querySelectorAll = vi.spyOn(DocumentFragment.prototype, 'querySelectorAll')
+    const html = '<p>缓存命中测试文本 <img data-drive-markdown-image-id="mdimg_1" src="/files/asset_1" alt="cache-reuse"></p>'
+
+    const first = renderMarkdownAnnotationHtml(html, [imageThread()], 'version-1')
+    const second = renderMarkdownAnnotationHtml(
+      html,
+      [imageThread(), { ...imageThread(), id: 'thread-image-2' }],
+      'version-1',
+    )
+
+    expect(querySelectorAll.mock.calls.filter(([selector]) => selector === '[data-drive-markdown-image-id]')).toHaveLength(1)
+    expect(first.resolved).toHaveLength(1)
+    expect(second.resolved).toHaveLength(2)
+    expect(second.resolved.every((item) => item.anchorStatus === 'attached' && item.imageId === 'mdimg_1')).toBe(true)
   })
 })
 

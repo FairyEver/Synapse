@@ -291,6 +291,27 @@ describe('useDriveEditorCommentGeometry', () => {
     // Clean document re-seeds working ranges on hydration -> both threads positioned
     expect(resultElement().dataset.anchors).toBe('thread-repeat:130,thread-br:130')
   })
+
+  it('skips observer attachment and DOM geometry measurement when there are no comment threads', async () => {
+    const requestAnimationFrame = vi.fn(() => 1)
+    vi.stubGlobal('requestAnimationFrame', requestAnimationFrame)
+    TestResizeObserver.instances = []
+    vi.stubGlobal('ResizeObserver', TestResizeObserver)
+
+    renderHook([])
+
+    const content = document.querySelector<HTMLElement>('.drive-mdxeditor-content')!
+    await act(async () => {
+      const paragraph = document.createElement('p')
+      paragraph.textContent = 'Typing without any comment threads'
+      content.append(paragraph)
+      await Promise.resolve()
+    })
+
+    expect(TestResizeObserver.instances).toHaveLength(0)
+    expect(requestAnimationFrame).not.toHaveBeenCalled()
+    expect(resultElement().dataset.anchors).toBe('')
+  })
 })
 
 function GeometryHarness({

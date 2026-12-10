@@ -353,6 +353,15 @@ export function useDriveDocumentEditorComments({
     },
     [handleEditorScroll]
   )
+  const handleNavigateNext = useCallback(() => {
+    if (nextThreadId) scrollToThread(nextThreadId)
+  }, [nextThreadId, scrollToThread])
+  const handleNavigatePrevious = useCallback(() => {
+    if (previousThreadId) scrollToThread(previousThreadId)
+  }, [previousThreadId, scrollToThread])
+  const handleRefreshAnnotations = useCallback(() => {
+    void annotations.refresh()
+  }, [annotations.refresh])
   const refreshAfterSave = useCallback(async () => {
     await annotations.refresh()
     setCommentBaselineRevision((revision) => revision + 1)
@@ -398,15 +407,9 @@ export function useDriveDocumentEditorComments({
       onAnchoredHeightChange: setCommentAnchoredDocumentHeight,
       onDeleteComment: annotations.deleteComment,
       onFocusThread: focusThreadFromRail,
-      onNavigateNext: nextThreadId
-        ? () => scrollToThread(nextThreadId)
-        : undefined,
-      onNavigatePrevious: previousThreadId
-        ? () => scrollToThread(previousThreadId)
-        : undefined,
-      onRefresh: () => {
-        void annotations.refresh()
-      },
+      onNavigateNext: nextThreadId ? handleNavigateNext : undefined,
+      onNavigatePrevious: previousThreadId ? handleNavigatePrevious : undefined,
+      onRefresh: handleRefreshAnnotations,
       onReply: annotations.reply,
       onUpdateComment: annotations.updateComment,
       onUpdateThreadStatus: annotations.updateThreadStatus,

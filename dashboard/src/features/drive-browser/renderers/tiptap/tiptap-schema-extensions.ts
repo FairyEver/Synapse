@@ -890,6 +890,29 @@ function buildHierarchicalListMarkerDecorations(doc: ProseMirrorNode): Decoratio
   return decorations.length > 0 ? DecorationSet.create(doc, decorations) : DecorationSet.empty
 }
 
+export function isNonHeadingInlineOnlyEdit(
+  tr: Transaction,
+  oldState: EditorState,
+  newState: EditorState,
+): boolean {
+  if (!tr.docChanged || tr.steps.length === 0) return false
+  if (newState.doc.childCount !== oldState.doc.childCount) return false
+  for (let i = 0; i < tr.steps.length; i++) {
+    const step = tr.steps[i]
+    if (isMarkStep(step)) continue
+    if (!(step instanceof ReplaceStep)) return false
+    if (!isInlineOnlySlice(step.slice)) return false
+    const docBeforeStep = tr.docs[i]
+    if (!docBeforeStep) return false
+    if (step.from < 0 || step.to > docBeforeStep.content.size) return false
+    const $from = docBeforeStep.resolve(step.from)
+    const $to = docBeforeStep.resolve(step.to)
+    if (!$from.sameParent($to) || !$from.parent.isTextblock) return false
+    if ($from.parent.type.name === 'heading') return false
+  }
+  return true
+}
+
 const DriveHierarchicalListMarkersExtension = Extension.create({
   name: 'driveHierarchicalListMarkers',
   addProseMirrorPlugins() {
@@ -898,8 +921,13 @@ const DriveHierarchicalListMarkersExtension = Extension.create({
         key: HIERARCHICAL_LIST_MARKERS_PLUGIN_KEY,
         state: {
           init: (_config, state) => buildHierarchicalListMarkerDecorations(state.doc),
-          apply: (tr, value, _oldState, newState) =>
-            tr.docChanged ? buildHierarchicalListMarkerDecorations(newState.doc) : value,
+          apply: (tr, value, oldState, newState) => {
+            if (!tr.docChanged) return value
+            if (isTextblockInlineOnlyEdit([tr], oldState, newState)) {
+              return value.map(tr.mapping, newState.doc)
+            }
+            return buildHierarchicalListMarkerDecorations(newState.doc)
+          },
         },
         props: {
           decorations: (state) =>

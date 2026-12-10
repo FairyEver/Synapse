@@ -16,6 +16,7 @@ import type {
   DriveAnnotationTextPositionSelector,
   DriveAnnotationTextSelectorsV2,
   DriveLinkAnnotationTargetInput,
+  DriveMarkdownProjectionDto,
 } from "@synapse/shared"
 import { resolveDriveAnnotationAnchor, resolveDriveImageAnnotationAnchor, type DriveAnnotationAnchorResolution } from "@synapse/shared"
 import { formatAuditError } from "../common/audit-error"
@@ -139,6 +140,7 @@ export class DriveAnnotationService {
     maxEntries: 32, maxBytes: 2 * 1024 * 1024, sizeOf: (ranges) => ranges.length * 32,
   })
   private readonly anchorWrites = new Map<string, Promise<AnnotationAnchorRecord>>()
+  private readonly projectionDigests = new WeakMap<DriveMarkdownProjectionDto, string>()
 
   constructor(
     private readonly prisma: PrismaService,
@@ -976,8 +978,13 @@ export class DriveAnnotationService {
       return threads.map((thread) => ({ ...thread, anchor: unavailableAnchorRecord(thread) }))
     }
     // Content and projection identity include deletions within the same collaboration checkpoint.
+    let projectionDigest = this.projectionDigests.get(document.projection)
+    if (!projectionDigest) {
+      projectionDigest = createHash("sha256").update(JSON.stringify(document.projection)).digest("hex")
+      this.projectionDigests.set(document.projection, projectionDigest)
+    }
     const documentKey = createHash("sha256").update(document.sourceText).update("\0")
-      .update(document.renderedText).update(JSON.stringify(document.projection)).update("anchor-resolver-v1").digest("hex")
+      .update(document.renderedText).update("\0").update(projectionDigest).update("anchor-resolver-v1").digest("hex")
     const prepared = threads.map((thread) => {
       const selectors = parseAnchorSelectors(thread.anchor?.selectors) ?? toDriveAnnotationSelectorsV2(thread.target as DriveAnnotationTargetDto)
       const target = thread.target as DriveAnnotationTargetDto
@@ -1349,17 +1356,36 @@ function unavailableAnchorRecord(thread: AnnotationThreadRecord): AnnotationAnch
   }
 }
 
-function hasGraphemeBoundaries(value: string, range: { readonly start: number; readonly end: number }): boolean {
-  if (typeof Intl.Segmenter !== "function") return true
-  const points = Array.from(value)
-  if (range.start < 0 || range.end > points.length || range.end <= range.start) return false
-  const utf16Start = points.slice(0, range.start).join("").length
-  const utf16End = points.slice(0, range.end).join("").length
-  const boundaries = new Set<number>([0, value.length])
-  for (const segment of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(value)) {
-    boundaries.add(segment.index)
+const sharedGraphemeSegmenter = typeof Intl.Segmenter === "function"
+  ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+  : null
+
+function isGraphemeBoundaryAt(value: string, utf16Offset: number): boolean {
+  if (utf16Offset === 0 || utf16Offset === value.length) return true
+  if (value.charCodeAt(utf16Offset - 1) === 13 && value.charCodeAt(utf16Offset) === 10) return false
+  if (!sharedGraphemeSegmenter) return true
+  // UAX #29 GB3-GB5: LF is always followed by a grapheme boundary and (outside CR+LF)
+  // preceded by one, so segmenting only the enclosing line yields exact boundaries in O(lineLength).
+  const prevNl = value.lastIndexOf("\n", utf16Offset - 1)
+  const lineStart = prevNl >= 0 ? prevNl + 1 : 0
+  const nextNl = value.indexOf("\n", utf16Offset)
+  const lineEnd = nextNl >= 0 ? nextNl : value.length
+  const targetOffset = utf16Offset - lineStart
+  if (targetOffset === 0 || targetOffset === lineEnd - lineStart) return true
+  const line = value.slice(lineStart, lineEnd)
+  for (const segment of sharedGraphemeSegmenter.segment(line)) {
+    if (segment.index === targetOffset) return true
+    if (segment.index > targetOffset) return false
   }
-  return boundaries.has(utf16Start) && boundaries.has(utf16End)
+  return false
+}
+
+function hasGraphemeBoundaries(value: string, range: { readonly start: number; readonly end: number }): boolean {
+  if (!sharedGraphemeSegmenter) return true
+  if (range.start < 0 || range.end <= range.start) return false
+  const utf16Range = tryCodePointRangeToUtf16(value, range)
+  if (!utf16Range) return false
+  return isGraphemeBoundaryAt(value, utf16Range.start) && isGraphemeBoundaryAt(value, utf16Range.end)
 }
 
 function staleAnnotationConflict(): ConflictException {
@@ -1453,15 +1479,34 @@ function toAuthorDto(record: AnnotationAuthorRecord, redactEmail: boolean) {
   }
 }
 
+function tryCodePointRangeToUtf16(
+  value: string,
+  range: { readonly start: number; readonly end: number },
+): { readonly start: number; readonly end: number } | null {
+  let cpIndex = 0
+  let utf16Start = range.start === 0 ? 0 : -1
+  let utf16End = range.end === 0 ? 0 : -1
+  for (let index = 0; index < value.length && (utf16Start === -1 || utf16End === -1); index += 1) {
+    const code = value.charCodeAt(index)
+    if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
+      const next = value.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) index += 1
+    }
+    cpIndex += 1
+    if (cpIndex === range.start) utf16Start = index + 1
+    if (cpIndex === range.end) utf16End = index + 1
+  }
+  if (utf16Start === -1 || utf16End === -1) return null
+  return { start: utf16Start, end: utf16End }
+}
+
 function codePointRangeToUtf16(
   value: string,
   range: { readonly start: number; readonly end: number },
 ): { readonly start: number; readonly end: number } {
-  const codePoints = Array.from(value)
-  return {
-    start: codePoints.slice(0, range.start).join("").length,
-    end: codePoints.slice(0, range.end).join("").length,
-  }
+  const resolved = tryCodePointRangeToUtf16(value, range)
+  if (resolved) return resolved
+  return { start: value.length, end: value.length }
 }
 
 function redactAnnotationAuditDetail(value: Record<string, unknown>): Record<string, unknown> {

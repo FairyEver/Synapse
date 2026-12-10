@@ -1,5 +1,7 @@
 import { Avatar, Button, Dropdown } from '@heroui/react'
 import {
+  memo,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -27,6 +29,7 @@ type Editor =
   | {
       readonly kind: 'comment'
       readonly id: string
+      readonly messageId: string
       readonly value: string
     }
   | {
@@ -35,6 +38,11 @@ type Editor =
       readonly parentCommentId: string | null
       readonly value: string
     }
+type PendingDelete = {
+  readonly kind: 'message' | 'comment'
+  readonly id: string
+  readonly messageId: string
+}
 export function DriveMessagesSection({
   messages,
   sectionRef,
@@ -48,10 +56,16 @@ export function DriveMessagesSection({
   const [composerExpanded, setComposerExpanded] = useState(false)
   const [composerVersion, setComposerVersion] = useState(0)
   const [editor, setEditor] = useState<Editor | null>(null)
-  const [pendingDelete, setPendingDelete] = useState<string | null>(null)
+  const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const pending = usePendingDriveDiscussion()
+  const pendingRef = useRef(pending)
+  pendingRef.current = pending
+  const messagesRef = useRef(messages)
+  messagesRef.current = messages
+  const pendingDeleteRef = useRef(pendingDelete)
+  pendingDeleteRef.current = pendingDelete
   useEffect(() => {
     const target = pending?.location
     if (
@@ -126,59 +140,51 @@ export function DriveMessagesSection({
       setBusy(false)
     }
   }
-  const remove = async (kind: 'message' | 'comment', id: string) => {
-    const key = `${kind}:${id}`
-    if (pendingDelete !== key) {
-      setPendingDelete(key)
-      return
-    }
-    setBusy(true)
+  const submitRef = useRef(submit)
+  submitRef.current = submit
+  const handleSubmitEditor = useCallback(() => {
+    void submitRef.current()
+  }, [])
+  const handleEdit = useCallback((next: Editor | null) => {
+    pendingRef.current?.cancel()
+    setEditor(next)
     setError(null)
-    try {
-      if (kind === 'message') await messages.delete(id)
-      else await messages.deleteComment(id)
-      setPendingDelete(null)
-      setEditor(null)
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '删除失败。')
-    } finally {
-      setBusy(false)
-    }
-  }
-  const renderEditor = (
-    value: string,
-    setValue: (value: string) => void,
-    label: string,
-    cancel?: () => void
-  ) => (
-    <DriveMessageComposer
-      key={
-        editor
-          ? editor.kind === 'reply'
-            ? `reply:${editor.messageId}:${editor.parentCommentId}`
-            : `${editor.kind}:${editor.id}`
-          : `new-message:${composerVersion}`
+  }, [])
+  const handleDelete = useCallback(
+    async (kind: 'message' | 'comment', id: string, messageId: string) => {
+      const currentPending = pendingDeleteRef.current
+      if (
+        !currentPending ||
+        currentPending.kind !== kind ||
+        currentPending.id !== id
+      ) {
+        setPendingDelete({ kind, id, messageId })
+        return
       }
-      value={value}
-      onChange={setValue}
-      label={label}
-      submitLabel={
-        editor?.kind === 'reply' ? '回复' : cancel ? '保存' : '发布留言'
+      setBusy(true)
+      setError(null)
+      try {
+        if (kind === 'message') await messagesRef.current.delete(id)
+        else await messagesRef.current.deleteComment(id)
+        setPendingDelete(null)
+        setEditor(null)
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : '删除失败。')
+      } finally {
+        setBusy(false)
       }
-      busy={busy}
-      fieldVariant={fieldVariant}
-      imageUploadContext={messages.imageUploadContext}
-      expanded={Boolean(editor) || composerExpanded}
-      onExpand={() => {
-        pending?.cancel()
-        setComposerExpanded(true)
-      }}
-      onSubmit={() => {
-        void submit()
-      }}
-      onCancel={cancel}
-    />
+    },
+    []
   )
+  const handleCancelDelete = useCallback(() => {
+    setPendingDelete(null)
+  }, [])
+  const canFocus = !messages.loading && !messages.refreshing && !messages.error
+  const editorMessageId = editor
+    ? editor.kind === 'message'
+      ? editor.id
+      : editor.messageId
+    : null
   return (
     <section
       ref={sectionRef}
@@ -204,26 +210,41 @@ export function DriveMessagesSection({
           <MessageItem
             key={message.id}
             message={message}
-            canFocus={
-              !messages.loading && !messages.refreshing && !messages.error
-            }
+            canFocus={canFocus}
             canPost={messages.canPost}
-            editor={editor}
-            pendingDelete={pendingDelete}
+            editor={editorMessageId === message.id ? editor : null}
+            pendingDelete={
+              pendingDelete?.messageId === message.id ? pendingDelete : null
+            }
             busy={busy}
-            onEdit={(next) => {
-              pending?.cancel()
-              setEditor(next)
-              setError(null)
-            }}
-            onDelete={remove}
-            onCancelDelete={() => setPendingDelete(null)}
-            renderEditor={renderEditor}
+            fieldVariant={fieldVariant}
+            imageUploadContext={messages.imageUploadContext}
+            onEdit={handleEdit}
+            onDelete={handleDelete}
+            onCancelDelete={handleCancelDelete}
+            onSubmitEditor={handleSubmitEditor}
           />
         ))}
       </div>
       {messages.canPost && !editor ? (
-        <div className='mt-6'>{renderEditor(draft, setDraft, '新建留言')}</div>
+        <div className='mt-6'>
+          <DriveMessageComposer
+            key={`new-message:${composerVersion}`}
+            value={draft}
+            onChange={setDraft}
+            label='新建留言'
+            submitLabel='发布留言'
+            busy={busy}
+            fieldVariant={fieldVariant}
+            imageUploadContext={messages.imageUploadContext}
+            expanded={composerExpanded}
+            onExpand={() => {
+              pending?.cancel()
+              setComposerExpanded(true)
+            }}
+            onSubmit={handleSubmitEditor}
+          />
+        </div>
       ) : null}
       {error ? (
         <p role='alert' className='mt-2 text-sm text-danger'>
@@ -233,33 +254,36 @@ export function DriveMessagesSection({
     </section>
   )
 }
-function MessageItem({
+const MessageItem = memo(function MessageItem({
   message,
   canFocus,
   canPost,
   editor,
   pendingDelete,
   busy,
+  fieldVariant,
+  imageUploadContext,
   onEdit,
   onDelete,
   onCancelDelete,
-  renderEditor,
+  onSubmitEditor,
 }: {
   readonly message: DriveMessageDto
   readonly canFocus: boolean
   readonly canPost: boolean
   readonly editor: Editor | null
-  readonly pendingDelete: string | null
+  readonly pendingDelete: PendingDelete | null
   readonly busy: boolean
+  readonly fieldVariant: 'primary' | 'secondary'
+  readonly imageUploadContext: Messages['imageUploadContext']
   readonly onEdit: (editor: Editor | null) => void
-  readonly onDelete: (kind: 'message' | 'comment', id: string) => Promise<void>
+  readonly onDelete: (
+    kind: 'message' | 'comment',
+    id: string,
+    messageId: string
+  ) => Promise<void>
   readonly onCancelDelete: () => void
-  readonly renderEditor: (
-    value: string,
-    setValue: (value: string) => void,
-    label: string,
-    cancel?: () => void
-  ) => ReactNode
+  readonly onSubmitEditor: () => void
 }) {
   const elementRef = useRef<HTMLElement | null>(null)
   const pending = usePendingDriveDiscussion()
@@ -277,6 +301,25 @@ function MessageItem({
   )
   const editing = editor?.kind === 'message' && editor.id === message.id
   const reply = editor?.kind === 'reply' && editor.messageId === message.id
+  const renderItemEditor = (activeEditor: Editor, label: string) => (
+    <DriveMessageComposer
+      key={
+        activeEditor.kind === 'reply'
+          ? `reply:${activeEditor.messageId}:${activeEditor.parentCommentId}`
+          : `${activeEditor.kind}:${activeEditor.id}`
+      }
+      value={activeEditor.value}
+      onChange={(value) => onEdit({ ...activeEditor, value })}
+      label={label}
+      submitLabel={activeEditor.kind === 'reply' ? '回复' : '保存'}
+      busy={busy}
+      fieldVariant={fieldVariant}
+      imageUploadContext={imageUploadContext}
+      expanded
+      onSubmit={onSubmitEditor}
+      onCancel={() => onEdit(null)}
+    />
+  )
   return (
     <article
       ref={elementRef}
@@ -295,19 +338,14 @@ function MessageItem({
               onEdit({ kind: 'message', id: message.id, value: message.body })
             }
             onDelete={() => {
-              void onDelete('message', message.id)
+              void onDelete('message', message.id, message.id)
             }}
           />
         ) : null}
       </MessageHeader>
       <div className='mt-3 sm:pl-11'>
         {editing ? (
-          renderEditor(
-            editor.value,
-            (value) => onEdit({ ...editor, value }),
-            '编辑留言',
-            () => onEdit(null)
-          )
+          renderItemEditor(editor, '编辑留言')
         ) : (
           <DriveMessageBody html={message.bodyHtml} />
         )}
@@ -331,12 +369,12 @@ function MessageItem({
             ) : null}
           </div>
         ) : null}
-        {pendingDelete === `message:${message.id}` ? (
+        {pendingDelete?.kind === 'message' && pendingDelete.id === message.id ? (
           <DeleteConfirmation
             busy={busy}
             onCancel={onCancelDelete}
             onConfirm={() => {
-              void onDelete('message', message.id)
+              void onDelete('message', message.id, message.id)
             }}
           />
         ) : null}
@@ -367,23 +405,19 @@ function MessageItem({
                         onEdit({
                           kind: 'comment',
                           id: comment.id,
+                          messageId: message.id,
                           value: comment.body,
                         })
                       }
                       onDelete={() => {
-                        void onDelete('comment', comment.id)
+                        void onDelete('comment', comment.id, message.id)
                       }}
                     />
                   ) : null}
                 </MessageHeader>
                 <div className='mt-2 sm:pl-11'>
                   {commentEditing ? (
-                    renderEditor(
-                      editor.value,
-                      (value) => onEdit({ ...editor, value }),
-                      '编辑回复',
-                      () => onEdit(null)
-                    )
+                    renderItemEditor(editor, '编辑回复')
                   ) : (
                     <DriveMessageBody html={comment.bodyHtml} />
                   )}
@@ -407,22 +441,18 @@ function MessageItem({
                       ) : null}
                     </div>
                   ) : null}
-                  {pendingDelete === `comment:${comment.id}` ? (
+                  {pendingDelete?.kind === 'comment' &&
+                  pendingDelete.id === comment.id ? (
                     <DeleteConfirmation
                       busy={busy}
                       onCancel={onCancelDelete}
                       onConfirm={() => {
-                        void onDelete('comment', comment.id)
+                        void onDelete('comment', comment.id, message.id)
                       }}
                     />
                   ) : null}
                   {reply && editor.parentCommentId === comment.id
-                    ? renderEditor(
-                        editor.value,
-                        (value) => onEdit({ ...editor, value }),
-                        '回复留言',
-                        () => onEdit(null)
-                      )
+                    ? renderItemEditor(editor, '回复留言')
                     : null}
                 </div>
               </MessageCommentRow>
@@ -430,17 +460,12 @@ function MessageItem({
           })}
         </div>
         {reply && editor.parentCommentId === null
-          ? renderEditor(
-              editor.value,
-              (value) => onEdit({ ...editor, value }),
-              '回复留言',
-              () => onEdit(null)
-            )
+          ? renderItemEditor(editor, '回复留言')
           : null}
       </div>
     </article>
   )
-}
+})
 function MessageCommentRow({
   id,
   messageId,
@@ -618,7 +643,12 @@ function flattenComments(comments: readonly DriveMessageCommentDto[]) {
       comment.parentCommentId && byId.has(comment.parentCommentId)
         ? comment.parentCommentId
         : null
-    children.set(parent, [...(children.get(parent) ?? []), comment])
+    let bucket = children.get(parent)
+    if (!bucket) {
+      bucket = []
+      children.set(parent, bucket)
+    }
+    bucket.push(comment)
   }
   const result: {
     comment: DriveMessageCommentDto

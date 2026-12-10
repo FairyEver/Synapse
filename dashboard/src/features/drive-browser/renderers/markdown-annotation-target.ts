@@ -1,6 +1,5 @@
 import {
   DRIVE_ANNOTATION_QUOTE_EXACT_MAX_LENGTH,
-  codePointCount,
   sliceByCodePoints,
   type DriveAnnotationSelectorsV2,
   type DriveAnnotationImageTargetV1,
@@ -10,13 +9,28 @@ import {
 } from '@synapse/shared'
 import * as Y from 'yjs'
 import {
-  getMarkdownRangeRenderedText,
-  getMarkdownRenderedText,
+  createMarkdownRenderedTextModel,
+  resolveMarkdownRenderedRangeOffsets,
+  type MarkdownRenderedTextModel,
 } from './markdown-rendered-text'
 
 export { getMarkdownRenderedText } from './markdown-rendered-text'
 
 const CONTEXT_LENGTH = 80
+
+type IntlGraphemeSegmenter = {
+  segment: (input: string) => Iterable<{ readonly index: number }>
+}
+
+const sharedGraphemeSegmenter: IntlGraphemeSegmenter | null = (() => {
+  const Segmenter = (Intl as typeof Intl & {
+    readonly Segmenter?: new (
+      locale?: string,
+      options?: { readonly granularity: 'grapheme' }
+    ) => IntlGraphemeSegmenter
+  }).Segmenter
+  return Segmenter ? new Segmenter(undefined, { granularity: 'grapheme' }) : null
+})()
 
 export function createMarkdownAnnotationTargetFromSelection(
   root: HTMLElement,
@@ -29,6 +43,7 @@ function createMarkdownAnnotationSelectionSnapshot(
   root: HTMLElement,
   selection: Selection | null,
   projection?: DriveMarkdownProjectionDto | null,
+  cachedModel?: MarkdownRenderedTextModel | null,
 ): {
   readonly target: DriveAnnotationTextRangeTargetV1
   readonly renderedText: string
@@ -37,18 +52,13 @@ function createMarkdownAnnotationSelectionSnapshot(
   const range = selection.getRangeAt(0)
   if (!rootContainsRange(root, range)) return null
 
-  const exact = getMarkdownRangeRenderedText(range, projection)
+  const model = cachedModel ?? createMarkdownRenderedTextModel(root, projection)
+  const { start, end } = resolveMarkdownRenderedRangeOffsets(model, range)
+  const renderedText = model.text
+  const exact = renderedText.slice(start, end)
   if (!exact.trim()) return null
   if (exact.length > DRIVE_ANNOTATION_QUOTE_EXACT_MAX_LENGTH) return null
 
-  const beforeRange = document.createRange()
-  beforeRange.selectNodeContents(root)
-  beforeRange.setEnd(range.startContainer, range.startOffset)
-  const start = getMarkdownRangeRenderedText(beforeRange, projection).length
-  beforeRange.detach()
-
-  const end = start + exact.length
-  const renderedText = getMarkdownRenderedText(root, projection)
   return {
     renderedText,
     target: {
@@ -69,16 +79,24 @@ export function createMarkdownAnnotationAnchorFromSelection(input: {
   readonly root: HTMLElement
   readonly selection: Selection | null
   readonly projection: DriveMarkdownProjectionDto | null | undefined
+  readonly renderedTextModel?: MarkdownRenderedTextModel | null
   readonly epoch?: string | null
   readonly yText?: Y.Text | null
 }): { readonly target: DriveAnnotationTextRangeTargetV1; readonly selectors: DriveAnnotationSelectorsV2 } | null {
-  const snapshot = createMarkdownAnnotationSelectionSnapshot(input.root, input.selection, input.projection)
+  const snapshot = createMarkdownAnnotationSelectionSnapshot(
+    input.root,
+    input.selection,
+    input.projection,
+    input.renderedTextModel,
+  )
   if (!snapshot) return null
   const { renderedText, target } = snapshot
   if (!hasGraphemeBoundaries(renderedText, target.range.start, target.range.end)) return null
+  const startCodePoints = countCodePointsInSlice(renderedText, 0, target.range.start)
+  const exactCodePoints = countCodePointsInSlice(renderedText, target.range.start, target.range.end)
   const renderedPosition = {
-    start: codePointCount(renderedText.slice(0, target.range.start)),
-    end: codePointCount(renderedText.slice(0, target.range.end)),
+    start: startCodePoints,
+    end: startCodePoints + exactCodePoints,
   }
   if (!input.projection) {
     return {
@@ -96,34 +114,26 @@ export function createMarkdownAnnotationAnchorFromSelection(input: {
       },
     }
   }
-  const segments = input.projection.segments.filter((segment) =>
-    segment.renderedEnd > renderedPosition.start && segment.renderedStart < renderedPosition.end)
-  if (segments.length === 0) return null
-  const firstSegment = segments[0]
-  const lastSegment = segments[segments.length - 1]
-  const position = {
-    start: firstSegment.mapping === 'identity'
-      ? firstSegment.sourceStart + Math.max(0, renderedPosition.start - firstSegment.renderedStart)
-      : firstSegment.sourceStart,
-    end: lastSegment.mapping === 'identity'
-      ? lastSegment.sourceStart + Math.max(0, renderedPosition.end - lastSegment.renderedStart)
-      : lastSegment.sourceEnd,
+  const position = renderedToSourceRangeFromSegments(input.projection.segments, renderedPosition)
+  if (!position) return null
+  let block: DriveMarkdownProjectionDto['blocks'][number] | undefined
+  let bestBlockSpan = Infinity
+  for (const candidate of input.projection.blocks) {
+    if (candidate.renderedStart <= renderedPosition.start && candidate.renderedEnd >= renderedPosition.end) {
+      const span = candidate.renderedEnd - candidate.renderedStart
+      if (span < bestBlockSpan) {
+        bestBlockSpan = span
+        block = candidate
+      }
+    }
   }
-  const block = [...input.projection.blocks]
-    .filter((candidate) => candidate.renderedStart <= renderedPosition.start && candidate.renderedEnd >= renderedPosition.end)
-    .sort((left, right) => (left.renderedEnd - left.renderedStart) - (right.renderedEnd - right.renderedStart))[0]
-  const prefixStart = Math.max(0, renderedPosition.start - CONTEXT_LENGTH)
   const quote = {
     exact: target.quote.exact,
-    prefix: sliceByCodePoints(renderedText, prefixStart, renderedPosition.start),
-    suffix: sliceByCodePoints(renderedText, renderedPosition.end, renderedPosition.end + CONTEXT_LENGTH),
+    prefix: sliceCodePointsBeforeUtf16(renderedText, target.range.start, CONTEXT_LENGTH),
+    suffix: sliceCodePointsAfterUtf16(renderedText, target.range.end, CONTEXT_LENGTH),
   }
   const crdt = input.yText?.doc && input.epoch
-    ? {
-        epoch: input.epoch,
-        start: encodeRelativePosition(Y.createRelativePositionFromTypeIndex(input.yText, codePointOffsetToUtf16(input.yText.toString(), position.start))),
-        end: encodeRelativePosition(Y.createRelativePositionFromTypeIndex(input.yText, codePointOffsetToUtf16(input.yText.toString(), position.end))),
-      }
+    ? buildCrdtRangeSelector(input.yText, input.epoch, position.start, position.end)
     : undefined
   return {
     target,
@@ -153,24 +163,15 @@ export function createMarkdownImageAnnotationAnchor(input: {
   readonly epoch?: string | null
   readonly yText?: Y.Text | null
 }): { readonly target: DriveAnnotationImageTargetV1; readonly selectors: DriveAnnotationSelectorsV2 } {
-  const block = input.projection.blocks.find((candidate) => candidate.blockId === input.image.blockId)
+  const blockIndex = input.projection.blocks.findIndex((candidate) => candidate.blockId === input.image.blockId)
+  const block = blockIndex >= 0 ? input.projection.blocks[blockIndex] : undefined
   const semantic = {
     blockId: input.image.blockId,
     imageIndex: input.image.imageIndex,
     headingPath: block?.headingPath ?? [],
   }
   const crdt = input.yText?.doc && input.epoch
-    ? {
-        epoch: input.epoch,
-        start: encodeRelativePosition(Y.createRelativePositionFromTypeIndex(
-          input.yText,
-          codePointOffsetToUtf16(input.yText.toString(), input.image.sourceStart),
-        )),
-        end: encodeRelativePosition(Y.createRelativePositionFromTypeIndex(
-          input.yText,
-          codePointOffsetToUtf16(input.yText.toString(), input.image.sourceEnd),
-        )),
-      }
+    ? buildCrdtRangeSelector(input.yText, input.epoch, input.image.sourceStart, input.image.sourceEnd)
     : undefined
   return {
     target: {
@@ -183,7 +184,7 @@ export function createMarkdownImageAnnotationAnchor(input: {
       snapshot: { src: input.image.source, alt: input.image.alt, title: input.image.title },
       blockHint: {
         ...semantic,
-        blockIndex: Math.max(0, input.projection.blocks.findIndex((candidate) => candidate.blockId === input.image.blockId)),
+        blockIndex: Math.max(0, blockIndex),
       },
     },
     selectors: {
@@ -197,6 +198,21 @@ export function createMarkdownImageAnnotationAnchor(input: {
   }
 }
 
+function buildCrdtRangeSelector(
+  yText: Y.Text,
+  epoch: string,
+  startCodePoint: number,
+  endCodePoint: number,
+) {
+  const sourceText = yText.toString()
+  const { startUtf16, endUtf16 } = codePointPairToUtf16(sourceText, startCodePoint, endCodePoint)
+  return {
+    epoch,
+    start: encodeRelativePosition(Y.createRelativePositionFromTypeIndex(yText, startUtf16)),
+    end: encodeRelativePosition(Y.createRelativePositionFromTypeIndex(yText, endUtf16)),
+  }
+}
+
 function rootContainsRange(root: HTMLElement, range: Range): boolean {
   return rootContainsNode(root, range.startContainer)
     && rootContainsNode(root, range.endContainer)
@@ -207,25 +223,27 @@ function rootContainsNode(root: HTMLElement, node: Node): boolean {
   return node === root || root.contains(node)
 }
 
-function hasGraphemeBoundaries(value: string, startUtf16: number, endUtf16: number): boolean {
-  const Segmenter = (Intl as typeof Intl & {
-    readonly Segmenter?: new (
-      locale?: string,
-      options?: { readonly granularity: 'grapheme' }
-    ) => { segment: (input: string) => Iterable<{ readonly index: number }> }
-  }).Segmenter
-  if (!Segmenter) return true
-  let hasStart = startUtf16 === 0 || startUtf16 === value.length
-  let hasEnd = endUtf16 === 0 || endUtf16 === value.length
-  if (hasStart && hasEnd) return true
-  const segmenter = new Segmenter(undefined, { granularity: 'grapheme' })
-  for (const segment of segmenter.segment(value)) {
-    if (segment.index === startUtf16) hasStart = true
-    if (segment.index === endUtf16) hasEnd = true
-    if (hasStart && hasEnd) return true
-    if (segment.index > endUtf16) return false
+function isGraphemeBoundaryAt(value: string, utf16Offset: number): boolean {
+  if (utf16Offset === 0 || utf16Offset === value.length) return true
+  if (value.charCodeAt(utf16Offset - 1) === 13 && value.charCodeAt(utf16Offset) === 10) return false
+  if (!sharedGraphemeSegmenter) return true
+  const prevNl = value.lastIndexOf('\n', utf16Offset - 1)
+  const lineStart = prevNl >= 0 ? prevNl + 1 : 0
+  const nextNl = value.indexOf('\n', utf16Offset)
+  const lineEnd = nextNl >= 0 ? nextNl : value.length
+  const targetOffset = utf16Offset - lineStart
+  if (targetOffset === 0 || targetOffset === lineEnd - lineStart) return true
+  const line = value.slice(lineStart, lineEnd)
+  for (const segment of sharedGraphemeSegmenter.segment(line)) {
+    if (segment.index === targetOffset) return true
+    if (segment.index > targetOffset) return false
   }
-  return hasStart && hasEnd
+  return false
+}
+
+function hasGraphemeBoundaries(value: string, startUtf16: number, endUtf16: number): boolean {
+  if (!sharedGraphemeSegmenter) return true
+  return isGraphemeBoundaryAt(value, startUtf16) && isGraphemeBoundaryAt(value, endUtf16)
 }
 
 function encodeRelativePosition(position: Y.RelativePosition): string {
@@ -235,6 +253,101 @@ function encodeRelativePosition(position: Y.RelativePosition): string {
   return btoa(binary)
 }
 
-function codePointOffsetToUtf16(value: string, offset: number): number {
-  return Array.from(value).slice(0, offset).join('').length
+function countCodePointsInSlice(value: string, start: number, end: number): number {
+  let count = 0
+  for (let index = start; index < end; index += 1) {
+    const code = value.charCodeAt(index)
+    if (code >= 0xd800 && code <= 0xdbff && index + 1 < end) {
+      const next = value.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) index += 1
+    }
+    count += 1
+  }
+  return count
+}
+
+function renderedToSourceRangeFromSegments(
+  segments: DriveMarkdownProjectionDto['segments'],
+  renderedRange: { readonly start: number; readonly end: number },
+): { readonly start: number; readonly end: number } | null {
+  if (segments.length === 0) return null
+  let low = 0
+  let high = segments.length
+  while (low < high) {
+    const middle = (low + high) >>> 1
+    if (segments[middle]!.renderedEnd <= renderedRange.start) low = middle + 1
+    else high = middle
+  }
+  if (low >= segments.length || segments[low]!.renderedStart >= renderedRange.end) return null
+  const first = segments[low]!
+  let endLow = low
+  let endHigh = segments.length
+  while (endLow < endHigh) {
+    const middle = (endLow + endHigh) >>> 1
+    if (segments[middle]!.renderedStart < renderedRange.end) endLow = middle + 1
+    else endHigh = middle
+  }
+  const last = segments[endLow - 1]
+  if (!last) return null
+  return {
+    start: first.mapping === 'identity'
+      ? first.sourceStart + Math.max(0, renderedRange.start - first.renderedStart)
+      : first.sourceStart,
+    end: last.mapping === 'identity'
+      ? last.sourceStart + Math.max(0, renderedRange.end - last.renderedStart)
+      : last.sourceEnd,
+  }
+}
+
+function sliceCodePointsBeforeUtf16(value: string, utf16End: number, maxCodePoints: number): string {
+  let cursor = utf16End
+  let remaining = maxCodePoints
+  while (cursor > 0 && remaining > 0) {
+    cursor -= 1
+    const code = value.charCodeAt(cursor)
+    if (code >= 0xdc00 && code <= 0xdfff && cursor > 0) {
+      const prev = value.charCodeAt(cursor - 1)
+      if (prev >= 0xd800 && prev <= 0xdbff) cursor -= 1
+    }
+    remaining -= 1
+  }
+  return value.slice(cursor, utf16End)
+}
+
+function sliceCodePointsAfterUtf16(value: string, utf16Start: number, maxCodePoints: number): string {
+  let cursor = utf16Start
+  let remaining = maxCodePoints
+  while (cursor < value.length && remaining > 0) {
+    const code = value.charCodeAt(cursor)
+    cursor += 1
+    if (code >= 0xd800 && code <= 0xdbff && cursor < value.length) {
+      const next = value.charCodeAt(cursor)
+      if (next >= 0xdc00 && next <= 0xdfff) cursor += 1
+    }
+    remaining -= 1
+  }
+  return value.slice(utf16Start, cursor)
+}
+
+function codePointPairToUtf16(
+  value: string,
+  startCodePoint: number,
+  endCodePoint: number,
+): { readonly startUtf16: number; readonly endUtf16: number } {
+  const targetStart = Math.max(0, startCodePoint)
+  const targetEnd = Math.max(targetStart, endCodePoint)
+  let cp = 0
+  let startUtf16 = targetStart === 0 ? 0 : value.length
+  let endUtf16 = targetEnd === 0 ? 0 : value.length
+  for (let index = 0; index < value.length && cp < targetEnd; index += 1) {
+    const code = value.charCodeAt(index)
+    if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
+      const next = value.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) index += 1
+    }
+    cp += 1
+    if (cp === targetStart) startUtf16 = index + 1
+    if (cp === targetEnd) endUtf16 = index + 1
+  }
+  return { startUtf16, endUtf16 }
 }
