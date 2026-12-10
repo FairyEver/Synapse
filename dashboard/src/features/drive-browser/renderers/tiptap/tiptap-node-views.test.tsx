@@ -351,6 +351,9 @@ describe('tiptap-node-views', () => {
                   height: 180,
                   loading: 'lazy',
                   decoding: 'async',
+                  fetchPriority: 'low',
+                  referrerPolicy: 'no-referrer',
+                  crossOrigin: 'anonymous',
                 },
               },
               {
@@ -377,6 +380,9 @@ describe('tiptap-node-views', () => {
     expect(imgs[0]?.getAttribute('height')).toBe('180')
     expect(imgs[0]?.getAttribute('loading')).toBe('lazy')
     expect(imgs[0]?.getAttribute('decoding')).toBe('async')
+    expect(imgs[0]?.getAttribute('fetchpriority')).toBe('low')
+    expect(imgs[0]?.getAttribute('referrerpolicy')).toBe('no-referrer')
+    expect(imgs[0]?.getAttribute('crossorigin')).toBe('anonymous')
     expect(imgs[0]?.hasAttribute('title')).toBe(false)
 
     // Persisted node attribute remains relative
@@ -405,6 +411,44 @@ describe('tiptap-node-views', () => {
 
     expect(container.querySelector('[data-drive-markdown-image-fallback="true"]')).toBeNull()
     expect(imgs[0]?.hasAttribute('hidden')).toBe(false)
+  })
+
+  it('resolves relativeImagePreviewUrls across percent-encoding, Unicode NFC/NFD, and Windows backslash variations without mutating authored src', async () => {
+    const nfcName = 'cafe\u0301.png'.normalize('NFC')
+    const nfdName = 'cafe\u0301.png'.normalize('NFD')
+    const relativeUrls = new Map<string, string | null>([
+      ['./images/图 1.png', '/resolved/spaced.png'],
+      [`./images/${nfcName}`, '/resolved/nfc.png'],
+      ['.\\images\\win.png', '/resolved/win.png'],
+    ])
+
+    const { editor, container } = await mountEditor({
+      content: {
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              { type: 'driveImage', attrs: { src: './images/%E5%9B%BE%201.png', alt: '编码图' } },
+              { type: 'driveImage', attrs: { src: `./images/${nfdName}`, alt: 'NFD图' } },
+              { type: 'driveImage', attrs: { src: '.%5Cimages%5Cwin.png', alt: 'Win图' } },
+            ],
+          },
+        ],
+      },
+      relativeImagePreviewUrls: relativeUrls,
+    })
+
+    const imgs = container.querySelectorAll('img[src]')
+    expect(imgs).toHaveLength(3)
+    expect(imgs[0]?.getAttribute('src')).toBe('/resolved/spaced.png')
+    expect(imgs[1]?.getAttribute('src')).toBe('/resolved/nfc.png')
+    expect(imgs[2]?.getAttribute('src')).toBe('/resolved/win.png')
+
+    // Authored relative paths in ProseMirror remain untouched
+    expect(editor.state.doc.child(0).child(0).attrs.src).toBe('./images/%E5%9B%BE%201.png')
+    expect(editor.state.doc.child(0).child(1).attrs.src).toBe(`./images/${nfdName}`)
+    expect(editor.state.doc.child(0).child(2).attrs.src).toBe('.%5Cimages%5Cwin.png')
   })
 
   it('unregisters Mermaid preview when switching language away or unmounting, preserves unlisted languages, and enforces readOnly controls', async () => {

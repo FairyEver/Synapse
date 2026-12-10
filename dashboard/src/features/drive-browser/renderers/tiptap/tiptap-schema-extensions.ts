@@ -108,6 +108,21 @@ export type DriveImageLoading = 'lazy' | 'eager' | null
 
 export type DriveImageDecoding = 'async' | 'sync' | 'auto' | null
 
+export type DriveImageFetchPriority = 'high' | 'low' | 'auto' | null
+
+export type DriveImageReferrerPolicy =
+  | 'no-referrer'
+  | 'no-referrer-when-downgrade'
+  | 'origin'
+  | 'origin-when-cross-origin'
+  | 'same-origin'
+  | 'strict-origin'
+  | 'strict-origin-when-cross-origin'
+  | 'unsafe-url'
+  | null
+
+export type DriveImageCrossOrigin = 'anonymous' | 'use-credentials' | null
+
 export type DriveImageAttributes = {
   readonly src: string
   readonly alt?: string | null
@@ -116,6 +131,9 @@ export type DriveImageAttributes = {
   readonly height?: number | string | null
   readonly loading?: DriveImageLoading
   readonly decoding?: DriveImageDecoding
+  readonly fetchPriority?: DriveImageFetchPriority
+  readonly referrerPolicy?: DriveImageReferrerPolicy
+  readonly crossOrigin?: DriveImageCrossOrigin
   readonly rawHtmlTag?: string | null
   readonly referenceId?: string | null
   readonly referenceType?: DriveImageReferenceType
@@ -225,6 +243,50 @@ export function parseDriveImageDecoding(value: unknown): DriveImageDecoding {
   if (typeof value !== 'string') return null
   const normalized = value.trim().toLowerCase()
   if (normalized === 'async' || normalized === 'sync' || normalized === 'auto') return normalized
+  return null
+}
+
+/**
+ * Normalizes the standard HTML `<img fetchpriority>` attribute (`'high' | 'low' | 'auto'`).
+ */
+export function parseDriveImageFetchPriority(value: unknown): DriveImageFetchPriority {
+  if (typeof value !== 'string') return null
+  const normalized = value.trim().toLowerCase()
+  if (normalized === 'high' || normalized === 'low' || normalized === 'auto') return normalized
+  return null
+}
+
+const VALID_IMAGE_REFERRER_POLICIES = new Set<NonNullable<DriveImageReferrerPolicy>>([
+  'no-referrer',
+  'no-referrer-when-downgrade',
+  'origin',
+  'origin-when-cross-origin',
+  'same-origin',
+  'strict-origin',
+  'strict-origin-when-cross-origin',
+  'unsafe-url',
+])
+
+/**
+ * Normalizes the standard HTML `<img referrerpolicy>` attribute.
+ */
+export function parseDriveImageReferrerPolicy(value: unknown): DriveImageReferrerPolicy {
+  if (typeof value !== 'string') return null
+  const normalized = value.trim().toLowerCase()
+  if (VALID_IMAGE_REFERRER_POLICIES.has(normalized as NonNullable<DriveImageReferrerPolicy>)) {
+    return normalized as NonNullable<DriveImageReferrerPolicy>
+  }
+  return null
+}
+
+/**
+ * Normalizes the standard HTML `<img crossorigin>` attribute (`''` and `'anonymous'` map to `'anonymous'`).
+ */
+export function parseDriveImageCrossOrigin(value: unknown): DriveImageCrossOrigin {
+  if (typeof value !== 'string') return null
+  const normalized = value.trim().toLowerCase()
+  if (normalized === '' || normalized === 'anonymous') return 'anonymous'
+  if (normalized === 'use-credentials') return 'use-credentials'
   return null
 }
 
@@ -445,6 +507,33 @@ const DriveImageExtension = Image.extend<DriveImageOptions>({
         renderHTML: (attributes: Record<string, unknown>) => {
           const decoding = parseDriveImageDecoding(attributes.decoding)
           return decoding ? { decoding } : {}
+        },
+      },
+      fetchPriority: {
+        default: null as DriveImageFetchPriority,
+        parseHTML: (element: HTMLElement) => parseDriveImageFetchPriority(element.getAttribute('fetchpriority')),
+        renderHTML: (attributes: Record<string, unknown>) => {
+          const fetchPriority = parseDriveImageFetchPriority(attributes.fetchPriority)
+          return fetchPriority ? { fetchpriority: fetchPriority } : {}
+        },
+      },
+      referrerPolicy: {
+        default: null as DriveImageReferrerPolicy,
+        parseHTML: (element: HTMLElement) => parseDriveImageReferrerPolicy(element.getAttribute('referrerpolicy')),
+        renderHTML: (attributes: Record<string, unknown>) => {
+          const referrerPolicy = parseDriveImageReferrerPolicy(attributes.referrerPolicy)
+          return referrerPolicy ? { referrerpolicy: referrerPolicy } : {}
+        },
+      },
+      crossOrigin: {
+        default: null as DriveImageCrossOrigin,
+        parseHTML: (element: HTMLElement) =>
+          element.hasAttribute('crossorigin')
+            ? parseDriveImageCrossOrigin(element.getAttribute('crossorigin'))
+            : null,
+        renderHTML: (attributes: Record<string, unknown>) => {
+          const crossOrigin = parseDriveImageCrossOrigin(attributes.crossOrigin)
+          return crossOrigin ? { crossorigin: crossOrigin } : {}
         },
       },
       rawHtmlTag: {

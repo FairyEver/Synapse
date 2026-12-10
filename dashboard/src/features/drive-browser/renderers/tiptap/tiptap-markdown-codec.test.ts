@@ -430,6 +430,121 @@ describe('tiptap-markdown-codec', () => {
         expect(parsedNonImage.doc.child(0).child(0).type.name).not.toBe('driveImage')
       }
     })
+
+    it('supports standard HTML5 referrerpolicy, fetchpriority, and crossorigin on <img> while rejecting deprecated/invalid values', () => {
+      const fullTag = '<img src="https://example.com/a.png" width="800" loading="lazy" decoding="async" fetchpriority="low" referrerpolicy="no-referrer" crossorigin="anonymous" />'
+      const parsed = parseMarkdownToTipTapDoc(fullTag, schema)
+      parsed.doc.check()
+      const img = parsed.doc.child(0).child(0)
+      expect(img.type.name).toBe('driveImage')
+      expect(img.attrs.fetchPriority).toBe('low')
+      expect(img.attrs.referrerPolicy).toBe('no-referrer')
+      expect(img.attrs.crossOrigin).toBe('anonymous')
+      expect(img.attrs.rawHtmlTag).toBe(fullTag)
+
+      // Valueless HTML5 `crossorigin` attribute maps to 'anonymous' and round-trips rawHtmlTag
+      const booleanCrossOrigin = '<img src="https://example.com/b.png" crossorigin />'
+      const parsedBool = parseMarkdownToTipTapDoc(`图：${booleanCrossOrigin}`, schema)
+      parsedBool.doc.check()
+      const boolImg = parsedBool.doc.child(0).child(1)
+      expect(boolImg.type.name).toBe('driveImage')
+      expect(boolImg.attrs.crossOrigin).toBe('anonymous')
+
+      const editor = createEditor(parsedBool.doc.toJSON())
+      editor.commands.insertContentAt(editor.state.doc.child(0).nodeSize - 1, '。')
+      expect(
+        serializeTipTapDocToMarkdown(editor.state.doc, parsedBool.context, { docChanged: true }),
+      ).toBe(`图：${booleanCrossOrigin}。`)
+
+      // Newly created driveImage with these attributes serializes them cleanly
+      const emptyCtx = parseMarkdownToTipTapDoc('', schema).context
+      const createdEditor = createEditor({
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              {
+                type: 'driveImage',
+                attrs: {
+                  src: 'https://example.com/c.png',
+                  alt: '外链',
+                  fetchPriority: 'high',
+                  referrerPolicy: 'no-referrer',
+                  crossOrigin: 'use-credentials',
+                },
+              },
+            ],
+          },
+        ],
+      })
+      expect(
+        serializeTipTapDocToMarkdown(createdEditor.state.doc, emptyCtx, { docChanged: true }),
+      ).toBe(
+        '<img src="https://example.com/c.png" alt="外链" fetchpriority="high" referrerpolicy="no-referrer" crossorigin="use-credentials">',
+      )
+
+      // Deprecated/invalid attributes degrade safely to rawMarkdownInline
+      for (const degraded of [
+        '<img src="https://example.com/a.png" importance="high" />',
+        '<img src="https://example.com/a.png" fetchpriority="urgent" />',
+        '<img src="https://example.com/a.png" referrerpolicy="bad-policy" />',
+        '<img src="https://example.com/a.png" crossorigin="invalid" />',
+        '<img src="https://example.com/a.png" width="800px" />',
+        '<img src="https://example.com/a.png" align="center" />',
+        '<img src="https://example.com/a.png" alt />',
+      ]) {
+        const parsedDegraded = parseMarkdownToTipTapDoc(degraded, schema)
+        parsedDegraded.doc.check()
+        expect(parsedDegraded.doc.child(0).child(0).type.name).toBe('rawMarkdownInline')
+        expect(parsedDegraded.doc.child(0).child(0).attrs.raw).toBe(degraded)
+      }
+    })
+
+    it('parses loose relative raster images with unencoded spaces like preview, keeps unchanged source byte-identical, and exports valid CommonMark when edited', () => {
+      const markdown = '截图如下：![屏幕截图](./images/屏幕截图 2026-04-01.png)'
+      const parsed = parseMarkdownToTipTapDoc(markdown, schema)
+      parsed.doc.check()
+
+      const para = parsed.doc.child(0)
+      expect(para.child(0).text).toBe('截图如下：')
+      expect(para.child(1).type.name).toBe('driveImage')
+      expect(para.child(1).attrs.src).toBe('./images/屏幕截图 2026-04-01.png')
+      expect(para.child(1).attrs.alt).toBe('屏幕截图')
+
+      // Unchanged export preserves exact source bytes
+      expect(serializeTipTapDocToMarkdown(parsed.doc, parsed.context, { docChanged: true })).toBe(markdown)
+
+      // Editing surrounding text serializes angle-bracketed valid CommonMark URL
+      const editor = createEditor(parsed.doc.toJSON())
+      editor.commands.insertContentAt(editor.state.doc.child(0).nodeSize - 1, '（完成）')
+      expect(
+        serializeTipTapDocToMarkdown(editor.state.doc, parsed.context, { docChanged: true }),
+      ).toBe('截图如下：![屏幕截图](<./images/屏幕截图 2026-04-01.png>)（完成）')
+
+      // Windows backslash relative raster path with space also resolves
+      const winDoc = parseMarkdownToTipTapDoc('![图](.\\images\\shot 1.webp)', schema)
+      winDoc.doc.check()
+      expect(winDoc.doc.child(0).child(0).type.name).toBe('driveImage')
+      expect(winDoc.doc.child(0).child(0).attrs.src).toBe('.\\images\\shot 1.webp')
+
+      // Escaped, non-raster, absolute, or unsafe scheme paths stay plain text
+      for (const nonLooseImage of [
+        '\\![转义](./images/my shot.png)',
+        '![非图片](./docs/my file.pdf)',
+        '![外链](https://example.com/my shot.png)',
+        '![绝对](/files/my shot.png)',
+        '`![代码](./images/my shot.png)`',
+      ]) {
+        const parsedPlain = parseMarkdownToTipTapDoc(nonLooseImage, schema)
+        parsedPlain.doc.check()
+        let foundImage = false
+        parsedPlain.doc.descendants((node) => {
+          if (node.type.name === 'driveImage') foundImage = true
+        })
+        expect(foundImage).toBe(false)
+      }
+    })
   })
 
   describe('ragged tables and <br> in cells', () => {

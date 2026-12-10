@@ -6,14 +6,20 @@ import remarkParse from 'remark-parse'
 import remarkStringify from 'remark-stringify'
 import { unified } from 'unified'
 import {
+  parseDriveImageCrossOrigin,
   parseDriveImageDecoding,
+  parseDriveImageFetchPriority,
   parseDriveImageLoading,
+  parseDriveImageReferrerPolicy,
   parsePositiveImageDimension,
   sanitizeDriveImageSrc,
   type DriveImageAttributes,
+  type DriveImageCrossOrigin,
   type DriveImageDecoding,
+  type DriveImageFetchPriority,
   type DriveImageLoading,
   type DriveImageReferenceType,
+  type DriveImageReferrerPolicy,
   type DriveSourceMeta,
   type DriveTableTextAlign,
   type RawMarkdownBlockKind,
@@ -80,6 +86,9 @@ type ParsedSafeImage = {
   readonly height: number | null
   readonly loading: DriveImageLoading
   readonly decoding: DriveImageDecoding
+  readonly fetchPriority: DriveImageFetchPriority
+  readonly referrerPolicy: DriveImageReferrerPolicy
+  readonly crossOrigin: DriveImageCrossOrigin
 }
 
 type StringifySafeConfig = {
@@ -102,7 +111,12 @@ const SINGLE_HTML_COMMENT_RE = /^\s*<!--(?:(?!-->)[\s\S])*-->\s*$/u
 const LINE_BREAK_HTML_RE = /^<br\s*\/?>$/iu
 const SINGLE_IMG_TAG_SHAPE_RE = /^\s*<img(?=\s|\/?>)(?:[^"'<>]|"[^"]*"|'[^']*')*\/?>\s*$/iu
 const STANDALONE_IMG_BODY_RE = /^\s*<img(?=\s|\/?>)((?:[^"'<>]|"[^"]*"|'[^']*')*)>\s*$/iu
-const IMG_ATTR_STEP_RE = /^([a-zA-Z][a-zA-Z0-9:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/]+))/u
+const IMG_ATTR_STEP_RE = /^([a-zA-Z][a-zA-Z0-9:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/]+)))?/u
+const LOOSE_RELATIVE_IMAGE_RE = /!\[([^\]\r\n]*)\]\(([^()\r\n]* [^()\r\n]*)\)/gu
+const RELATIVE_URI_SCHEME_RE = /^[a-z][a-z\d+.-]*:/iu
+const RELATIVE_ENCODED_SEP_RE = /%(?:2f|5c)/iu
+const RELATIVE_CTRL_CHAR_RE = /[\u0000-\u001f\u007f]/u
+const SAFE_RASTER_EXTENSION_RE = /\.(?:png|jpe?g|webp|gif|avif|ico)$/iu
 const UNSAFE_URI_SCHEME_RE = /^(?:javascript:|vbscript:|data:text\/)/iu
 const CLOSING_HTML_TAG_RE = /^<\/[a-zA-Z][a-zA-Z0-9-]*\s*>$/u
 const HTML_PI_TAG_RE = /^<\?(?:(?!\?>)[\s\S])*\?>$/u
@@ -118,7 +132,18 @@ const MARKDOWN_PUNCTUATION_ESCAPE_RE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]
 const INLINE_CODE_OPEN_TAG_RE = /^<code>$/iu
 const INLINE_CODE_CLOSE_TAG_RE = /^<\/code>$/iu
 
-const ALLOWED_IMG_ATTRIBUTES = new Set(['src', 'alt', 'title', 'width', 'height', 'loading', 'decoding'])
+const ALLOWED_IMG_ATTRIBUTES = new Set([
+  'src',
+  'alt',
+  'title',
+  'width',
+  'height',
+  'loading',
+  'decoding',
+  'fetchpriority',
+  'referrerpolicy',
+  'crossorigin',
+])
 
 /**
  * CommonMark HTML block Rule 1 (raw containers) and Rule 6 (block elements) tag names
@@ -217,7 +242,187 @@ function createRemarkStringifier() {
 const remarkStringifier = createRemarkStringifier()
 
 function parseRemarkTree(markdown: string): MdastNode {
-  return remarkParser.parse(markdown) as unknown as MdastNode
+  const tree = remarkParser.parse(markdown) as unknown as MdastNode
+  normalizeLooseRelativeImageNodes(tree, markdown)
+  return tree
+}
+
+function isValidLooseRelativeRasterSrc(source: string): boolean {
+  if (
+    !source
+    || source !== source.trim()
+    || source.startsWith('/')
+    || source.startsWith('#')
+    || source.startsWith('//')
+    || source.includes('<')
+    || source.includes('>')
+    || source.includes('"')
+    || source.includes('\'')
+    || RELATIVE_URI_SCHEME_RE.test(source)
+    || RELATIVE_CTRL_CHAR_RE.test(source)
+  ) {
+    return false
+  }
+  const queryIndex = source.indexOf('?')
+  const fragmentIndex = source.indexOf('#')
+  const suffixStart =
+    queryIndex < 0
+      ? fragmentIndex
+      : fragmentIndex < 0
+        ? queryIndex
+        : Math.min(queryIndex, fragmentIndex)
+  const rawPath = suffixStart < 0 ? source : source.slice(0, suffixStart)
+  const suffix = suffixStart < 0 ? '' : source.slice(suffixStart)
+  if (suffix.includes('\\')) return false
+
+  let normalizedPath = rawPath
+  if (rawPath.includes('\\')) {
+    if (rawPath.includes('/') || (!rawPath.startsWith('.\\') && !rawPath.startsWith('..\\'))) {
+      return false
+    }
+    normalizedPath = rawPath.replaceAll('\\', '/')
+  }
+  if (!normalizedPath || RELATIVE_ENCODED_SEP_RE.test(normalizedPath)) return false
+
+  const rawSegments = normalizedPath.split('/')
+  if (rawSegments.some((segment) => segment.length === 0)) return false
+
+  let lastSegment = ''
+  for (const rawSegment of rawSegments) {
+    let decoded: string
+    try {
+      decoded = decodeURIComponent(rawSegment).normalize('NFC')
+    } catch {
+      return false
+    }
+    if (!decoded || decoded.includes('/') || decoded.includes('\\') || RELATIVE_CTRL_CHAR_RE.test(decoded)) {
+      return false
+    }
+    lastSegment = decoded
+  }
+
+  return SAFE_RASTER_EXTENSION_RE.test(lastSegment)
+}
+
+const ASCII_PUNCTUATION_CHAR_RE = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/u
+
+function collectEscapedValueIndices(sourceSlice: string, value: string): ReadonlySet<number> {
+  const escaped = new Set<number>()
+  let si = 0
+  let vi = 0
+  while (si < sourceSlice.length && vi < value.length) {
+    if (
+      sourceSlice[si] === '\\'
+      && si + 1 < sourceSlice.length
+      && ASCII_PUNCTUATION_CHAR_RE.test(sourceSlice[si + 1])
+      && value[vi] === sourceSlice[si + 1]
+    ) {
+      escaped.add(vi)
+      si += 2
+      vi += 1
+      continue
+    }
+    if (sourceSlice[si] === value[vi]) {
+      si += 1
+      vi += 1
+      continue
+    }
+    if (sourceSlice[si] === '&') {
+      const semi = sourceSlice.indexOf(';', si + 1)
+      if (semi > si) {
+        si = semi + 1
+        vi += 1
+        continue
+      }
+    }
+    si += 1
+    vi += 1
+  }
+  return escaped
+}
+
+function splitLooseRelativeImagesInTextNode(
+  node: MdastNode,
+  normalizedMarkdown: string,
+): MdastNode[] {
+  const value = node.value ?? ''
+  if (!value.includes('![') || !value.includes(' ')) {
+    return [node]
+  }
+  const startOffset = node.position?.start?.offset
+  const endOffset = node.position?.end?.offset
+  const sourceSlice =
+    typeof startOffset === 'number'
+    && typeof endOffset === 'number'
+    && startOffset >= 0
+    && endOffset >= startOffset
+    && endOffset <= normalizedMarkdown.length
+      ? normalizedMarkdown.slice(startOffset, endOffset)
+      : null
+  const escapedIndices =
+    sourceSlice !== null && sourceSlice !== value && sourceSlice.includes('\\')
+      ? collectEscapedValueIndices(sourceSlice, value)
+      : null
+
+  const result: MdastNode[] = []
+  let cursor = 0
+  LOOSE_RELATIVE_IMAGE_RE.lastIndex = 0
+
+  for (const match of value.matchAll(LOOSE_RELATIVE_IMAGE_RE)) {
+    const start = match.index
+    if (
+      (start > 0 && isEscapedAt(value, start))
+      || escapedIndices?.has(start)
+      || escapedIndices?.has(start + 1)
+    ) {
+      continue
+    }
+    const source = match[2] ?? ''
+    if (!isValidLooseRelativeRasterSrc(source)) continue
+    if (start > cursor) {
+      result.push({ type: 'text', value: value.slice(cursor, start) })
+    }
+    result.push({
+      type: 'image',
+      url: source,
+      alt: match[1] ?? '',
+      title: null,
+    })
+    cursor = start + match[0].length
+  }
+
+  if (cursor === 0) return [node]
+  if (cursor < value.length) {
+    result.push({ type: 'text', value: value.slice(cursor) })
+  }
+  return result
+}
+
+function normalizeLooseRelativeImageNodes(
+  node: MdastNode,
+  normalizedMarkdown: string,
+): void {
+  if (node.type === 'code' || node.type === 'inlineCode') return
+  const children = node.children
+  if (!children || children.length === 0) return
+
+  let changed = false
+  const nextChildren: MdastNode[] = []
+  for (const child of children) {
+    if (child.type === 'text' && typeof child.value === 'string') {
+      const split = splitLooseRelativeImagesInTextNode(child, normalizedMarkdown)
+      if (split.length !== 1 || split[0] !== child) {
+        changed = true
+      }
+      nextChildren.push(...split)
+    } else {
+      normalizeLooseRelativeImageNodes(child, normalizedMarkdown)
+      nextChildren.push(child)
+    }
+  }
+  if (changed) {
+    (node as { children: readonly MdastNode[] }).children = nextChildren
+  }
 }
 
 function normalizeReferenceIdentifier(value: string): string {
@@ -295,6 +500,17 @@ function parsePureSafeImgTag(rawHtml: string): ParsedSafeImage | null {
     if (!ALLOWED_IMG_ATTRIBUTES.has(attrName) || attributes.has(attrName)) {
       return null
     }
+    const hasExplicitValue =
+      attrMatch[2] !== undefined || attrMatch[3] !== undefined || attrMatch[4] !== undefined
+    if (!hasExplicitValue) {
+      // Only `crossorigin` is a valid HTML5 empty/boolean attribute among allowed `<img>` attributes.
+      if (attrName !== 'crossorigin') {
+        return null
+      }
+      attributes.set(attrName, '')
+      cursor += attrMatch[0].length
+      continue
+    }
     // Keep `src` strictly quoted to stay aligned with server-side Markdown preview parsing.
     if (attrName === 'src' && attrMatch[4] !== undefined) {
       return null
@@ -323,7 +539,24 @@ function parsePureSafeImgTag(rawHtml: string): ParsedSafeImage | null {
   const decoding: DriveImageDecoding | 'invalid' = attributes.has('decoding')
     ? (parseDriveImageDecoding(attributes.get('decoding')) ?? 'invalid')
     : null
-  if (loading === 'invalid' || decoding === 'invalid') return null
+  const fetchPriority: DriveImageFetchPriority | 'invalid' = attributes.has('fetchpriority')
+    ? (parseDriveImageFetchPriority(attributes.get('fetchpriority')) ?? 'invalid')
+    : null
+  const referrerPolicy: DriveImageReferrerPolicy | 'invalid' = attributes.has('referrerpolicy')
+    ? (parseDriveImageReferrerPolicy(attributes.get('referrerpolicy')) ?? 'invalid')
+    : null
+  const crossOrigin: DriveImageCrossOrigin | 'invalid' = attributes.has('crossorigin')
+    ? (parseDriveImageCrossOrigin(attributes.get('crossorigin')) ?? 'invalid')
+    : null
+  if (
+    loading === 'invalid'
+    || decoding === 'invalid'
+    || fetchPriority === 'invalid'
+    || referrerPolicy === 'invalid'
+    || crossOrigin === 'invalid'
+  ) {
+    return null
+  }
 
   const rawTitle = attributes.get('title')
   return {
@@ -334,6 +567,9 @@ function parsePureSafeImgTag(rawHtml: string): ParsedSafeImage | null {
     height,
     loading,
     decoding,
+    fetchPriority,
+    referrerPolicy,
+    crossOrigin,
   }
 }
 
@@ -716,6 +952,9 @@ function convertInlineHtmlNode(
             height: safeImg.height,
             loading: safeImg.loading,
             decoding: safeImg.decoding,
+            fetchPriority: safeImg.fetchPriority,
+            referrerPolicy: safeImg.referrerPolicy,
+            crossOrigin: safeImg.crossOrigin,
             rawHtmlTag: raw,
             referenceId: null,
             referenceType: null,
@@ -968,6 +1207,9 @@ function convertInlineNodes(
               height: null,
               loading: null,
               decoding: null,
+              fetchPriority: null,
+              referrerPolicy: null,
+              crossOrigin: null,
               rawHtmlTag: null,
               referenceId: null,
               referenceType: null,
@@ -998,6 +1240,9 @@ function convertInlineNodes(
                 height: null,
                 loading: null,
                 decoding: null,
+                fetchPriority: null,
+                referrerPolicy: null,
+                crossOrigin: null,
                 rawHtmlTag: null,
                 referenceId: identifier,
                 referenceType: refType,
@@ -1534,6 +1779,18 @@ function formatSafeImgTag(attrs: Record<string, unknown>, insideTableCell = fals
   if (decoding !== null) {
     parts.push(`decoding="${decoding}"`)
   }
+  const fetchPriority = parseDriveImageFetchPriority(attrs.fetchPriority)
+  if (fetchPriority !== null) {
+    parts.push(`fetchpriority="${fetchPriority}"`)
+  }
+  const referrerPolicy = parseDriveImageReferrerPolicy(attrs.referrerPolicy)
+  if (referrerPolicy !== null) {
+    parts.push(`referrerpolicy="${referrerPolicy}"`)
+  }
+  const crossOrigin = parseDriveImageCrossOrigin(attrs.crossOrigin)
+  if (crossOrigin !== null) {
+    parts.push(`crossorigin="${crossOrigin}"`)
+  }
   return `<img ${parts.join(' ')}>`
 }
 
@@ -1546,6 +1803,9 @@ function driveImageToMdast(node: ProseMirrorNode, insideTableCell = false): Mdas
   const height = parsePositiveImageDimension(attrs.height)
   const loading = parseDriveImageLoading(attrs.loading)
   const decoding = parseDriveImageDecoding(attrs.decoding)
+  const fetchPriority = parseDriveImageFetchPriority(attrs.fetchPriority)
+  const referrerPolicy = parseDriveImageReferrerPolicy(attrs.referrerPolicy)
+  const crossOrigin = parseDriveImageCrossOrigin(attrs.crossOrigin)
 
   if (typeof attrs.rawHtmlTag === 'string' && attrs.rawHtmlTag.length > 0) {
     const parsedOriginal = parsePureSafeImgTag(attrs.rawHtmlTag)
@@ -1558,6 +1818,9 @@ function driveImageToMdast(node: ProseMirrorNode, insideTableCell = false): Mdas
       && parsedOriginal.height === height
       && parsedOriginal.loading === loading
       && parsedOriginal.decoding === decoding
+      && parsedOriginal.fetchPriority === fetchPriority
+      && parsedOriginal.referrerPolicy === referrerPolicy
+      && parsedOriginal.crossOrigin === crossOrigin
     ) {
       const safeRawHtml = insideTableCell && attrs.rawHtmlTag.includes('|')
         ? attrs.rawHtmlTag.replaceAll('|', '&#124;')
@@ -1566,7 +1829,15 @@ function driveImageToMdast(node: ProseMirrorNode, insideTableCell = false): Mdas
     }
   }
 
-  if (width !== null || height !== null || loading !== null || decoding !== null) {
+  if (
+    width !== null
+    || height !== null
+    || loading !== null
+    || decoding !== null
+    || fetchPriority !== null
+    || referrerPolicy !== null
+    || crossOrigin !== null
+  ) {
     return { type: 'html', value: formatSafeImgTag(attrs, insideTableCell) }
   }
 

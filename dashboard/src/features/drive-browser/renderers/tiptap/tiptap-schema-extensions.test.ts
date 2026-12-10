@@ -7,8 +7,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createDriveTipTapExtensions,
   DRIVE_TOP_LEVEL_SOURCE_META_TYPES,
+  parseDriveImageCrossOrigin,
   parseDriveImageDecoding,
+  parseDriveImageFetchPriority,
   parseDriveImageLoading,
+  parseDriveImageReferrerPolicy,
   parsePositiveImageDimension,
   replaceEditorDocWithResetHistory,
   sanitizeDriveImageSrc,
@@ -455,6 +458,42 @@ describe('tiptap-schema-extensions', () => {
       expect(imgs[0]?.getAttribute('decoding')).toBe('async')
       expect(imgs[1]?.hasAttribute('loading')).toBe(false)
       expect(imgs[1]?.hasAttribute('decoding')).toBe(false)
+    })
+
+    it('normalizes valid fetchpriority, referrerpolicy, and crossorigin attributes and rejects invalid values', () => {
+      expect(parseDriveImageFetchPriority('HIGH')).toBe('high')
+      expect(parseDriveImageFetchPriority('low')).toBe('low')
+      expect(parseDriveImageFetchPriority('auto')).toBe('auto')
+      expect(parseDriveImageFetchPriority('urgent')).toBeNull()
+
+      expect(parseDriveImageReferrerPolicy('NO-REFERRER')).toBe('no-referrer')
+      expect(parseDriveImageReferrerPolicy('strict-origin-when-cross-origin')).toBe('strict-origin-when-cross-origin')
+      expect(parseDriveImageReferrerPolicy('invalid')).toBeNull()
+
+      expect(parseDriveImageCrossOrigin('')).toBe('anonymous')
+      expect(parseDriveImageCrossOrigin('ANONYMOUS')).toBe('anonymous')
+      expect(parseDriveImageCrossOrigin('use-credentials')).toBe('use-credentials')
+      expect(parseDriveImageCrossOrigin('invalid')).toBeNull()
+
+      const editor = createTestEditor(
+        '<p><img src="./a.png" fetchpriority="high" referrerpolicy="no-referrer" crossorigin><img src="./b.png" fetchpriority="urgent" referrerpolicy="bad" crossorigin="bad"></p>',
+      )
+      const paragraph = editor.state.doc.child(0)
+      expect(paragraph.child(0).attrs.fetchPriority).toBe('high')
+      expect(paragraph.child(0).attrs.referrerPolicy).toBe('no-referrer')
+      expect(paragraph.child(0).attrs.crossOrigin).toBe('anonymous')
+      expect(paragraph.child(1).attrs.fetchPriority).toBeNull()
+      expect(paragraph.child(1).attrs.referrerPolicy).toBeNull()
+      expect(paragraph.child(1).attrs.crossOrigin).toBeNull()
+
+      const container = renderDocToContainer(editor)
+      const imgs = container.querySelectorAll('img')
+      expect(imgs[0]?.getAttribute('fetchpriority')).toBe('high')
+      expect(imgs[0]?.getAttribute('referrerpolicy')).toBe('no-referrer')
+      expect(imgs[0]?.getAttribute('crossorigin')).toBe('anonymous')
+      expect(imgs[1]?.hasAttribute('fetchpriority')).toBe(false)
+      expect(imgs[1]?.hasAttribute('referrerpolicy')).toBe(false)
+      expect(imgs[1]?.hasAttribute('crossorigin')).toBe(false)
     })
   })
 

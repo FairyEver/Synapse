@@ -671,6 +671,30 @@ describe('tiptap-paste-handler', () => {
       })
       expect(onError).not.toHaveBeenCalled()
     })
+
+    it('parses pasted plain-text loose relative raster image with spaces as driveImage', () => {
+      const uploadImage = vi.fn(async () => '/object/unused')
+      const onError = vi.fn()
+      const { editor } = createEditorHarness({ uploadImage, onError })
+
+      dispatchPaste(editor, {
+        text: '![屏幕截图](./images/屏幕截图 2026-04-01.png)',
+        items: [createClipboardItem('text/plain', null)],
+      })
+
+      const imageNodes: Array<Record<string, unknown>> = []
+      editor.state.doc.descendants((node) => {
+        if (node.type.name === 'driveImage') {
+          imageNodes.push({ ...node.attrs })
+        }
+      })
+      expect(imageNodes).toHaveLength(1)
+      expect(imageNodes[0]).toMatchObject({
+        src: './images/屏幕截图 2026-04-01.png',
+        alt: '屏幕截图',
+      })
+      expect(onError).not.toHaveBeenCalled()
+    })
   })
 
   describe('Batch B fixes: clipboard filtering, pre-checks, single DOMParser, localized cleanup & source-mode completion', () => {
