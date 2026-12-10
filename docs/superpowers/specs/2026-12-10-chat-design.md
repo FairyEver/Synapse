@@ -24,7 +24,7 @@
 5. **更可靠的代码安全网**：Git 仓库内采用 **5 秒预算隐藏 Git Ref 快照**（覆盖 `Bash` 与 Subagent 修改），非 Git 目录自动兜底 SDK `rewindFiles`；数据结构预留 `workspaceMode` 为 V1.1 Git Worktree 并行做好无痛扩展位。
 
 ### 1.3 非目标与硬约束（Non-Goals & Hard Rules）
-- **Hard Rule 1（零旧模块污染）**：`chat` 不得导入 `desktop/electron/services/agent-runtime/` 内部实现，不得读写老 `conversations` / `agent.*` 数据表；老 `agent` 除 `app-definition.ts` 的显示名改为「旧版对话」外不做逻辑改造。
+- **Hard Rule 1（零旧模块污染）**：`chat` 不得导入 `desktop/electron/services/agent-runtime/` 内部实现，不得读写老 `conversations` / `agent.*` 数据表；跨模块复用的纯工具（`claude-runtime-binary`、`provider-model-tier`、`staging-skill-overrides`、`synapse-tool-router`、`attachment-staging-service`）统一抽离到 `desktop/electron/services/claude-shared/` 与 `desktop/electron/services/synapse-tool-router/`，并在原 `agent-runtime/` 路径保留显式重导出垫片（保证 `verify-packaged-asar.mjs` 对 `agent-runtime/claude-runtime-binary.js` 中 `inspectPackagedClaudeRuntime` 的校验与老 `agent` 零回归）。老 `agent` 除 `app-definition.ts` 的显示名改为「旧版对话」外不做逻辑改造。
 - **Hard Rule 2（不耦合外围编排系统）**：`chat` 不接入 Workflow 节点、Automation 执行器、Relay 外部通道、OpenUI 生成界面、Persona 体系。
 - **Hard Rule 3（单一内置二进制）**：绝不打包两份不同版本的 Claude Code 二进制；统一升级 `desktop/package.json` 中的 `@anthropic-ai/claude-agent-sdk` 并以老 `agent` 全套回归测试作为升级门禁。
 - **Hard Rule 4（V1 目录范围）**：V1 仅在选定项目的原工作目录（`project-root`）运行，不创建 Git Worktree；Worktree 并行留到 V1.1（Phase 3）。
@@ -91,12 +91,17 @@ flowchart TB
   Checkpoints --> Sec
 ```
 
-### 关键架构原则（对齐 T3 Code）
-1. **Command 与副作用严格分离**：`chat-orchestrator.ts` 在串行队列里校验幂等键 `clientRequestId`、更新投影状态并提交事件，随后异步触发 `chat-claude-engine` 或 `chat-checkpoint-service` 执行外部 I/O，结果再作为内部事件写回。
-2. **投影（Snapshot）+ 有界增量日志（`seq`）双权威**：
-   - 每个线程维护单调递增的 `lastSeq`；
-   - 客户端订阅时携带 `lastSeq`：若仍在保留窗口内（如最近 2,000 条持久化事件），直接补发差量；否则下发权威 `ThreadSnapshot`（包含最新状态、未决审批/问答/计划卡片与最近一页消息）。
-3. **未来无缝演进为独立本地 Daemon（`synapse-agentd`）**：
+### 关键架构原则（对齐 T3 Code `Orchestrator` / `EventSink` / `EffectWorker`）
+1. **Command 与副作用严格分离 + 串行 `publishLane`**：
+   - `chat-orchestrator.ts` 按 `threadId` 串行锁（`KeyedLock`）调度指令（`thread.delete` 先拿全局删除锁防竞态），在单个原子 `DataRepository.commitBatch` 事务内校验幂等回执 `clientRequestId`、追加事件、更新投影与入队异步副作用（`Outbox`）。
+   - **有序发布通道（`publishLane`）**：提交与向 `EventBus` 推送共用单通道串行锁，防止并发线程将 `seq = N+1` 发在 `N` 之前导致订阅端丢帧；且向 `EventBus` 发送有序 `chat` 事件必须使用 `{ backpressure: "block", orderingKey: \`chat:${threadId}\`, maxQueueSize: 500 }`，禁止落入 `EventBus` 默认的 16ms `"coalesce"` 丢帧策略（50ms 文本合并由 `chat-orchestrator` 在写前完成）。
+2. **重启恢复双分流（`PROCESS_BOUND` vs. `REPLAY_SAFE`）与 3 条通道旁路**：
+   - 进程重启恢复时，绑定活进程的 Outbox 副作用（`turn.start` / `steer` / `interrupt` / `interaction.respond` / `apply_config`）**一律标记取消、绝不自动重放**（防止产生幽灵回合），并将未消费 steer 标为待处理；幂等安全副作用（`checkpoint.capture` / `rollback` / `title.generate` / 临时文件清理）重新入队执行。
+   - 每线程 Outbox FIFO 队列允许 3 条明确旁路：(a) `interrupt` 可越过阻塞中的 `steer`；(b) `title.generate` 走独立限流并发通道不阻塞对话；(c) 仅回退对话历史的回滚无需等待 `checkpoint.capture`。
+3. **投影（Snapshot）+ 数量与字节双限重放窗口 + `synchronized` 同步标记**：
+   - 每个线程维护单调递增的 `lastSeq` 与裁剪水位 `prunedThroughSequence`；
+   - 客户端订阅时先挂载实时监听再读 `highWater`（零空窗），携带 `lastSeq` 补拉差量；一旦触发 `lastSeq < prunedThroughSequence`、差量超 `128` 条或字节超 `1 MiB`，自动切换下发权威 `ThreadSnapshot`（回合进行中重连时，Snapshot 必须合并当前内存流式缓冲，确保不空白），追帧完成后发送 `{ kind: "synchronized" }` 标记供客户端一次原子渲染，并用订阅代际 `attemptId` 过滤陈旧重连帧。
+4. **未来无缝演进为独立本地 Daemon（`synapse-agentd`）**：
    - Phase 1/2 中 `core.chat` 运行在 Electron 主进程内，但与渲染层、云端网关之间**严格只通过 `@synapse/shared/chat-contracts` 异步消息通信，不持有任何 `BrowserWindow` 或 DOM 引用**；
    - Phase 3 如需“桌面 App 更新/崩溃不断任务”，可将 `chat-orchestrator` + `chat-claude-engine` + `chat-store` 整体迁移至独立本地子进程，桌面渲染层改连 loopback WS，协议零变动。
 
@@ -117,28 +122,28 @@ flowchart TB
 2. **永远使用长驻 `AsyncIterable<SDKUserMessage>`**：绝不传纯字符串 `prompt`，避免首轮 `result` 触发 stdin EOF 杀死后台 `Agent` / `Bash` / `Monitor` 任务。
 3. **覆写 `CLAUDE_CODE_ENTRYPOINT: "synapse-chat"`**：不沿用默认 `sdk-ts`，确保会话标识清晰且不被 CLI 内部过滤逻辑误伤。
 4. **默认接入 Synapse MCP（按端点类型自动选路）**：
-   - **Anthropic 官方端点**：保持原生工具模式，读取用户/项目配置（`settingSources: ["user", "project", "local"]`、`enableAllProjectMcpServers: true`），并通过 **`query.setMcpServers()` 经 stdin** 注入 Synapse 本地 loopback HTTP `/mcp`（避免任何配置/Header 出现在进程 `argv` 中），同时结合 `ENABLE_TOOL_SEARCH=true` 避免工具列表在 1M 上下文模型下整包展开。
-   - **第三方 Anthropic-compatible 端点**（如百炼、DeepSeek、OpenRouter 等）：沿用 Synapse 已验证的 `SynapseToolRouter` 策略（仅暴露 `search` + `invoke` 两个路由工具，将工具名与参数投影回前端事件和权限审批），防止第三方模型因 MCP schema 过多触发报错或上下文爆炸。
-5. **Hooks 内严禁同步发控制请求**：任何在 SDK Hook 回调中需要触发后续控制指令（如模型切换同步）的操作，必须通过 `setImmediate` 异步调度，防止阻塞 CLI 单控制通道造成死锁。
-6. **不调用 `query.supportedModels()`**：防止在工作目录生成垃圾 `.jsonl` 会话文件；模型列表来自 Synapse 自身的 `ProviderService` + 模型能力目录。
+   - **Anthropic 官方端点**：保持原生工具模式，读取用户/项目配置（`settingSources: ["user", "project", "local"]`、`enableAllProjectMcpServers: true`），初始 `query()` 不在 `options` 中携带敏感 MCP，待 `initializationResult()` 就绪后通过 **`query.setMcpServers()` 经 stdin** 注入 Synapse 本地 loopback HTTP `/mcp`（90s 超时）；同时在 **`options.settings.env`** 中显式设置 `ENABLE_TOOL_SEARCH: "true"`（flag settings 层，避免被用户 `~/.claude/settings.json` 覆盖），并在 `resume` 时设置 `MCP_CONNECTION_NONBLOCKING: "0"` 防止首轮抢跑 MCP 连接。
+   - **第三方 Anthropic-compatible 端点**（如百炼、DeepSeek、OpenRouter 等）：直接复用 `createSynapseToolRouterServer(sdk, executeTool)`（不经过旧版受限包装 `SynapseToolRouterQuery`，以免屏蔽 `0.3.33x` 新增控制方法），暴露 `search` + `invoke` 两个路由工具并将原始工具名/参数投影回前端事件与权限审批。
+5. **Hooks 内严禁同步发控制请求 & 直接迭代 `Query`**：任何在 SDK Hook 回调中需要触发后续控制指令的操作，必须通过 `setImmediate` 异步调度防止阻塞 CLI 控制通道死锁；事件消费循环直接迭代 `queryRuntime`（避免包装 generator 的 `.return()` 挂在待读流后造成中断死锁）。
+6. **不调用 `query.supportedModels()`**：防止在工作目录生成垃圾 `.jsonl` 会话文件；模型列表来自 Synapse 自身的 `ProviderService` + 模型能力目录；同时禁止在 `chat` 中选择 `local-claude-code` 占位 Provider（严格走已配置的内置 Provider 凭据）。
 7. **Skill 生态沿用 `CC/Synapse` 并支持热刷新**：
    - 继续使用默认 `~/.claude`（`settingSources: ["user", "project", "local"]` + `skills: "all"`），用户通过安装器选择 **`CC/Synapse`** 安装的全局（`~/.claude/skills/`）与项目（`{project}/.claude/skills/`）Skill 在新「对话」（`chat`）中天然自动生效，同时沿用暂存安装目录过滤（忽略 `.synapse-install-dir-*`）。
-   - 安装/卸载 Skill 后，若某个已打开的 `chat` 线程当前处于空闲，静默关闭其旧 `query()` 句柄；下一轮自动以 `resume: sdkSessionId` 拉起新进程加载最新 Skill（不打断运行中回合、不丢上下文）。
-8. **单线程 MCP 禁用策略**：线程配置支持 `disabledMcpServers?: string[]`（不修改用户 `~/.claude.json`），通过原生 `settings.deniedMcpServers` 生效；修改后在空闲边界重建 `query()`。
+   - 在 `installers/ipc.ts` 与 `skill-uninstaller/main/ipc.ts` 成功安装/卸载后发布内部事件 `system:skills.changed`；`core.chat` 订阅后对空闲线程静默关闭旧 `query()` 句柄，下一轮自动以 `resume: sdkSessionId` 拉起新进程加载最新 Skill（不打断运行中回合、不丢上下文）。
+8. **单线程 MCP 禁用策略**：线程配置支持 `disabledMcpServers?: string[]`（只读发现复用 `core.agent-mcp-settings`，不修改用户 `~/.claude.json`），通过原生 `settings.deniedMcpServers` 生效；修改后在空闲边界重建 `query()`。
 
 ### 4.3 全量控制面与交互机制（对标 T3 Code）
 
-| 能力 | 具体实现 | 多端 / 弱网保障 |
+| 能力 | 具体实现（已对照 T3 Code `ClaudeAdapterV2.ts` 核实） | 多端 / 弱网保障 |
 |---|---|---|
-| **流式输出与思考** | `includePartialMessages: true` + `thinking: { type: "adaptive", display: "summarized" }`；50ms 节流合并 `text_delta` / `thinking_delta`，与最终 `assistant` 快照按 `messageId` 无缝对账 | 50ms 合帧显著降低微信小程序 WS 帧频与渲染压力 |
-| **中途纠偏（Steer）** | 收到 `turn.steer` 时先调用 `query.backgroundTasks()`（5s 超时）将前景子任务后台化，再向 `AsyncQueue` 写入 `priority: "next"` 的 `SDKUserMessage`（配合 `extraArgs: { "replay-user-messages": null }`）；捕获 `command_lifecycle Started` 或 `isReplay: true` 推送状态变更 | 绝不使用 `"now"` 粗暴取消正在运行的工具；UI 清晰展示「已排队 → 模型已读取」 |
-| **在线热切换** | 串行调用 `query.setModel()`、`query.applyFlagSettings({ effortLevel, fastMode })`、`query.setPermissionMode()`；无需重启进程或断开上下文 | 若当前正处于一轮运行中，按 AionUi 思路向前端回报三态确认（`applied` / `pending_next_turn`） |
-| **停止与单停子任务** | 整轮取消调用 `query.interrupt({ cancelQueued: true })`（10s 优雅等待超时后才允许强杀进程组）；后台子任务支持独立 `query.stopTask(taskId)` | 取消主回合时不误杀用户想保留的后台任务；优雅停止不自动静默强杀 |
-| **Plan 模式（`ExitPlanMode`）** | **采用 T3 Code「捕获即停」模式**：`canUseTool` 收到 `ExitPlanMode` 时，提取计划 Markdown + `planFilePath` 写入 `chat.pending_interactions` 生成持久化计划卡片，**立即返回 `{ behavior: "deny", message: "Plan captured for user review. Stop and wait." }`** 让本轮干净结束；用户审阅点击「批准并实施」或「带反馈继续规划」时，以普通新回合指令切出/保持 Plan 模式并发送 | **对 Web / 微信小程序极其友好**：用户切后台断网半小时回来，计划卡片依然有效可点击，不依赖挂起中的 RPC |
-| **`AskUserQuestion` 与工具审批** | 在 `canUseTool` 中持久化未决请求至 `chat.pending_interactions`（绑定 `turnId` + `requestId` + `toolUseId`），等待任意端通过 `interaction.respond` 回复；**全题校验防吞题**（所有必填题回答完整才允许提交，取消时明确 deny 并停止敏感后续写入）。在 `auto` / `bypassPermissions` 模式下通过 `PreToolUse` Hook 强制对 `AskUserQuestion`、`ExitPlanMode` 与高危删除返回 `permissionDecision: "ask"`，绝不静默跳过 | 断线重连后通过 Snapshot 自动恢复全部未决卡片；任一端处理后广播 `interaction.resolved`，其他端卡片秒级消失 |
-| **Subagent 与后台任务** | 监听 `task_started` / `task_progress` / `task_notification` / `background_tasks_changed` + `parent_tool_use_id`，投影为折叠子任务卡片；主上下文用量严格排除 `parent_tool_use_id != null` 的子 Agent 计费，防止进度条虚高 | 支持在卡片内展开进度并单点停止 |
-| **上下文与缓存倒计时** | 轮次结束或 `compact_boundary` 后调用 `query.getContextUsage({ detail: "summary" })`（5s 超时，避免 `'full'` 触发额外 token-count 请求）；记录最后一次 API 响应时间戳推算 Prompt Cache 窗口并在 UI 提示 | 提醒用户缓存状态，减少无意识的缓存失效重算 |
-| **进程组防孤儿** | 借鉴 T3 Code，子进程以独立进程组启动并记录 PID + 退出证明（exit verdict）；会话关闭、应用退出或异常崩溃时按进程组清理，确保无僵尸 `claude` 或逃逸子进程残留 | 避免多开会话后内存与 CPU 泄漏 |
+| **流式输出与思考** | `includePartialMessages: true`，三层开启思考摘要（`settings.showThinkingSummaries = true`、`extraArgs["thinking-display"] = "summarized"`、`thinking: { type: "adaptive", display: "summarized" }`）；50ms 节流合并 `text_delta` / `thinking_delta`，与最终 `assistant` 快照按 `messageId` 对账 | 50ms 合帧降低微信小程序 WS 帧频；回合进行中重连时由 `getSnapshot` 合并当前内存流式缓冲 |
+| **中途纠偏（Steer）** | 收到 `turn.steer` 时：(1) 拒绝包含 `/skill` 触发词的纠偏并退化为排队下一轮；(2) 按当前前景根子 Agent 逐个调用 `query.backgroundTasks(toolUseId)`（总预算 5,000ms）；(3) 写入 `{ type: "user", message: { role: "user", content }, parent_tool_use_id: null, priority: "next", uuid: steerUuid }`；(4) 仅以 `command_lifecycle` `state === "started"` 或回显 `uuid` 判定已消费（不以单独 `completed` 误判），并维护 `heldResult` 防止 steer 被丢弃时吞掉原回合结果 | 绝不使用 `"now"` 粗暴打断工具；UI 精确展示「已排队 → 模型已读取」 |
+| **在线热切换** | 串行调用 `query.setModel()`、`query.applyFlagSettings({ effortLevel, fastMode })`（关闭 `fastMode` 传 `null` 而非 `false`）、`query.setPermissionMode()`；**明确不可热切的边界**：开关 `alwaysThinkingEnabled` 或清空 `effort` 必须标记 `requiresRestart` 在空闲边界重建 `query()`；回合运行中切模型延迟到 `pendingSelection` 下一轮生效，避免单轮中途换模 | 向前端回报三态确认（`applied` / `pending_next_turn` / `requires_restart`） |
+| **停止与单停子任务** | 整轮取消调用 `query.interrupt()`（10s 超时）+ `query.close()` 并等待 `closed`（10s）；超时发出 `turn.interrupt_unresponsive` 才暴露强停按钮按进程组终止；后台子任务支持独立 `query.stopTask(taskId)`；被中断回合续聊时自动注入 `CLAUDE_CODE_RESUME_INTERRUPTED_TURN: "1"` 与 `CLAUDE_CODE_RESUME_REASON: "user_resume"` | 取消主回合不误杀独立后台任务；优雅停止不静默强杀 |
+| **Plan 模式（`ExitPlanMode`）** | **采用 T3 Code「捕获即停 + 下轮恢复模式」**：`canUseTool` 收到 `ExitPlanMode` 时提取计划 Markdown + `planFilePath` 写入 `chat.pending_interactions` 生成持久化计划卡片，**立即返回 `{ behavior: "deny", message: "The client captured your proposed plan. Stop here and wait for the user's feedback or implementation request in a later turn.", toolUseID }`**；**关键修复**：由于 deny 后活进程仍停留在 `permissionMode === "plan"`，下一轮复用同一活进程且用户批准实施时，必须先调用 `query.setPermissionMode(openedPermissionMode)`（恢复 `bypassPermissions` 失败则退回 `"default"`）再发送用户指令 | **对 Web / 微信小程序极其友好**：切后台断网半小时回来计划卡片依然稳稳可点，不依赖挂起中的 RPC |
+| **`AskUserQuestion` 与工具审批** | **始终注册 `canUseTool`（即使在 `bypassPermissions` 模式）**，Claude CLI 会自动将 `AskUserQuestion`、`ExitPlanMode` 与高危 `rm` 送入 `canUseTool`；同步记录 `responseCapability: "live" | "message" | "not_resumable"` 并监听 `callbackOptions.signal.aborted` 立即撤销已失效弹窗；在 `bypassPermissions` 下对 `decisionReason` 去 ANSI 后匹配危险删除正则自动拦截；`AskUserQuestion` 坚持全题校验防吞题；同时在 `PreToolUse` 中继续执行工作区 `realpath` 写边界拦截（不可被 `bypassPermissions` 绕过） | 断线重连后通过 Snapshot 自动恢复全部未决卡片；任一端处理后广播 `interaction.resolved` 其他端秒级消失 |
+| **Subagent 与后台任务** | 监听 `task_started` / `task_progress` / `task_notification` / `background_tasks_changed` + `parent_tool_use_id`，投影为折叠子任务卡片；`Bash` 长输出走按需订阅（展开时拉取，不灌爆主事件流） | 支持卡片内展开进度并单点停止 |
+| **上下文与缓存倒计时（零额外 RPC）** | **直接从 `stream_event`（`message_start`/`message_delta`）与 `assistant.usage.iterations.findLast(i => i.type === "message")` 计算主上下文用量**（排除 `<synthetic>` 与 `parent_tool_use_id != null` 子 Agent，避免 advisor 重复计数），并在 `compact_boundary` 读取 `compact_metadata.post_tokens`；Prompt Cache TTL **锚定在 `message_start` 请求时间戳**（而非响应结束时间），按 `ephemeral_1h_input_tokens > 0`（60m）与 `ephemeral_5m_input_tokens > 0`（5m）精确计算剩余缓存窗口 | 零额外控制请求开销，缓存倒计时准确不虚高 |
+| **进程组防孤儿** | 借鉴 T3 Code，子进程以独立进程组启动并在 `coreChatDescriptor.stop()`（`before-quit.ts` `stopAll(15_000)`）和会话销毁时记录退出证明（exit verdict）并按进程组清理 | 避免多开会话或异常退出残留僵尸 `claude` 进程 |
 
 ---
 
@@ -163,24 +168,28 @@ Desktop Renderer、Electron Main、`server/src/chat-relay/`、未来 Web 端与�
 - `chat.checkpoint.list` / `chat.checkpoint.diff` / `chat.checkpoint.prepare_rewind` / `chat.checkpoint.confirm_rewind`
 
 #### B. Events（下行事件，每条均携带单调 `seq: number` 与 `threadId`）
+- 同步控制帧：`stream.snapshot`（含 `snapshotSequence`、最新投影、未决交互、若回合运行中合并当前内存流式缓冲）、`stream.synchronized`（追帧完成标志，客户端一次性原子渲染）、`stream.unknown`（向前兼容跳过未知类型并推进 `seq`）
 - 线程级：`thread.updated`、`thread.config_changed`、`thread.context_usage`
-- 回合级：`turn.started`、`turn.steer_queued`、`turn.steer_consumed`、`turn.completed`、`turn.failed`、`turn.interrupted`
-- 内容投影：`message.user_committed`、`assistant.delta`（50ms 合帧：文本/思考增量，附 `messageId`）、`assistant.committed`、`tool.started`、`tool.updated`（含轻量摘要与 Diff 统计，大 Diff 仅传引用 ID 按需拉取）、`tool.completed`
-- 子任务与交互：`subagent.updated`、`interaction.requested`（审批 / 问答 / 计划卡片）、`interaction.resolved`
+- 回合级：`turn.started`、`turn.steer_queued`、`turn.steer_consumed`、`turn.interrupt_unresponsive`、`turn.completed`、`turn.failed`、`turn.interrupted`
+- 内容投影：`message.user_committed`、`assistant.delta`（50ms 合帧：文本/思考增量，附 `messageId` + 字节/字符 `offset` 校验）、`assistant.committed`、`tool.started`、`tool.updated`（轻量摘要与 Diff 统计；文件 Diff 上限 `32 KiB`、工具摘要上限 `16 KiB`，大内容仅传 `contentRef` 按需分块拉取）、`tool.completed`
+- 子任务与交互：`subagent.updated`、`interaction.requested`（审批 / 问答 / 计划卡片，带 `responseCapability`）、`interaction.resolved`
 - 检查点与压缩：`checkpoint.captured`、`checkpoint.rewound`、`compaction.started`、`compaction.completed`
 
-> **设计红线**：流式高频 `assistant.delta` **只在内存中合帧分发给在线订阅者，不逐帧写盘**；仅在工具边界、回合完成、失败或中断时把聚合后的 `assistant.committed` / `tool.completed` 持久化进 `chat.events`，既保证实时丝滑，又避免 SQLite 写放大。
+> **设计红线**：流式高频 `assistant.delta` **只在内存中合帧分发给在线订阅者，不逐帧写盘**；仅在工具边界、回合完成、失败或中断时把聚合后的 `assistant.committed` / `tool.completed` 持久化进 `chat.events`（单条记录受 `DataRepository` `maxRecordBytes <= 256 KiB` 约束，`queryRange` 单页上限 `101` 条）。重连处于回合进行中时，`getSnapshot()` 必须把当前内存中的未落盘流式缓冲合并进快照，保证多端不丢实时正文。
 
 ### 5.2 DataRepository 存储结构（`desktop/electron/runtime/data-repo/schemas/chat.ts`）
+所有表均使用 `backend: "sqlite"`、`sqlite.atomic: true`、`maxRecordBytes <= 256 KiB`、`validate()` 严格拒绝 `{}`，并注册至 `schemas/index.ts` 的 `allSchemas`。
 
 | Namespace | 主键 | 关键字段 | 说明 |
 |---|---|---|---|
-| `chat.threads` | `threadId` | `projectId`, `title`, `cwd`, `workspaceMode` (`"project-root"` \| `"worktree"`), `worktreePath?`, `sdkSessionId?`, `providerId`, `modelTier`, `modelId?`, `permissionMode`, `effort`, `fastMode`, `disabledMcpServers?`, `status` (`idle`\|`running`\|`waiting_interaction`\|`interrupted`\|`error`), `lastSeq`, `messageCount`, `contextUsage?`, `archived`, `createdAt`, `updatedAt` | 线程投影与元数据权威源 |
-| `chat.events` | `${threadId}:${seq}` | `threadId`, `seq`, `turnId`, `kind`, `payload`（脱敏且有界，大正文/大 Diff 存受控内容引用）, `createdAt` | 不可变顺序事件日志，支撑分页历史与 `lastSeq` 差量补拉 |
-| `chat.receipts` | `${threadId}:${clientRequestId}` | `threadId`, `clientRequestId`, `command`, `payloadHash`, `resultSeq`, `expiresAt` | 弱网/小程序幂等去重回执（TTL 24 小时自动清理） |
-| `chat.pending_interactions` | `${threadId}:${requestId}` | `threadId`, `turnId`, `requestId`, `kind` (`permission`\|`ask_user_question`\|`plan_review`), `toolUseId?`, `summary`, `schemaOrPlan`, `status` (`pending`\|`resolved`\|`cancelled`), `resolvedBy?` | 断线恢复弹窗与多端互斥同步 |
-| `chat.checkpoints` | `${threadId}:${checkpointId}` | `threadId`, `turnId`, `sdkUserMessageUuid?`, `backend` (`git-ref`\|`sdk-rewind`), `gitRef?`, `baseCommit?`, `filesSummary[]`, `status` (`capturing`\|`available`\|`superseded`\|`rewound`\|`partial`), `createdAt` | 每轮文件快照索引 |
-| `chat.drafts` | `threadId` | `threadId`, `text`, `attachmentIds[]`, `updatedAt` | 线程输入草稿与暂存附件索引 |
+| `chat.threads` | `threadId` | `id`, `projectId`, `title`, `cwd`, `workspaceMode` (`"project-root"` \| `"worktree"`), `worktreePath?`, `sdkSessionId?`, `providerId`, `modelTier`, `modelId?`, `permissionMode`, `effort`, `fastMode`, `disabledMcpServers?`, `status` (`idle`\|`running`\|`waiting_checkpoint`\|`waiting_interaction`\|`interrupted`\|`error`), `lastSeq`, `prunedThroughSeq`, `messageCount`, `contextUsage?`, `archived`, `createdAt`, `updatedAt` | 线程投影与元数据权威源 |
+| `chat.events` | `${threadId}:${seq}` | `id`, `threadId`, `seq`, `turnId`, `kind`, `payload`（脱敏且有界，大正文/大 Diff 存受控内容引用）, `createdAt` | 不可变顺序事件日志（索引 `["threadId", "seq"]` 唯一，支撑分页与 `lastSeq` 差量补拉） |
+| `chat.receipts` | `${threadId}:${clientRequestId}` | `id`, `threadId`, `clientRequestId`, `command`, `payloadHash`, `status` (`accepted`\|`rejected`), `resultSeq`, `expiresAt` | 弱网/小程序幂等去重回执（TTL 24 小时自动清理） |
+| `chat.pending_interactions` | `${threadId}:${requestId}` | `id`, `threadId`, `turnId`, `requestId`, `kind` (`permission`\|`ask_user_question`\|`plan_review`), `responseCapability` (`live`\|`message`\|`not_resumable`), `toolUseId?`, `summary`, `schemaOrPlan`, `status` (`pending`\|`resolved`\|`expired`\|`cancelled`), `resolvedBy?` | 断线恢复弹窗与多端互斥同步 |
+| `chat.checkpoints` | `${threadId}:${checkpointId}` | `id`, `threadId`, `turnId`, `ordinal`, `sdkUserMessageUuid?`, `backend` (`git-ref`\|`sdk-rewind`), `gitRef?`, `baseCommit?`, `filesSummary[]`（线上传输最多 200 项 + `filesTotal`）, `status` (`capturing`\|`available`\|`superseded`\|`rewound`\|`partial`\|`unavailable`), `createdAt` | 每轮文件快照索引 |
+| `chat.drafts` | `threadId` | `id`, `threadId`, `text`, `attachmentIds[]`, `updatedAt` | 线程输入草稿与暂存附件索引（`local-only`） |
+| `chat.attachments` | `attachmentId` | `id`, `threadId`, `draftScopeId`, `kind` (`image`\|`file`\|`directory`), `displayName`, `relativePath`, `bytes`, `state` (`staged`\|`committed`), `createdAt` | `chat` 专属受控附件元数据（独立目录 `userData/chat-attachments/`，绝不混用老 `agent.artifacts`） |
+| `chat.outbox` | `effectId` | `id`, `threadId`, `kind`, `lane` (`main`\|`title`), `recoveryClass` (`process_bound`\|`replay_safe`), `payload`, `status` (`pending`\|`running`\|`done`\|`cancelled`\|`failed`), `attempts`, `nextRetryAt`, `createdAt` | 持久化副作用队列表，支撑重启恢复分流与线程 FIFO 屏障 |
 
 ---
 
@@ -190,12 +199,16 @@ Desktop Renderer、Electron Main、`server/src/chat-relay/`、未来 Web 端与�
 - V1 新建线程默认 `workspaceMode: "project-root"`，直接在所选项目根路径运行；
 - 数据结构中提前保留 `workspaceMode: "project-root" | "worktree"`、`worktreePath?`、`worktreeBranch?` 字段，且 `chat-claude-engine` 只消费 `thread.cwd`，V1.1 接入 `git-client` Worktree 创建/清理时，引擎与协议层**零破坏性改动**。
 
-### 6.2 混合代码回滚（隐藏 Git Ref 优先 + SDK `rewindFiles` 兜底）
-1. **Git 仓库（主路径，对齐 T3 Code / Orca）**：
-   - **回合前/后快照**：使用独立临时 `GIT_INDEX_FILE` 执行 `git add -A` + `git write-tree` + `git commit-tree` + `git update-ref refs/synapse/chat-checkpoints/<threadId>/<turnId>`，**绝不触碰用户当前分支、暂存区或 `git log`**。
-   - **5 秒硬超时预算**：超大仓库超过 5 秒自动降级标记为 `unavailable`（不拖慢对话），禁用外部 LFS/clean 过滤器避免卡死。
-   - **覆盖范围**：完整覆盖 `Edit`/`Write`/`MultiEdit`、**`Bash` 命令副作用**以及 **Subagent 修改**。
-   - **原子回滚（两阶段确认）**：`prepare_rewind` 返回受影响文件与 Diff 预览（生成 5 分钟有效 `operationId`）；`confirm_rewind` 复验线程空闲、当前无其他运行中回合在同一 `cwd` 写入、并通过 `PermissionGuard` + `AuditSink` 后，先记录对话回退锚点 `resumeSessionAt = checkpoint.sdkUserMessageUuid`（关闭旧 `query()` 以便下次从该锚点续聊），再恢复工作区树到对应 Ref，防止“文件退回去了但模型记忆没退”的状态撕裂。
+### 6.2 混合代码回滚（隐藏 Git Ref 优先 + SDK `rewindFiles` 兜底，已对照 T3 Code 核实）
+1. **Git 仓库（主路径，复用 `git.command-runner` 的 `gitIndexFile` + `timeoutMs` 能力）**：
+   - **隔离 Plumbing**：使用独立临时 `GIT_INDEX_FILE` + 隔离 `GIT_OBJECT_DIRECTORY` / `GIT_QUARANTINE_PATH` + 独立 `lfs.storage` + `-c core.fsmonitor=false -c core.fsync=objects,reference`，执行 `git add -A -- . :(exclude,literal)<nested>` → `git write-tree` → `git commit-tree` → `git update-ref refs/synapse/chat-checkpoints/<threadId>/ordinal/<n>`，**绝不触碰用户当前分支、暂存区或 `git log`**；独立嵌套仓库通过 `:(exclude,literal)` 排除，避免产生异常 gitlink。
+   - **Clean-HEAD 快速路径**：通过 `git status --porcelain=v2 --untracked-files=normal`（`GIT_OPTIONAL_LOCKS=0`）检测到干净工作区时零暂存直接记录 `HEAD`，仅在回合实际改动文件时从 `${head}^{tree}` 物化基线。
+   - **基线 5 秒预算 + 2 次连续超时熔断（回合后异步不硬切）**：5 秒预算**仅作用于回合前基线快照**（连续 2 次超时熔断跳过基线捕获，绝不拖慢发消息）；回合后快照通过 `chat.outbox` 异步执行，不受 5 秒硬切。
+   - **回合结束等待屏障（Waiting Barrier）**：在回合结束到 `checkpoint.capture` 提交之间，线程投影进入 `waiting_checkpoint` 虚拟屏障，后续发送、纠偏与文件回滚自动排队等待快照提交，防止下一轮改动污染上一轮快照。
+   - **原子回滚（共享目录守卫 + `pre-rewind` 备份 + 两阶段确认）**：
+     - `prepare_rewind` 返回受影响文件与 Diff 预览（5 分钟 `operationId`）；
+     - `confirm_rewind` 先校验**共享工作区隔离守卫**（同一 `cwd` 存在其他运行中线程时拒绝文件回滚）并通过 `PermissionGuard` + `AuditSink`；
+     - **执行顺序严格对齐 T3 Code**：(1) 先执行对话回退（关闭活 `query()`、清理回滚回合在 `~/.claude/projects/*/memory` 下写入的 auto-memory、记录 `resumeSessionAt = checkpoint.sdkUserMessageUuid`）；(2) 再把当前工作区拍一份 `.../pre-rewind` 应急备份 ref，执行 `git restore --source <oid> --worktree --staged`（macOS `core.ignorecase=true` 下执行二次 restore 处理仅大小写重命名）+ 最多 4 轮 `git clean -fd`（处理 `.gitignore` 变更暴露的新未跟踪文件）+ `git reset --quiet`；若恢复失败则从 `pre-rewind` 自动回滚现场。
 2. **非 Git 目录（自动兜底）**：
    - 无 `.git` 时自动启用 SDK `enableFileCheckpointing: true` + `query.rewindFiles()`，并在 UI 明确标注仅覆盖直接文件编辑工具（不含 `Bash`）。
 
