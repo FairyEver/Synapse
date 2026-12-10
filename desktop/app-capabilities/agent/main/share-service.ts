@@ -22,6 +22,11 @@ const summary = (row: ShareImageRecord): ShareImageSummary => ({
 })
 
 /** PNG jobs and assets belong to the host; model arguments never supply pixels or source text. */
+const nativeSetImmediate = typeof setImmediate === "function" ? setImmediate : undefined
+const yieldToEventLoop = (): Promise<void> => nativeSetImmediate && globalThis.setImmediate === nativeSetImmediate
+  ? new Promise((resolve) => { nativeSetImmediate(resolve) })
+  : Promise.resolve()
+
 export class AgentShareService {
   private readonly lifetime = new AbortController()
   private activeRows = new Set<string>()
@@ -219,10 +224,18 @@ export class AgentShareService {
     }
   }
   async recover() {
-    // Bounded startup batches; never blocks creating the main window.
+    // Bounded startup batches; yield between pages so synchronous SQLite never starves IPC.
     for (const state of ["staged", "delete-pending"] as const) {
-      let batch: ShareImageRecord[]
-      do { batch = await this.rows({ state }, 100); for (const row of batch) if (!this.activeRows.has(row.id)) await this.removeRow(row) } while (batch.length === 100)
+      let offset = 0
+      while (true) {
+        const batch = await this.rows({ state }, 100, offset)
+        for (const row of batch) {
+          if (!this.activeRows.has(row.id)) await this.removeRow(row)
+          else offset++
+        }
+        if (batch.length < 100) break
+        await yieldToEventLoop()
+      }
     }
     // A crash between deleting a conversation and its asset cleanup leaves a ready row.
     let offset = 0
@@ -234,6 +247,7 @@ export class AgentShareService {
         else offset++
       }
       if (batch.length < 100) break
+      await yieldToEventLoop()
     }
   }
   dispose() { this.lifetime.abort(); this.unsubscribe(); for (const pending of this.pending.values()) pending.reject(new Error("应用正在退出。")); this.contexts.clear() }

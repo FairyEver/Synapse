@@ -23,6 +23,7 @@ export interface SyncEvents {
   inbox(ctx: MailContext, delta: InboxDelta): void | Promise<void>
   error(code: string, accountId: string): void
   draft?(ctx: MailContext, messageId: string): Promise<void>
+  drafts?(ctx: MailContext, accountId: string, messageIds: readonly string[]): Promise<void>
 }
 export const emptyCoverage = (): Coverage => ({ metadataComplete: false, serverHistoryComplete: null, indexedCount: 0, bodyScannedCount: 0, bodyPendingCount: null, reason: "metadata_indexing" })
 export const messageSummary = (row: MailRecord<StoredMessage>): MailSummary => ({ ...row.data.summary, receivedAt: row.data.summary.receivedAt ?? null, revision: row.revision })
@@ -148,6 +149,7 @@ export class MailSync {
       const headers = await session.fetchHeaders(folder.data.folder.path, batch, ctx.signal)
       const allowed = new Set(batch), seen = new Set<number>()
       const notifications: MailSummary[] = []
+      const newDraftIds: string[] = []
       for (const header of headers) {
         if (!allowed.has(header.uid) || seen.has(header.uid)) throw new MailError("SEARCH_INCOMPLETE", "服务端返回无效邮件摘要")
         seen.add(header.uid)
@@ -181,8 +183,12 @@ export class MailSync {
         if (Buffer.byteLength(JSON.stringify(data)) > 48 * 1024 || !summarySchema.safeParse({ ...summary, revision: 1 }).success || !header.replyTo.every(address => addressSchema.safeParse(address).success)) data = { summary: { ...summary, subject: "（邮件头异常或过大，部分信息不可用）", from: [], to: [], cc: [], metadataTruncated: true }, headers: { sender: [], replyTo: [], messageId: null, references: [] }, structure: null, bodyRef: null }
         const saved = await this.repo.save<StoredMessage>(ctx, "messages", id, accountId, data, 0, messageSortKey(receivedAt, date, header.uid))
         existing.set(header.uid, { id, stale: false, needsMetadata: false }); this.emit(ctx, accountId, [id], saved.revision)
-        if (folder.data.folder.role === "drafts") await this.events.draft?.(ctx, id)
+        if (folder.data.folder.role === "drafts") newDraftIds.push(id)
         if (header.uid > checkpoint.data.baselineUid && folder.data.folder.role === "inbox") notifications.push(messageSummary(saved))
+      }
+      if (newDraftIds.length > 0) {
+        if (this.events.drafts) await this.events.drafts(ctx, accountId, newDraftIds)
+        else if (this.events.draft) for (const id of newDraftIds) await this.events.draft(ctx, id)
       }
       if (notifications.length) await this.events.inbox(ctx, { accountId, messages: notifications, baseline: false })
       // UID disappearing between SEARCH and FETCH is retried by the next reconciliation, never guessed.

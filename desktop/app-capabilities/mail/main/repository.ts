@@ -4,6 +4,19 @@ import type { MailEntity, MailRecord } from "../../../electron/runtime/data-repo
 import { MailError, type MailContext, type Page } from "../shared/types"
 import { MAIL_SEARCH_TTL_MS } from "../shared/limits"
 
+const nativeSetImmediate = typeof setImmediate === "function" ? setImmediate : undefined
+
+export function yieldToEventLoop(): Promise<void> {
+  // Yield via native setImmediate in real runtimes so synchronous SQLite scans
+  // cannot starve Electron IPC; skip when fake timers replace setImmediate in tests.
+  if (nativeSetImmediate && globalThis.setImmediate === nativeSetImmediate) {
+    return new Promise((resolve) => {
+      nativeSetImmediate(resolve)
+    })
+  }
+  return Promise.resolve()
+}
+
 export class MailRepository {
   constructor(readonly storage: DataRepository, private readonly assertCurrent: (ctx: MailContext) => void) {}
   private current(ctx: MailContext): void { ctx.signal.throwIfAborted(); this.assertCurrent(ctx) }
@@ -80,6 +93,12 @@ export class MailRepository {
     }
     const query = this.namespace(entity).queryRange
     if (!query) throw new MailError("UNSUPPORTED", "此存储不支持分页")
+    // SqliteNamespace.queryRange executes synchronously on DatabaseSync; yielding
+    // between paginated turns keeps multi-page scans from starving Electron IPC.
+    if (input.cursor) {
+      await yieldToEventLoop()
+      this.current(ctx)
+    }
     const rows = await query.call(this.namespace(entity), { index: input.accountId ? "owner_account_sort" : "owner_sort", equal: { ownerId: ctx.ownerId, ...(input.accountId ? { accountId: input.accountId } : {}) }, ...(after ? { range: { field: "sortKey", gt: after } } : {}), direction: "asc", limit })
     this.current(ctx)
     return { items: rows as MailRecord<T>[], nextCursor: rows.length === limit ? Buffer.from(JSON.stringify({ scope, after: rows.at(-1)!.sortKey, expiresAt })).toString("base64url") : null }

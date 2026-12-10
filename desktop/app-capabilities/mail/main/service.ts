@@ -12,7 +12,7 @@ import { MAIL_MAX_IMAGE_BYTES, MAIL_POLL_INTERVAL_MS, MAIL_MAX_BODY_BYTES, MAIL_
 import { configureAccountSchema, type ConfigureAccount, type MailChanged, type MailOpenRequest, type MailScope } from "../shared/private-schema"
 import { MailError, type MailAction, type MailContext, type MailInputs, type MailResults } from "../shared/types"
 import { MailContextProvider, createMailAccess } from "./context"
-import { MailRepository } from "./repository"
+import { MailRepository, yieldToEventLoop } from "./repository"
 import { MailAssets } from "./assets"
 import { MailAccounts, type StoredAccount } from "./accounts"
 import { MailSync, resolveMessage } from "./sync"
@@ -109,7 +109,7 @@ export class MailService {
       context: actor => this.context(actor),
       scoped: (ctx, accountId) => this.scoped(ctx, accountId),
     })
-    this.sync = new MailSync(this.repo, this.accounts, { changed: e => this.changed(e), inbox: (ctx, delta) => this.notifications.accept(ctx, delta), error: deps.diagnostic, draft: async (ctx, id) => { await this.drafts.indexRemote(ctx, id) } })
+    this.sync = new MailSync(this.repo, this.accounts, { changed: e => this.changed(e), inbox: (ctx, delta) => this.notifications.accept(ctx, delta), error: deps.diagnostic, draft: async (ctx, id) => { await this.drafts.indexRemote(ctx, id) }, drafts: async (ctx, accountId, ids) => { await this.drafts.indexRemoteBatch(ctx, accountId, ids) } })
     this.automationReceipts = new MailAutomationReceipts(this.repo, this.accounts, this.sync)
   }
   private automationContext(context: MailTriggerContext): MailContext {
@@ -234,6 +234,7 @@ export class MailService {
     this.initializedGeneration = state.generation
     const ctx = this.context("sync")
     this.initialization = this.initialization.catch(() => undefined).then(async () => {
+      await yieldToEventLoop()
       this.contexts.assertCurrent(ctx)
       await this.accounts.recover(ctx); await this.mutations.recover(ctx); await this.operations.recover(ctx); await this.drafts.recover(ctx); await this.scheduler.recover(ctx)
       await this.accounts.recoverCredentials(ctx); await this.assets.recover(ctx); await this.send.expire(ctx)

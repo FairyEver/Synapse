@@ -130,4 +130,32 @@ describe("AgentShareService", () => {
     h.service.dispose()
   })
 
+  it("yields to the event loop across multi-batch recovery scans", async () => {
+    const h = await setup()
+    try {
+      for (let i = 0; i < 105; i++) {
+        await h.images.upsert({
+          id: `img_${String(i).padStart(3, "0")}`,
+          schemaVersion: 1,
+          projectId: "p",
+          conversationId: "c",
+          turnId: "turn",
+          assetKey: `asset_${i}`,
+          width: 1,
+          height: 1,
+          messageRefs: [],
+          settings: DEFAULT_AGENT_SHARE_SETTINGS,
+          state: "ready",
+          createdAt: `2026-01-01T00:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}.000Z`,
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        } as ShareImageRecord)
+      }
+      let yieldedDuringRecover = false
+      const recoverPromise = h.service.recover()
+      setImmediate(() => { yieldedDuringRecover = true })
+      await recoverPromise
+      expect(yieldedDuringRecover).toBe(true)
+    } finally { h.service.dispose() }
+  })
+
 })

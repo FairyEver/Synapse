@@ -1,7 +1,8 @@
 import { expect, it, vi } from "vitest"
 import { Readable } from "node:stream"
 import { draftRig } from "./draft-fixtures"
-import type { StoredFolder } from "../sync"
+import type { StoredFolder, StoredMessage } from "../sync"
+import type { StoredDraft } from "../drafts"
 import { MailSend } from "../send"
 import { MailSendOperations } from "../send-reconcile"
 
@@ -101,5 +102,97 @@ it("skips live compose leases while recovering other expired imports", async () 
     expect((await r.assets.recover(r.ctx)).removed).toBe(1)
     expect(await r.assets.info(r.ctx, held.id)).toMatchObject({ state: "ready" })
     await expect(r.assets.info(r.ctx, expired.id)).rejects.toThrow()
+  } finally { vi.restoreAllMocks(); await r.sync.dispose(); await r.close() }
+})
+
+it("recovers large remote draft mailboxes in linear scans while yielding to the event loop", async () => {
+  const r = await draftRig()
+  try {
+    const sourceData = r.source.data as StoredMessage
+    const folderId = sourceData.summary.locator.folderId
+    const folder = await r.repo.get<StoredFolder>(r.ctx, "folders", folderId)
+    const uidValidity = folder.data.folder.uidValidity ?? "1"
+    await r.repo.save(r.ctx, "folders", folderId, r.account.id, { ...folder.data, folder: { ...folder.data.folder, role: "drafts", uidValidity } }, folder.revision, folder.sortKey)
+
+    const total = 120
+    const messageIds: string[] = []
+    for (let uid = 2; uid <= total + 1; uid++) {
+      const id = `em_draft_${uid}`
+      messageIds.push(id)
+      const data: StoredMessage = {
+        summary: {
+          ...sourceData.summary,
+          id,
+          subject: `Draft ${uid}`,
+          locator: { accountId: r.account.id, folderId, uidValidity, uid },
+          stale: false,
+        },
+        headers: sourceData.headers,
+        structure: null,
+        bodyRef: null,
+      }
+      await r.repo.save(r.ctx, "messages", id, r.account.id, data, 0, String(uid).padStart(6, "0"))
+    }
+    // Stale-uidValidity draft message must not be indexed during recover.
+    await r.repo.save<StoredMessage>(r.ctx, "messages", "em_draft_wrong_gen", r.account.id, {
+      summary: { ...sourceData.summary, id: "em_draft_wrong_gen", subject: "Wrong gen", locator: { accountId: r.account.id, folderId, uidValidity: "999", uid: 999 }, stale: false },
+      headers: sourceData.headers,
+      structure: null,
+      bodyRef: null,
+    }, 0, "000999")
+
+    // Index the first 110 drafts in batch; leave the last 10 unindexed.
+    await r.drafts.indexRemoteBatch(r.ctx, r.account.id, messageIds.slice(0, 110))
+
+    // Mark one draft as submitting with a pendingAppend pointing to message #111 (uid=112) so recover resets it and does not duplicate it.
+    const localDraft = await r.drafts.execute(r.ctx, "draft.create", { accountId: r.account.id, to: [], cc: [], bcc: [], subject: "Pending", html: "", text: "", assetIds: [], inlineImages: [] })
+    const storedLocal = await r.repo.get<StoredDraft>(r.ctx, "drafts", localDraft.id)
+    await r.repo.save<StoredDraft>(r.ctx, "drafts", localDraft.id, r.account.id, {
+      ...storedLocal.data,
+      syncState: "pending",
+      pendingAppend: {
+        draftRevision: storedLocal.data.contentRevision,
+        messageId: "<pending@example.com>",
+        rawAssetId: "asset-1",
+        rawHash: "hash-1",
+        targetFolderId: folderId,
+        targetUidValidity: uidValidity,
+        state: "submitting",
+        newLocator: { accountId: r.account.id, folderId, uidValidity, uid: 112 },
+        oldLocator: null,
+        oldHash: null,
+      },
+    }, storedLocal.revision, storedLocal.sortKey)
+
+    const pageSpy = vi.spyOn(r.repo, "page")
+    let immediateFiredDuringRecover = false
+    const recoverPromise = r.drafts.recover(r.ctx)
+    setImmediate(() => { immediateFiredDuringRecover = true })
+    await recoverPromise
+
+    expect(immediateFiredDuringRecover).toBe(true)
+    const draftPageCalls = pageSpy.mock.calls.filter(([, entity]) => entity === "drafts").length
+    // One paginated scan in rebuildPins + one paginated scan in recover (2 pages each for ~111 drafts).
+    // An O(N^2) regression would issue >200 draft table page queries here.
+    expect(draftPageCalls).toBeLessThanOrEqual(6)
+
+    const updatedLocal = await r.repo.get<StoredDraft>(r.ctx, "drafts", localDraft.id)
+    expect(updatedLocal.data.syncState).toBe("unknown")
+    expect(updatedLocal.data.pendingAppend?.state).toBe("unknown")
+
+    // Total drafts: 1 (r.source) + 110 (batch) + 1 (localDraft matching uid 112) + 9 (remaining uid 113..121) = 121.
+    let cursor: string | undefined, count = 0
+    do {
+      const page = await r.repo.page<StoredDraft>(r.ctx, "drafts", { accountId: r.account.id, cursor, limit: 100 })
+      count += page.items.length
+      cursor = page.nextCursor ?? undefined
+    } while (cursor)
+    expect(count).toBe(121)
+
+    // Already-indexed remote draft hits primary key directly without scanning the drafts table.
+    pageSpy.mockClear()
+    const existingId = await r.drafts.indexRemote(r.ctx, messageIds[0]!)
+    expect(existingId).toBeTruthy()
+    expect(pageSpy.mock.calls.filter(([, entity]) => entity === "drafts")).toHaveLength(0)
   } finally { vi.restoreAllMocks(); await r.sync.dispose(); await r.close() }
 })

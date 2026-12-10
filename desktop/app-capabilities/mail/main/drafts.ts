@@ -49,6 +49,7 @@ const remoteDraftId = (source: string) => {
   return `md_${hash.slice(0, 8)}-${hash.slice(8, 12)}-8${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`
 }
 const sameLocator = (a: MessageLocator | null, b: MessageLocator) => a?.accountId === b.accountId && a.folderId === b.folderId && a.uidValidity === b.uidValidity && a.uid === b.uid
+const locatorKey = (locator: MessageLocator) => JSON.stringify([locator.accountId, locator.folderId, locator.uidValidity, locator.uid])
 
 export class MailDrafts {
   constructor(private readonly repo: MailRepository, private readonly accounts: MailAccounts, private readonly assets: MailAssets, private readonly content: MailContent, private readonly hooks: DraftHooks = {}) {}
@@ -177,10 +178,38 @@ export class MailDrafts {
     this.hooks.schedule?.(ctx, result.id)
     return result
   }
+  private async persistRemoteDraft(ctx: MailContext, source: MailRecord<StoredMessage>): Promise<string> {
+    const id = remoteDraftId(source.id)
+    const data: StoredDraft = { accountId: source.accountId, to: source.data.summary.to, cc: source.data.summary.cc, bcc: [], subject: source.data.summary.subject, assetIds: [], inlineImages: [], state: "editing", sourceMessageId: null, mode: "new", remoteLocator: source.data.summary.locator, localSaved: false, syncState: "synced", updatedAt: source.data.summary.date ?? new Date().toISOString(), contentRevision: 1, bodyRef: null, pinnedAssetIds: [], remoteHash: null, remoteSourceId: source.id, headers: { inReplyTo: null, references: [] }, pendingAppend: null }
+    await this.repo.save(ctx, "drafts", id, source.accountId, data, 0, sortKey())
+    this.notify(ctx, id)
+    return id
+  }
+  private async collectKnownDrafts(ctx: MailContext, accountId: string, recoverSubmitting = false): Promise<{ ids: Set<string>; locators: Map<string, string> }> {
+    const ids = new Set<string>()
+    const locators = new Map<string, string>()
+    let cursor: string | undefined
+    do {
+      const page = await this.repo.page<StoredDraft>(ctx, "drafts", { accountId, cursor, limit: 100 })
+      for (const row of page.items) {
+        let current = row
+        if (recoverSubmitting && current.data.pendingAppend?.state === "submitting") {
+          current = await this.repo.save(ctx, "drafts", current.id, accountId, { ...current.data, syncState: "unknown", pendingAppend: { ...current.data.pendingAppend, state: "unknown" } }, current.revision, current.sortKey)
+        }
+        ids.add(current.id)
+        if (current.data.remoteLocator) locators.set(locatorKey(current.data.remoteLocator), current.id)
+        if (current.data.pendingAppend?.newLocator) locators.set(locatorKey(current.data.pendingAppend.newLocator), current.id)
+      }
+      cursor = page.nextCursor ?? undefined
+    } while (cursor)
+    return { ids, locators }
+  }
   /** Called by metadata sync while it already holds the account queue. Never fetches a body. */
   async indexRemote(ctx: MailContext, messageId: string): Promise<string | null> {
     const source = await resolveMessage(this.repo, ctx, messageId), folder = await this.repo.get<StoredFolder>(ctx, "folders", source.data.summary.locator.folderId)
     if (folder.data.folder.role !== "drafts") return null
+    const id = remoteDraftId(messageId)
+    if (await this.repo.find(ctx, "drafts", id)) return id
     let cursor: string | undefined
     do {
       const page = await this.repo.page<StoredDraft>(ctx, "drafts", { accountId: source.accountId, cursor, limit: 100 })
@@ -188,12 +217,36 @@ export class MailDrafts {
       if (known) return known.id
       cursor = page.nextCursor ?? undefined
     } while (cursor)
-    const id = remoteDraftId(messageId)
-    if (await this.repo.find(ctx, "drafts", id)) return id
-    const data: StoredDraft = { accountId: source.accountId, to: source.data.summary.to, cc: source.data.summary.cc, bcc: [], subject: source.data.summary.subject, assetIds: [], inlineImages: [], state: "editing", sourceMessageId: null, mode: "new", remoteLocator: source.data.summary.locator, localSaved: false, syncState: "synced", updatedAt: source.data.summary.date ?? new Date().toISOString(), contentRevision: 1, bodyRef: null, pinnedAssetIds: [], remoteHash: null, remoteSourceId: messageId, headers: { inReplyTo: null, references: [] }, pendingAppend: null }
-    await this.repo.save(ctx, "drafts", id, source.accountId, data, 0, sortKey())
-    this.notify(ctx, id)
-    return id
+    return this.persistRemoteDraft(ctx, source)
+  }
+  /** Batch counterpart of indexRemote for header sync batches; scans drafts at most once per batch. */
+  async indexRemoteBatch(ctx: MailContext, accountId: string, messageIds: readonly string[]): Promise<void> {
+    if (messageIds.length === 0) return
+    if (messageIds.length === 1) { await this.indexRemote(ctx, messageIds[0]!); return }
+    const candidates: MailRecord<StoredMessage>[] = []
+    const folderCache = new Map<string, StoredFolder>()
+    for (const messageId of messageIds) {
+      const source = await resolveMessage(this.repo, ctx, messageId)
+      const folderId = source.data.summary.locator.folderId
+      let folder = folderCache.get(folderId)
+      if (!folder) {
+        folder = (await this.repo.get<StoredFolder>(ctx, "folders", folderId)).data
+        folderCache.set(folderId, folder)
+      }
+      if (folder.folder.role !== "drafts") continue
+      if (await this.repo.find(ctx, "drafts", remoteDraftId(messageId))) continue
+      candidates.push(source)
+    }
+    if (candidates.length === 0) return
+    const known = await this.collectKnownDrafts(ctx, accountId)
+    for (const source of candidates) {
+      const id = remoteDraftId(source.id)
+      const key = locatorKey(source.data.summary.locator)
+      if (known.ids.has(id) || known.locators.has(key)) continue
+      await this.persistRemoteDraft(ctx, source)
+      known.ids.add(id)
+      known.locators.set(key, id)
+    }
   }
   /** Account queue must already be held. Used by lazy hydration and conflict preservation. */
   async importRemoteLocked(ctx: MailContext, input: { accountId: string; locator: MessageLocator; raw: Buffer; id?: string; previous?: MailRecord<StoredDraft>; sourceId?: string | null; conflict?: boolean }): Promise<Draft> {
@@ -212,25 +265,32 @@ export class MailDrafts {
       const page = await this.repo.page<StoredAccount>(ctx, "accounts", { cursor, limit: 100 })
       for (const account of page.items) await this.accounts.exclusive(ctx, account.id, async () => {
         await this.assets.rebuildPins(ctx, account.id)
-        const remoteFolders = new Set<string>()
+        const remoteFolders = new Map<string, string | null>()
         let folderCursor: string | undefined
         do {
           const folders = await this.repo.page<StoredFolder>(ctx, "folders", { accountId: account.id, cursor: folderCursor, limit: 100 })
-          for (const folder of folders.items) if (folder.data.folder.role === "drafts") remoteFolders.add(folder.id)
+          for (const folder of folders.items) if (folder.data.folder.role === "drafts") remoteFolders.set(folder.id, folder.data.folder.uidValidity)
           folderCursor = folders.nextCursor ?? undefined
         } while (folderCursor)
+        const known = await this.collectKnownDrafts(ctx, account.id, true)
+        if (remoteFolders.size === 0) return
         let messageCursor: string | undefined
         do {
           const messages = await this.repo.page<StoredMessage>(ctx, "messages", { accountId: account.id, cursor: messageCursor, limit: 100 })
-          for (const message of messages.items) if (!message.data.summary.stale && remoteFolders.has(message.data.summary.locator.folderId)) await this.indexRemote(ctx, message.id)
+          for (const message of messages.items) {
+            if (message.data.summary.stale) continue
+            const locator = message.data.summary.locator
+            if (!remoteFolders.has(locator.folderId)) continue
+            if (remoteFolders.get(locator.folderId) !== locator.uidValidity) continue
+            const id = remoteDraftId(message.id)
+            const key = locatorKey(locator)
+            if (known.ids.has(id) || known.locators.has(key)) continue
+            await this.persistRemoteDraft(ctx, message)
+            known.ids.add(id)
+            known.locators.set(key, id)
+          }
           messageCursor = messages.nextCursor ?? undefined
         } while (messageCursor)
-        let draftCursor: string | undefined
-        do {
-          const drafts = await this.repo.page<StoredDraft>(ctx, "drafts", { accountId: account.id, cursor: draftCursor, limit: 100 })
-          for (const row of drafts.items) if (row.data.pendingAppend?.state === "submitting") await this.repo.save(ctx, "drafts", row.id, account.id, { ...row.data, syncState: "unknown", pendingAppend: { ...row.data.pendingAppend, state: "unknown" } }, row.revision, row.sortKey)
-          draftCursor = drafts.nextCursor ?? undefined
-        } while (draftCursor)
       })
       cursor = page.nextCursor ?? undefined
     } while (cursor)
