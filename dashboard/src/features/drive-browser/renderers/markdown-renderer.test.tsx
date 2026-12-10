@@ -476,6 +476,11 @@ describe('DriveMarkdownRenderer', () => {
     expect(imageComposer?.style.left).toBe('348px')
     expect(imageComposer?.style.top).toBe('136px')
     expect(
+      imageComposer?.querySelector(
+        '[data-markdown-comment-composer-anchor="true"]'
+      )?.textContent
+    ).toContain('示意图')
+    expect(
       document.querySelector('[data-markdown-comment-draft-card="true"]')
     ).toBeNull()
 
@@ -1624,8 +1629,13 @@ describe('DriveMarkdownRenderer', () => {
       '[data-markdown-comment-composer-popover="true"]'
     )
     expect(composer?.className).toContain('fixed')
-    expect(composer?.style.left).toBe('136px')
-    expect(composer?.style.top).toBe('56px')
+    expect(composer?.getAttribute('data-placement')).toBe('bottom')
+    expect(composer?.style.left).toBe('80px')
+    expect(composer?.style.top).toBe('148px')
+    expect(
+      composer?.querySelector('[data-markdown-comment-composer-anchor="true"]')
+        ?.textContent
+    ).toContain('重点')
     expect(
       document.querySelector('[data-markdown-comment-draft-card="true"]')
     ).toBeNull()

@@ -68,7 +68,10 @@ import {
   MarkdownImageCommentsOverlay,
   type MarkdownImageThreadMarker,
 } from './markdown-image-comments-overlay'
-import { MarkdownCommentComposerPopover } from './markdown-comment-composer-popover'
+import {
+  MarkdownCommentComposerPopover,
+  type CommentComposerAnchorSummary,
+} from './markdown-comment-composer-popover'
 import { InlineToolbar, type InlineToolbarAction } from './inline-toolbar'
 import {
   renderDriveMermaidDiagrams,
@@ -1248,6 +1251,18 @@ function DriveMarkdownBody({
             )
           : null
       : null
+  const commentComposerAnchorSummary: CommentComposerAnchorSummary | null =
+    commentDraftOpen && pendingTarget
+      ? pendingTarget.target.kind === 'image'
+        ? {
+            kind: 'image',
+            label: formatImageCommentAnchorLabel(pendingTarget.target.snapshot),
+          }
+        : {
+            kind: 'text',
+            label: pendingTarget.target.quote.exact,
+          }
+      : null
   const renderCommentsRail = (mode: 'anchored' | 'list') => (
     <DriveCommentsRail
       mode={mode}
@@ -1287,7 +1302,9 @@ function DriveMarkdownBody({
       {commentDraftOpen && pendingTarget ? (
         <MarkdownCommentComposerPopover
           anchor={commentComposerAnchor}
+          anchorSummary={commentComposerAnchorSummary}
           boundaryRef={documentScrollRef}
+          compact={isCompact}
           value={commentBody}
           submitting={annotations.creatingThread}
           error={commentCreateError}
@@ -1507,6 +1524,20 @@ function findVisibleMarkdownCommentImage(
     candidates.find((element) => element.tagName === 'IMG') ??
     null
   )
+}
+function formatImageCommentAnchorLabel(snapshot: {
+  readonly alt: string
+  readonly title: string | null
+  readonly src: string
+}): string {
+  const alt = snapshot.alt.trim()
+  if (alt) return alt
+  const title = snapshot.title?.trim()
+  if (title) return title
+  const source = snapshot.src.split(/[?#]/u)[0] ?? ''
+  const segments = source.split(/[\\/]/u)
+  const fileName = segments[segments.length - 1]?.trim()
+  return fileName || '图片'
 }
 function encodeStateVector(doc: Y.Doc): string {
   const value = Y.encodeStateVector(doc)
