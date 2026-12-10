@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { Editor } from '@tiptap/react'
+import { closeHistory } from '@tiptap/pm/history'
 import { DOMSerializer, Slice } from '@tiptap/pm/model'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -11,6 +12,7 @@ import {
   sanitizeDriveImageSrc,
   type DriveSourceMeta,
 } from './tiptap-schema-extensions'
+import { parseMarkdownToTipTapDoc, serializeTipTapDocToMarkdown } from './tiptap-markdown-codec'
 
 const activeEditors: Editor[] = []
 
@@ -870,6 +872,303 @@ describe('tiptap-schema-extensions', () => {
       destroyedEditor.destroy()
       destroyedHost.remove()
       expect(() => replaceEditorDocWithResetHistory(destroyedEditor, replacementDoc)).not.toThrow()
+    })
+  })
+
+  describe('list split and separator deletion keymaps', () => {
+    function pressKey(editor: Editor, key: string): boolean {
+      const event = new KeyboardEvent('keydown', {
+        key,
+        bubbles: true,
+        cancelable: true,
+      })
+      return Boolean(editor.view.someProp('handleKeyDown', (fn) => fn(editor.view, event)))
+    }
+
+    function findTextPos(editor: Editor, target: string, at: 'start' | 'end' = 'end'): number {
+      let result = -1
+      editor.state.doc.descendants((node, pos) => {
+        if (node.isText && node.text === target) {
+          result = at === 'end' ? pos + node.text.length : pos
+          return false
+        }
+        return undefined
+      })
+      expect(result).toBeGreaterThan(0)
+      return result
+    }
+
+    it('deletes the empty line and merges split bullet lists inside a blockquote on Backspace without bouncing', () => {
+      const markdown = [
+        '> ### 引用内嵌三级标题',
+        '>',
+        '> 引用第一段摘要。',
+        '>',
+        '> - 引用内列表项 A',
+        '> - 引用内列表项 B',
+        '>',
+        '> ```json',
+        '> {"mode": "tiptap"}',
+        '> ```',
+        '',
+      ].join('\n')
+      const editor = createTestEditor()
+      const parsed = parseMarkdownToTipTapDoc(markdown, editor.schema)
+      replaceEditorDocWithResetHistory(editor, parsed.doc)
+
+      editor.commands.setTextSelection(findTextPos(editor, '引用内列表项 A', 'end'))
+      expect(pressKey(editor, 'Enter')).toBe(true)
+      expect(pressKey(editor, 'Enter')).toBe(true)
+
+      const splitQuote = editor.state.doc.child(0)
+      expect(splitQuote.type.name).toBe('blockquote')
+      expect(splitQuote.childCount).toBe(6)
+      expect(splitQuote.child(2).type.name).toBe('bulletList')
+      expect(splitQuote.child(3).type.name).toBe('paragraph')
+      expect(splitQuote.child(3).textContent).toBe('')
+      expect(splitQuote.child(4).type.name).toBe('bulletList')
+
+      // Separate history group as in real interactive typing (>500ms between split and Backspace)
+      editor.view.dispatch(closeHistory(editor.state.tr))
+
+      expect(pressKey(editor, 'Backspace')).toBe(true)
+
+      expect(editor.state.doc.childCount).toBe(1)
+      const mergedQuote = editor.state.doc.child(0)
+      expect(mergedQuote.type.name).toBe('blockquote')
+      expect(mergedQuote.childCount).toBe(4)
+      expect(mergedQuote.child(2).type.name).toBe('bulletList')
+      expect(mergedQuote.child(2).childCount).toBe(2)
+      expect(mergedQuote.child(2).child(0).textContent).toBe('引用内列表项 A')
+      expect(mergedQuote.child(2).child(1).textContent).toBe('引用内列表项 B')
+      expect(mergedQuote.child(3).type.name).toBe('codeBlock')
+      expect(editor.state.selection.$from.parent.textContent).toBe('引用内列表项 A')
+      expect(editor.state.selection.$from.parentOffset).toBe('引用内列表项 A'.length)
+
+      // Undo restores the split state in one step, and redo merges the lists back cleanly
+      expect(editor.commands.undo()).toBe(true)
+      expect(editor.state.doc.child(0).childCount).toBe(6)
+      expect(editor.state.doc.child(0).child(3).type.name).toBe('paragraph')
+      expect(editor.commands.redo()).toBe(true)
+      expect(editor.state.doc.child(0).childCount).toBe(4)
+      expect(editor.state.doc.child(0).child(2).childCount).toBe(2)
+    })
+
+    it('merges split ordered lists (top-level with start and inside blockquote) on Backspace and preserves numbering', () => {
+      const markdown = [
+        '3. 有序列表第三项',
+        '4. 有序列表第四项',
+        '',
+        '   7. 嵌套有序列表第七项',
+        '   8. 嵌套有序列表第八项',
+        '',
+      ].join('\n')
+      const editor = createTestEditor()
+      const parsed = parseMarkdownToTipTapDoc(markdown, editor.schema)
+      replaceEditorDocWithResetHistory(editor, parsed.doc)
+
+      editor.commands.setTextSelection(findTextPos(editor, '有序列表第三项', 'end'))
+      expect(pressKey(editor, 'Enter')).toBe(true)
+      expect(pressKey(editor, 'Enter')).toBe(true)
+
+      expect(editor.state.doc.childCount).toBe(3)
+      expect(editor.state.doc.child(0).type.name).toBe('orderedList')
+      expect(editor.state.doc.child(1).type.name).toBe('paragraph')
+      expect(editor.state.doc.child(2).type.name).toBe('orderedList')
+
+      expect(pressKey(editor, 'Backspace')).toBe(true)
+
+      expect(editor.state.doc.childCount).toBe(1)
+      const mergedList = editor.state.doc.child(0)
+      expect(mergedList.type.name).toBe('orderedList')
+      expect(mergedList.attrs.start).toBe(3)
+      expect(mergedList.childCount).toBe(2)
+      expect(mergedList.child(0).textContent).toBe('有序列表第三项')
+      expect(mergedList.child(1).child(0).textContent).toBe('有序列表第四项')
+
+      const markers = Array.from(editor.view.dom.querySelectorAll('ol > li')).map((li) =>
+        li.getAttribute('data-drive-list-marker'),
+      )
+      expect(markers).toEqual(['3.', '4.', '4.7', '4.8'])
+      expect(serializeTipTapDocToMarkdown(editor.state.doc, parsed.context, { docChanged: true })).toBe(markdown)
+
+      // Also verify orderedList inside a blockquote
+      const bqOrderedMd = '> 1. 第一步\n> 2. 第二步\n'
+      const parsedBq = parseMarkdownToTipTapDoc(bqOrderedMd, editor.schema)
+      replaceEditorDocWithResetHistory(editor, parsedBq.doc)
+      editor.commands.setTextSelection(findTextPos(editor, '第一步', 'end'))
+      expect(pressKey(editor, 'Enter')).toBe(true)
+      expect(pressKey(editor, 'Enter')).toBe(true)
+      expect(editor.state.doc.child(0).childCount).toBe(3)
+
+      expect(pressKey(editor, 'Backspace')).toBe(true)
+      expect(editor.state.doc.childCount).toBe(1)
+      expect(editor.state.doc.child(0).type.name).toBe('blockquote')
+      expect(editor.state.doc.child(0).childCount).toBe(1)
+      expect(editor.state.doc.child(0).child(0).type.name).toBe('orderedList')
+      expect(editor.state.doc.child(0).child(0).childCount).toBe(2)
+    })
+
+    it('merges split nested ordered lists and split task lists on Backspace', () => {
+      const nestedMd = '3. 第三项\n4. 第四项\n\n   7. 嵌套七\n   8. 嵌套八\n'
+      const editor = createTestEditor()
+      replaceEditorDocWithResetHistory(editor, parseMarkdownToTipTapDoc(nestedMd, editor.schema).doc)
+
+      editor.commands.setTextSelection(findTextPos(editor, '嵌套七', 'end'))
+      expect(pressKey(editor, 'Enter')).toBe(true)
+      expect(pressKey(editor, 'Enter')).toBe(true)
+      expect(editor.state.doc.child(0).child(1).childCount).toBe(4)
+
+      expect(pressKey(editor, 'Backspace')).toBe(true)
+      const outerSecondItem = editor.state.doc.child(0).child(1)
+      expect(outerSecondItem.childCount).toBe(2)
+      expect(outerSecondItem.child(1).type.name).toBe('orderedList')
+      expect(outerSecondItem.child(1).attrs.start).toBe(7)
+      expect(outerSecondItem.child(1).childCount).toBe(2)
+      expect(outerSecondItem.child(1).child(0).textContent).toBe('嵌套七')
+      expect(outerSecondItem.child(1).child(1).textContent).toBe('嵌套八')
+
+      // Task list split & merge
+      const taskMd = '- [x] 任务 A\n- [ ] 任务 B\n'
+      replaceEditorDocWithResetHistory(editor, parseMarkdownToTipTapDoc(taskMd, editor.schema).doc)
+      editor.commands.setTextSelection(findTextPos(editor, '任务 A', 'end'))
+      expect(pressKey(editor, 'Enter')).toBe(true)
+      expect(pressKey(editor, 'Enter')).toBe(true)
+      expect(editor.state.doc.childCount).toBe(3)
+
+      expect(pressKey(editor, 'Backspace')).toBe(true)
+      expect(editor.state.doc.childCount).toBe(1)
+      expect(editor.state.doc.child(0).type.name).toBe('taskList')
+      expect(editor.state.doc.child(0).childCount).toBe(2)
+      expect(editor.state.doc.child(0).child(0).attrs.checked).toBe(true)
+      expect(editor.state.doc.child(0).child(1).attrs.checked).toBe(false)
+    })
+
+    it('merges split lists on forward Delete and on Backspace at start of a non-empty separator paragraph', () => {
+      const editor = createTestEditor()
+      const bqMd = '> - 引用内列表项 A\n> - 引用内列表项 B\n'
+      replaceEditorDocWithResetHistory(editor, parseMarkdownToTipTapDoc(bqMd, editor.schema).doc)
+      editor.commands.setTextSelection(findTextPos(editor, '引用内列表项 A', 'end'))
+      expect(pressKey(editor, 'Enter')).toBe(true)
+      expect(pressKey(editor, 'Enter')).toBe(true)
+
+      expect(pressKey(editor, 'Delete')).toBe(true)
+      expect(editor.state.doc.childCount).toBe(1)
+      expect(editor.state.doc.child(0).childCount).toBe(1)
+      expect(editor.state.doc.child(0).child(0).type.name).toBe('bulletList')
+      expect(editor.state.doc.child(0).child(0).childCount).toBe(2)
+      expect(editor.state.selection.$from.parent.textContent).toBe('引用内列表项 B')
+      expect(editor.state.selection.$from.parentOffset).toBe(0)
+
+      // Non-empty separator paragraph between two ordered lists
+      const nonEmptyMd = '1. 第一项\n\n中间正文\n\n1. 第二项\n'
+      replaceEditorDocWithResetHistory(editor, parseMarkdownToTipTapDoc(nonEmptyMd, editor.schema).doc)
+      editor.commands.setTextSelection(findTextPos(editor, '中间正文', 'start'))
+      expect(pressKey(editor, 'Backspace')).toBe(true)
+
+      expect(editor.state.doc.childCount).toBe(1)
+      const merged = editor.state.doc.child(0)
+      expect(merged.type.name).toBe('orderedList')
+      expect(merged.childCount).toBe(2)
+      expect(merged.child(0).textContent).toBe('第一项中间正文')
+      expect(merged.child(1).textContent).toBe('第二项')
+      expect(editor.state.selection.$from.parentOffset).toBe('第一项'.length)
+    })
+
+    it('keeps different list types separate, handles empty paragraph after list inside blockquote without looping, and does not hijack codeBlock Backspace', () => {
+      const editor = createTestEditor({
+        type: 'doc',
+        content: [
+          {
+            type: 'bulletList',
+            content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: '无序项' }] }] }],
+          },
+          { type: 'paragraph' },
+          {
+            type: 'orderedList',
+            attrs: { start: 1 },
+            content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: '有序项' }] }] }],
+          },
+        ],
+      })
+
+      // Cursor inside empty paragraph between bulletList and orderedList
+      const emptyParaPos = editor.state.doc.child(0).nodeSize + 1
+      editor.commands.setTextSelection(emptyParaPos)
+      expect(pressKey(editor, 'Backspace')).toBe(true)
+      expect(editor.state.doc.childCount).toBe(2)
+      expect(editor.state.doc.child(0).type.name).toBe('bulletList')
+      expect(editor.state.doc.child(1).type.name).toBe('orderedList')
+
+      // Blockquote with bulletList followed by empty paragraph and codeBlock (no second list)
+      const bqTailMd = '> - 项 A\n>\n> ```json\n> {"ok": true}\n> ```\n'
+      replaceEditorDocWithResetHistory(editor, parseMarkdownToTipTapDoc(bqTailMd, editor.schema).doc)
+      editor.commands.setTextSelection(findTextPos(editor, '项 A', 'end'))
+      expect(pressKey(editor, 'Enter')).toBe(true)
+      expect(pressKey(editor, 'Enter')).toBe(true)
+      expect(editor.state.doc.child(0).childCount).toBe(3)
+
+      expect(pressKey(editor, 'Backspace')).toBe(true)
+      expect(editor.state.doc.childCount).toBe(1)
+      expect(editor.state.doc.child(0).type.name).toBe('blockquote')
+      expect(editor.state.doc.child(0).childCount).toBe(2)
+      expect(editor.state.doc.child(0).child(0).type.name).toBe('bulletList')
+      expect(editor.state.doc.child(0).child(1).type.name).toBe('codeBlock')
+
+      // 3 Enters inside blockquote > bulletList splits the blockquote via liftEmptyBlock, then 2 Backspaces rejoin blockquote and merge the split list
+      const bqThreeEnterMd = '> - 列表项一\n> - 列表项二\n'
+      replaceEditorDocWithResetHistory(editor, parseMarkdownToTipTapDoc(bqThreeEnterMd, editor.schema).doc)
+      editor.commands.setTextSelection(findTextPos(editor, '列表项一', 'end'))
+      expect(pressKey(editor, 'Enter')).toBe(true)
+      expect(pressKey(editor, 'Enter')).toBe(true)
+      expect(pressKey(editor, 'Enter')).toBe(true)
+      expect(editor.state.doc.childCount).toBe(2)
+      expect(editor.state.doc.child(0).type.name).toBe('blockquote')
+      expect(editor.state.doc.child(1).type.name).toBe('blockquote')
+      expect(editor.state.doc.child(1).child(0).type.name).toBe('paragraph')
+
+      expect(pressKey(editor, 'Backspace')).toBe(true)
+      expect(editor.state.doc.childCount).toBe(1)
+      expect(editor.state.doc.child(0).childCount).toBe(3)
+
+      expect(pressKey(editor, 'Backspace')).toBe(true)
+      expect(editor.state.doc.childCount).toBe(1)
+      expect(editor.state.doc.child(0).childCount).toBe(1)
+      expect(editor.state.doc.child(0).child(0).type.name).toBe('bulletList')
+      expect(editor.state.doc.child(0).child(0).childCount).toBe(2)
+
+      // Non-empty paragraph right after a list inside a blockquote merges into the previous list item instead of lifting out of blockquote
+      const bqNonEmptyAfterList = '> - 项一\n>\n> 后续正文\n'
+      replaceEditorDocWithResetHistory(editor, parseMarkdownToTipTapDoc(bqNonEmptyAfterList, editor.schema).doc)
+      editor.commands.setTextSelection(findTextPos(editor, '后续正文', 'start'))
+      expect(pressKey(editor, 'Backspace')).toBe(true)
+      expect(editor.state.doc.childCount).toBe(1)
+      expect(editor.state.doc.child(0).type.name).toBe('blockquote')
+      expect(editor.state.doc.child(0).childCount).toBe(1)
+      expect(editor.state.doc.child(0).child(0).textContent).toBe('项一后续正文')
+
+      // Empty codeBlock between two lists should NOT be deleted/merged by list separator Backspace
+      const codeBetweenLists = createTestEditor({
+        type: 'doc',
+        content: [
+          {
+            type: 'bulletList',
+            content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'A' }] }] }],
+          },
+          { type: 'codeBlock', attrs: { language: null, meta: null } },
+          {
+            type: 'bulletList',
+            content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'B' }] }] }],
+          },
+        ],
+      })
+      const codePos = codeBetweenLists.state.doc.child(0).nodeSize + 1
+      codeBetweenLists.commands.setTextSelection(codePos)
+      pressKey(codeBetweenLists, 'Backspace')
+      expect(codeBetweenLists.state.doc.childCount).toBe(3)
+      expect(codeBetweenLists.state.doc.child(0).type.name).toBe('bulletList')
+      expect(codeBetweenLists.state.doc.child(1).type.name).toBe('paragraph')
+      expect(codeBetweenLists.state.doc.child(2).type.name).toBe('bulletList')
     })
   })
 })

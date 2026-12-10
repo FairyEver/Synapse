@@ -1,5 +1,5 @@
-import type { Node as ProseMirrorNode, Slice } from '@tiptap/pm/model'
-import { EditorState, Plugin, PluginKey, type Transaction } from '@tiptap/pm/state'
+import { Fragment, type Node as ProseMirrorNode, type Slice } from '@tiptap/pm/model'
+import { EditorState, Plugin, PluginKey, Selection, TextSelection, type Transaction } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import {
   AddMarkStep,
@@ -8,6 +8,7 @@ import {
   RemoveMarkStep,
   RemoveNodeMarkStep,
   ReplaceStep,
+  canJoin,
   type Step,
 } from '@tiptap/pm/transform'
 import { StarterKit } from '@tiptap/starter-kit'
@@ -866,6 +867,171 @@ const DriveHierarchicalListMarkersExtension = Extension.create({
   },
 })
 
+const DRIVE_LIST_CONTAINER_TYPES = new Set(['bulletList', 'orderedList', 'taskList'])
+const DRIVE_LIST_ITEM_TYPES = new Set(['listItem', 'taskItem'])
+
+function findTrailingListItem(
+  listNode: ProseMirrorNode,
+  listStartPos: number,
+): { readonly pos: number; readonly node: ProseMirrorNode } | null {
+  let currentList = listNode
+  let currentListPos = listStartPos
+  let found: { readonly pos: number; readonly node: ProseMirrorNode } | null = null
+
+  while (true) {
+    const lastItem = currentList.lastChild
+    if (!lastItem || !DRIVE_LIST_ITEM_TYPES.has(lastItem.type.name)) {
+      break
+    }
+    const lastItemPos = currentListPos + currentList.nodeSize - 1 - lastItem.nodeSize
+    found = { pos: lastItemPos, node: lastItem }
+    const itemTail = lastItem.lastChild
+    if (!itemTail || !DRIVE_LIST_CONTAINER_TYPES.has(itemTail.type.name)) {
+      break
+    }
+    currentList = itemTail
+    currentListPos = lastItemPos + lastItem.nodeSize - 1 - itemTail.nodeSize
+  }
+
+  return found
+}
+
+function handleListBoundaryBackspace(editor: Editor): boolean {
+  if (!editor.isEditable) return false
+  if (editor.commands.undoInputRule()) return true
+  const { state } = editor
+  const { selection } = state
+  if (!selection.empty) return false
+
+  const { $from } = selection
+  if ($from.parent.type.name !== 'paragraph' || $from.parentOffset !== 0) return false
+  if ($from.depth < 1) return false
+
+  const containerDepth = $from.depth - 1
+  const container = $from.node(containerDepth)
+  const index = $from.index(containerDepth)
+  if (index === 0) return false
+
+  const prevSibling = container.child(index - 1)
+  if (!DRIVE_LIST_CONTAINER_TYPES.has(prevSibling.type.name)) return false
+
+  const nextSibling = index + 1 < container.childCount ? container.child(index + 1) : null
+  const shouldMergeLists = nextSibling !== null && nextSibling.type === prevSibling.type
+  const currBlock = $from.parent
+  const currStart = $from.before()
+  const currEnd = $from.after()
+
+  if (currBlock.content.size === 0) {
+    const tr = state.tr.delete(currStart, currEnd)
+    if (shouldMergeLists && canJoin(tr.doc, currStart)) {
+      tr.join(currStart)
+    }
+    const nextSelection = Selection.findFrom(tr.doc.resolve(currStart - 1), -1)
+    if (nextSelection) {
+      tr.setSelection(nextSelection)
+    }
+    editor.view.dispatch(tr.scrollIntoView())
+    return true
+  }
+
+  if (!shouldMergeLists) return false
+
+  const prevListStart = currStart - prevSibling.nodeSize
+  const trailingItem = findTrailingListItem(prevSibling, prevListStart)
+  if (!trailingItem) return false
+
+  const lastItemEnd = trailingItem.pos + trailingItem.node.nodeSize - 1
+  const lastChild = trailingItem.node.lastChild
+  const tr = state.tr.delete(currStart, currEnd)
+
+  if (lastChild && lastChild.isTextblock && lastChild.type.validContent(currBlock.content)) {
+    const insertPos = lastItemEnd - 1
+    tr.insert(insertPos, currBlock.content)
+    const joinPos = tr.mapping.map(currStart, 1)
+    if (canJoin(tr.doc, joinPos)) {
+      tr.join(joinPos)
+    }
+    tr.setSelection(TextSelection.create(tr.doc, insertPos))
+    editor.view.dispatch(tr.scrollIntoView())
+    return true
+  }
+
+  if (
+    trailingItem.node.canReplace(
+      trailingItem.node.childCount,
+      trailingItem.node.childCount,
+      Fragment.from(currBlock),
+    )
+  ) {
+    tr.insert(lastItemEnd, currBlock)
+    const joinPos = tr.mapping.map(currStart, 1)
+    if (canJoin(tr.doc, joinPos)) {
+      tr.join(joinPos)
+    }
+    tr.setSelection(TextSelection.create(tr.doc, lastItemEnd + 1))
+    editor.view.dispatch(tr.scrollIntoView())
+    return true
+  }
+
+  return false
+}
+
+function handleListBoundaryDelete(editor: Editor): boolean {
+  if (!editor.isEditable) return false
+  const { state } = editor
+  const { selection } = state
+  if (!selection.empty) return false
+
+  const { $from } = selection
+  if ($from.parent.type.name !== 'paragraph' || $from.parent.content.size !== 0) return false
+  if ($from.depth < 1) return false
+
+  const containerDepth = $from.depth - 1
+  const container = $from.node(containerDepth)
+  const index = $from.index(containerDepth)
+  if (index === 0 || index + 1 >= container.childCount) return false
+
+  const prevSibling = container.child(index - 1)
+  const nextSibling = container.child(index + 1)
+  if (!DRIVE_LIST_CONTAINER_TYPES.has(prevSibling.type.name) || nextSibling.type !== prevSibling.type) {
+    return false
+  }
+
+  const currStart = $from.before()
+  const currEnd = $from.after()
+  const tr = state.tr.delete(currStart, currEnd)
+  if (canJoin(tr.doc, currStart)) {
+    tr.join(currStart)
+    const nextSelection = Selection.findFrom(tr.doc.resolve(currStart - 1), 1)
+    if (nextSelection) {
+      tr.setSelection(nextSelection)
+    }
+  } else {
+    const nextSelection = Selection.findFrom(tr.doc.resolve(currStart), 1)
+    if (nextSelection) {
+      tr.setSelection(nextSelection)
+    }
+  }
+  editor.view.dispatch(tr.scrollIntoView())
+  return true
+}
+
+const DriveListBoundaryKeymapExtension = Extension.create({
+  name: 'driveListBoundaryKeymap',
+  priority: 102,
+  addKeyboardShortcuts() {
+    const onBackspace = () => handleListBoundaryBackspace(this.editor)
+    const onDelete = () => handleListBoundaryDelete(this.editor)
+    return {
+      Backspace: onBackspace,
+      'Mod-Backspace': onBackspace,
+      'Shift-Backspace': onBackspace,
+      Delete: onDelete,
+      'Mod-Delete': onDelete,
+    }
+  },
+})
+
 /**
  * Builds the shared TipTap v3 extension list for Drive Markdown document and message editors.
  * Both modes share the exact same block/table schema so Markdown serialization stays uniform.
@@ -880,6 +1046,8 @@ export function createDriveTipTapExtensions(options?: {
   const nodeViews = options?.nodeViews
 
   const extensions: Extensions = [
+    // Register DriveBlockquoteExtension before StarterKit so StarterKit's ListKeymap retains keymap precedence over Blockquote.
+    DriveBlockquoteExtension,
     StarterKit.configure({
       blockquote: false,
       code: false,
@@ -890,7 +1058,6 @@ export function createDriveTipTapExtensions(options?: {
       underline: false,
     }),
     DriveCodeMarkExtension,
-    DriveBlockquoteExtension,
     DriveListItemExtension,
     Link.configure({
       autolink: false,
@@ -927,6 +1094,7 @@ export function createDriveTipTapExtensions(options?: {
       nodeView: nodeViews?.htmlCommentInline ?? null,
     }),
     DriveHierarchicalListMarkersExtension,
+    DriveListBoundaryKeymapExtension,
     SourceMetaExtension,
   ]
 
