@@ -62,7 +62,7 @@ type WindowsCompatibilitySnapshot = {
 }
 
 type WindowsPathInspection = {
-  kind: "repository" | "project" | "app"
+  kind: "project" | "app"
   id: string
   name: string
   path: string

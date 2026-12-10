@@ -7,15 +7,12 @@ import {
   INSTALLER_SOURCE_TTL_MS,
 } from "../../config"
 import { parseSkillFrontmatter, slugifySkillName } from "../../src/definitions/editor/shared-skill-frontmatter"
-import { normalizeContentNameInput, validateContentNameInput } from "../../src/lib/content-name-input"
 import { normalizeSkillNameInput, validateSkillNameInput } from "../../src/lib/skill-name-input"
 import { SKILL_ENV_EXAMPLE_PATH } from "../../src/lib/content-attachments"
 import type { SynapseContentDetail } from "../../src/types/content"
 import type {
-  SynapsePrepareInlineRuleSourcePayload,
   SynapsePrepareLocalSkillSourcePayload,
   SynapseInstallerSource,
-  SynapseRuleInstallerSource,
   SynapseSkillInstallerSource,
 } from "../../src/types/installers"
 import {
@@ -24,7 +21,6 @@ import {
   type ContentSkillSourceSecurityDeps,
 } from "./content-skill-source-service"
 import {
-  createInlineRuleSourceIdentity,
   createLocalSkillSourceIdentity,
 } from "./installer-source-identity"
 import { assertSkillRuntimeEnvByteLength } from "./skill-env/file-policy"
@@ -34,11 +30,6 @@ type StoredLocalSkillSource = {
   lastAccessedAt: number
   draft: ContentSkillSourceDraft
   source: SynapseSkillInstallerSource
-}
-
-type StoredInlineRuleSource = {
-  lastAccessedAt: number
-  source: SynapseRuleInstallerSource
 }
 
 type InstallerSourceServiceOptions = {
@@ -53,7 +44,6 @@ function sha256(bytes: Uint8Array): string {
 }
 
 class InstallerSourceService {
-  private readonly inlineRules = new Map<string, StoredInlineRuleSource>()
   private readonly localSkills = new Map<string, StoredLocalSkillSource>()
 
   constructor(private readonly options: InstallerSourceServiceOptions = {}) {}
@@ -66,9 +56,6 @@ class InstallerSourceService {
     const ttlMs = this.options.sourceTtlMs ?? INSTALLER_SOURCE_TTL_MS
     for (const [id, stored] of this.localSkills) {
       if (timestamp - stored.lastAccessedAt >= ttlMs) this.localSkills.delete(id)
-    }
-    for (const [id, stored] of this.inlineRules) {
-      if (timestamp - stored.lastAccessedAt >= ttlMs) this.inlineRules.delete(id)
     }
   }
 
@@ -130,51 +117,6 @@ class InstallerSourceService {
     return source
   }
 
-  async prepareInlineRuleSource(
-    payload: SynapsePrepareInlineRuleSourcePayload,
-  ): Promise<SynapseRuleInstallerSource> {
-    const timestamp = this.now()
-    this.pruneSources(timestamp)
-    const name = normalizeContentNameInput(payload.name)
-    const nameError = validateContentNameInput(name)
-    if (nameError) {
-      throw new Error(nameError)
-    }
-
-    const body = payload.body.trim()
-    if (!body) {
-      throw new Error("Rule 正文不能为空。")
-    }
-
-    const inlineSourceId = randomUUID()
-    const source: SynapseRuleInstallerSource = {
-      kind: "rule",
-      origin: "inline",
-      sourceIdentity: createInlineRuleSourceIdentity(name, body),
-      inlineSourceId,
-      name,
-      title: name,
-      description: "",
-      body,
-    }
-
-    this.inlineRules.set(inlineSourceId, { lastAccessedAt: timestamp, source })
-    return source
-  }
-
-  getInlineRule(inlineSourceId: string): StoredInlineRuleSource {
-    const timestamp = this.now()
-    this.pruneSources(timestamp)
-    const stored = this.inlineRules.get(inlineSourceId)
-    if (!stored) {
-      throw new Error("Rule 安装源不可用。")
-    }
-    stored.lastAccessedAt = timestamp
-    this.inlineRules.delete(inlineSourceId)
-    this.inlineRules.set(inlineSourceId, stored)
-    return stored
-  }
-
   getLocalSkill(localSourceId: string): StoredLocalSkillSource {
     const timestamp = this.now()
     this.pruneSources(timestamp)
@@ -192,19 +134,6 @@ class InstallerSourceService {
     if (source.kind === "skill" && source.localSourceId) {
       this.localSkills.delete(source.localSourceId)
     }
-    if (source.kind === "rule" && source.inlineSourceId) {
-      this.inlineRules.delete(source.inlineSourceId)
-    }
-  }
-
-  async readInlineRule(source: SynapseRuleInstallerSource): Promise<string> {
-    if (source.inlineSourceId) {
-      return this.getInlineRule(source.inlineSourceId).source.body ?? ""
-    }
-    if (source.body?.trim()) {
-      return source.body
-    }
-    throw new Error("Rule 安装源不可用。")
   }
 
   async readLocalSkill(source: SynapseSkillInstallerSource): Promise<SynapseContentDetail<"skill">> {

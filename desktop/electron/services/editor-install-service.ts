@@ -23,12 +23,7 @@ import type {
   SynapseEditorCopyResult,
 } from "../../src/types/editor-copy"
 import type { SynapseEditorInstallStatusResult } from "../../src/types/editor-install-status"
-import {
-  normalizeContentAttachmentPath,
-  SKILL_ENV_EXAMPLE_PATH,
-} from "../../src/lib/content-attachments"
 import { configStore } from "./config-store"
-import { contentService } from "./content-service"
 import { editorAdapterService } from "./editor-adapter-service"
 import { editorInstallStrategyById } from "./definitions/generated/main-registry"
 import { editorInstallStatusService } from "./editor-install-status-service"
@@ -41,7 +36,6 @@ import {
 import type { EditorWriteSecurityDeps } from "./editor-write-security"
 import { installerSourceService } from "./installer-source-service"
 import { SkillEnvSourceService } from "./skill-env/skill-env-source-service"
-import { assertSkillRuntimeEnvByteLength } from "./skill-env/file-policy"
 
 type EditorReadSecurityDeps = {
   actor: ActorIdentity
@@ -358,10 +352,6 @@ export class EditorInstallService {
         source.sourceIdentity,
       )).content
     }
-    if (source.origin === "repository") {
-      if (!source.repositoryContentId) throw new Error("Skill 安装源不可用。")
-      return (await contentService.getSkillDetail(source.repositoryContentId)).content
-    }
     throw new Error("Skill 安装源不可用。")
   }
 
@@ -379,24 +369,6 @@ export class EditorInstallService {
         source.sourceIdentity,
         relativePath,
       )
-    }
-    if (source.origin === "repository") {
-      if (!source.repositoryContentId) throw new Error("Skill 安装源不可用。")
-      const detail = await contentService.getSkillDetail(source.repositoryContentId)
-      if (relativePath === SKILL_ENV_EXAMPLE_PATH) {
-        const normalizedPath = normalizeContentAttachmentPath(relativePath)
-        const attachment = detail.attachments.find((candidate) => (
-          normalizeContentAttachmentPath(candidate.originalName) === normalizedPath
-        ))
-        if (attachment) assertSkillRuntimeEnvByteLength(attachment.size)
-      }
-      const file = await contentService.getAttachmentFile(
-        "skill",
-        source.repositoryContentId,
-        detail.latestHistoryDirname,
-        relativePath,
-      )
-      return file?.kind === "text" ? file.content : null
     }
     throw new Error("Skill 安装源不可用。")
   }

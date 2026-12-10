@@ -20,14 +20,11 @@ import { readClipboardRawFormat } from "../runtime/clipboard/native-reader"
  *   initializeAppIcon()                  -> core.app-icon      (degraded)
  *   initDatabase()                      -> core.database    (degraded)
  *   updateService.initialize()           -> core.update        (degraded)
- *   repositoryStore.watchRepository(*)   -> repo.watch         (degraded)
- *   repositoryMaintenanceService         -> repo.maintenance   (degraded)
- *   pendingPushesService                 -> repo.pending-pushes(degraded)
  *   createTray()                         -> ui.tray            (degraded)
  *
  * Phase 0.1 lands core.config + core.logging here (T1.5).
  * T1.6 adds core.database / core.update / core.app-icon.
- * T1.7 adds repo.* + ui.tray.
+ * T1.7 adds ui.tray.
  */
 
 import { MailService } from "../../app-capabilities/mail/main/service"
@@ -166,10 +163,8 @@ import {
   AgentReferenceActionService,
 } from "../services/agent-reference-action-service"
 import { createAutomationCapabilityDispatcher } from "../capabilities/automation-dispatcher"
-import { createContentCapabilityDispatcher } from "../capabilities/content-dispatcher"
 import { createDriveCapabilityDispatcher } from "../capabilities/drive-dispatcher"
 import { createModelPriceCapabilityDispatcher } from "../capabilities/model-price-dispatcher"
-import { createRepositoryCapabilityDispatcher } from "../capabilities/repository-dispatcher"
 import { createWorkflowDispatcher } from "../capabilities/workflow-dispatcher"
 import { configStore } from "../services/config-store"
 import { createClaudeCodeTerminalSession } from "../modules/agent/claude-code-terminal"
@@ -201,14 +196,8 @@ import {
 import { knowledgeBaseSourceManagerWindowService } from "../services/knowledge-base/source-manager-window-service"
 import { initDatabase, shutdownDatabase } from "../database"
 import { dispatchDatabaseAction } from "../database/dispatcher"
-import { getActiveRepositoryConfig } from "../../src/lib/config"
 import { sanitizeUrl } from "../../src/lib/url-sanitize"
-import { repositoryStore } from "../services/repository-store"
 import { syncTerminalProjectGroupsSafely } from "../services/terminal-project-group-sync"
-import { repositoryMaintenanceService } from "../services/repository-maintenance-service"
-import { repositoryLockManager } from "../services/repository-lock-manager"
-import { pendingPushesService } from "../services/pending-pushes-service"
-import { RepositorySyncCoordinator } from "../services/repository-sync-coordinator"
 import { createTray, destroyTray } from "../services/tray-service"
 import { createAgentRuntimeProjectService, AgentRuntimeService, AGENT_RUNTIME_SERVICE_ID } from "../services/agent-runtime"
 import {
@@ -244,13 +233,7 @@ import { AgentRelayService } from "../services/relay"
 import { AutomationIngressService } from "../services/automation-ingress"
 import { DiagnosticsService } from "../services/diagnostics-service"
 import { DataMaintenanceService } from "../services/data-maintenance-service"
-import { contentService } from "../services/content-service"
-import { contentSubmissionService } from "../services/content-submission-service"
-import { contentWriteTransactionService } from "../services/content-write-transaction-service"
-import { prepareContentIconImageBytes } from "../services/content-icon-image-service"
-import { readSkillDraftFromDirectory } from "../services/content-skill-source-service"
 import { getModelPriceDb } from "../services/model-price"
-import { userIdentityService } from "../services/user-identity-service"
 import { createCloudTableCapabilityDispatcher } from "../../app-capabilities/cloud-tables/main/dispatcher"
 import { createChannelCapabilityDispatcher } from "../../app-capabilities/channels/main/dispatcher"
 import { createStateSyncCapabilityDispatcher } from "../../app-capabilities/state-sync/main/dispatcher"
@@ -363,7 +346,7 @@ import { agentProviderFailureFromResponse } from "../services/workflow/workflow-
 import { WorkflowWindowManager } from "../services/workflow/window-manager"
 import { sanitizeError } from "../services/error-sanitize"
 import type { WorkflowRunResult, WorkflowRunStatus, ValidationError } from "../../src/types/workflow"
-import type { SynapseConfig, SynapseProjectConfig, SynapseRepositoryConfig } from "../../src/types/config"
+import type { SynapseConfig, SynapseProjectConfig } from "../../src/types/config"
 import { SYNAPSE_APP_VERSION } from "../../src/lib/app-version"
 import { agentTimeoutMinsToMs, DEFAULT_AGENT_TIMEOUT_MINS } from "../../workflow-nodes/agent-timeout"
 import { nodeTypeRegistry } from "../../workflow-nodes/registry"
@@ -1403,13 +1386,10 @@ export const coreActionRuntimeDescriptor: ServiceDescriptor<MainActionRegistry> 
           return existing.get<AgentRuntimeService>(AGENT_RUNTIME_SERVICE_ID)
         }
         const config = await configStore.load()
-        const repo = config.repositories.find((r) => r.uuid === projectId)
-        const proj = !repo ? config.global.projects.find((p) => p.id === projectId) : undefined
-        const meta = repo
-          ? { name: repo.name, workspacePath: repo.localPath }
-          : proj
-            ? { name: proj.name, workspacePath: proj.path }
-            : undefined
+        const proj = (config.global?.projects ?? []).find((p) => p.id === projectId)
+        const meta = proj
+          ? { name: proj.name, workspacePath: proj.path }
+          : undefined
         if (!meta) return undefined
         const container = await containers.open(projectId, meta)
         return container.get<AgentRuntimeService>(AGENT_RUNTIME_SERVICE_ID)
@@ -1488,11 +1468,11 @@ export function createRunWorkflowHandler(deps: {
     runAborts.set(runId, ac)
     runStatuses.set(runId, { runId, workflowId: id, status: "running", nodeResults: {}, startedAt, params: effectiveParams, definition: def })
     const appConfig = await configStore.load()
+    const projects = appConfig.global?.projects ?? []
     const defaultProject = def.defaultProjectId
-      ? appConfig.repositories.find((r) => r.uuid === def.defaultProjectId)
+      ? projects.find((p) => p.id === def.defaultProjectId)
       : undefined
-    const activeRepo = defaultProject ?? appConfig.repositories.find((r) => r.uuid === appConfig.activeRepoUuid) ?? appConfig.repositories[0]
-    const projectId = activeRepo?.uuid
+    const projectId = defaultProject?.id ?? projects[0]?.id
     const attribution = buildWorkflowRunAttribution(options ?? {})
     const completion = workflowEngine.run(def, effectiveParams, runId, (event) => {
       const current = runStatuses.get(runId) ?? { runId, workflowId: id, status: "running" as const, nodeResults: {}, startedAt }
@@ -1829,33 +1809,8 @@ export const coreDatabaseDescriptor: ServiceDescriptor<CoreDatabaseService> = {
       auditSink,
       loadValidationOptions: () => loadWorkflowValidationOptions(workflowService),
     })
-    const contentDispatcher = createContentCapabilityDispatcher({
-      contentReader: contentService,
-      contentWriter: contentSubmissionService,
-      eventBus,
-      prepareIconImageBytes: prepareContentIconImageBytes,
-      readSkillDraftFromDirectory,
-      resolveCurrentIdentity: async () => {
-        const config = await configStore.load()
-        const repository = getActiveRepositoryConfig(config)
-        if (!repository) {
-          throw new Error("当前还没有选中的本地目录。")
-        }
-        return userIdentityService.requireReadyRepoProfile(repository.uuid)
-      },
-      security: {
-        actor: { kind: "user", id: "synapse-mcp", display: "Synapse MCP" },
-        auditSink,
-        permissionGuard,
-      },
-    })
     const modelPriceDispatcher = createModelPriceCapabilityDispatcher({
       getDb: () => getModelPriceDb(app.getPath("userData")),
-      permissionGuard,
-      auditSink,
-    })
-    const repositoryDispatcher = createRepositoryCapabilityDispatcher({
-      loadConfig: () => configStore.load(),
       permissionGuard,
       auditSink,
     })
@@ -1973,7 +1928,6 @@ export const coreDatabaseDescriptor: ServiceDescriptor<CoreDatabaseService> = {
         return appDispatcher.dispatch(action, params, context)
       },
       automationDispatch: (action, params, context) => automationDispatcher.dispatch(action, params, context),
-      contentDispatch: (action, params, context) => contentDispatcher.dispatch(action, params, context),
       driveDispatch: (action, params, context) => driveDispatcher.dispatch(action, params, context),
       mailDispatch: (action, params, context) => mailDispatcher.dispatch(action, params, context),
       mailInternalDispatch: (action, params, context) => mailInternalDispatcher.dispatch(action, params, context),
@@ -1983,7 +1937,6 @@ export const coreDatabaseDescriptor: ServiceDescriptor<CoreDatabaseService> = {
       channelsDispatch: channelsDispatcher.dispatch,
       stateSyncDispatch: stateSyncDispatcher.dispatch,
       modelPriceDispatch: (action, params, context) => modelPriceDispatcher.dispatch(action, params, context),
-      repositoryDispatch: (action, params, context) => repositoryDispatcher.dispatch(action, params, context),
       databaseDispatch: (action, params, context) => dispatchDatabaseAction(
         action,
         params,
@@ -2053,124 +2006,6 @@ export const coreUpdateDescriptor: ServiceDescriptor<typeof updateService> = {
     updateService.initialize()
     updateService.startInstallRecoveryInBackground()
     return updateService
-  },
-}
-
-/**
- * repo.watch — sets up filesystem watchers for every configured repository,
- * mirroring `main.ts:213 repositoryStore.watchRepository(repository)` for each
- * configured entry. Status: degraded — a watch failure for one repo must not
- * tank startup.
- *
- * stop(): unwatchAll().
- */
-export const repoWatchDescriptor: ServiceDescriptor<typeof repositoryStore> = {
-  id: "repo.watch",
-  startupPhase: "background",
-  criticality: "degraded",
-  dependsOn: ["core.config", "core.event-bus"],
-  async create(ctx) {
-    const config = await configStore.load()
-    const eventBus = ctx.registry.get<EventBus>("core.event-bus")
-
-    for (const repository of config.repositories) {
-      repositoryStore.watchRepository(repository)
-      try {
-        const state = await repositoryStore.getRepositoryState(repository)
-        if (state.isGitRepository && state.gitRootPath) {
-          await contentWriteTransactionService.recover(repository.uuid, state.gitRootPath)
-        }
-      } catch (error) {
-        ctx.logger.warn("Content transaction startup recovery failed.", {
-          error,
-          repositoryUuid: repository.uuid,
-        })
-      }
-    }
-
-    repositoryStore.onRepositoryDisappeared((repositoryUuid) => {
-      eventBus.emit({
-        domain: "repository",
-        type: "repository.updated",
-        payload: {
-          repositoryUuid,
-          operation: "disappeared",
-          completedAt: new Date().toISOString(),
-          message: "仓库目录已不存在",
-        },
-        timestamp: new Date().toISOString(),
-      })
-    })
-
-    return repositoryStore
-  },
-  stop() {
-    repositoryStore.unwatchAll()
-  },
-}
-
-/**
- * repo.maintenance — runs scheduled-due maintenance for each configured repo
- * at startup. It also depends on pending-push storage so scheduled Git work
- * enters the same per-repository queue as content saves and sync. Status:
- * degraded.
- *
- * IMPORTANT: maintenance runs `git fetch` per repo, which can hang for many
- * seconds on slow networks. The original main.ts:209 used
- * `void (async () => {...})()` to fire-and-forget so the main window could
- * appear immediately. We preserve that exact behaviour here: the descriptor
- * itself returns synchronously, and the actual maintenance work is launched
- * in the background. Errors are logged via ctx.logger.warn() and do NOT
- * surface as a startAll() failure.
- */
-export const repoMaintenanceDescriptor: ServiceDescriptor<typeof repositoryMaintenanceService> = {
-  id: "repo.maintenance",
-  startupPhase: "background",
-  criticality: "degraded",
-  dependsOn: ["repo.watch", "repo.pending-pushes"],
-  create(ctx) {
-    void (async () => {
-      try {
-        const config = await configStore.load()
-        for (const repository of config.repositories) {
-          try {
-            await repositoryMaintenanceService.runScheduledMaintenanceIfDue(repository)
-          } catch (error) {
-            ctx.logger.warn("Scheduled repository maintenance failed.", {
-              error,
-              repositoryUuid: repository.uuid,
-            })
-          }
-        }
-      } catch (error) {
-        ctx.logger.error("Repository maintenance scheduler failed.", { error })
-      }
-    })()
-    return repositoryMaintenanceService
-  },
-}
-
-/**
- * repo.pending-pushes — exposes the pending-pushes service to the registry.
- * The service itself is stateless (queries SQLite per call); this descriptor
- * is mostly a registration record so other services / IPC modules can depend
- * on it via `registry.get("repo.pending-pushes")`.
- */
-export const repoPendingPushesDescriptor: ServiceDescriptor<typeof pendingPushesService> = {
-  id: "repo.pending-pushes",
-  criticality: "degraded",
-  dependsOn: ["core.database"],
-  create: () => pendingPushesService,
-}
-
-export const repoSyncCoordinatorDescriptor: ServiceDescriptor<RepositorySyncCoordinator> = {
-  id: "repo.sync-coordinator",
-  criticality: "degraded",
-  dependsOn: ["core.event-bus", "repo.pending-pushes"],
-  create(ctx) {
-    return new RepositorySyncCoordinator({
-      eventBus: ctx.registry.get<EventBus>("core.event-bus"),
-    })
   },
 }
 
@@ -2343,7 +2178,7 @@ export const coreAgentConversationControlDescriptor: ServiceDescriptor<AgentConv
   create(ctx) {
     const containers = ctx.registry.get<ProjectContainerRegistry>("core.project-containers")
     return new AgentConversationControlService({
-      listProjects: async () => (await configStore.load()).global.projects.map(({ id, name }) => ({ id, name })),
+      listProjects: async () => ((await configStore.load()).global?.projects ?? []).map(({ id, name }) => ({ id, name })),
       listProviders: () => ctx.registry.get<ProviderService>(PROVIDER_SERVICE_ID).listAllProviders(),
       readDefaultProviderModel: async () => (await configStore.load()).agent?.defaultProviderModel ?? null,
       createConversation: (input) => createLocalAgentConversation(
@@ -2704,7 +2539,7 @@ export const coreExecutionIsolationDescriptor: ServiceDescriptor<ExecutionIsolat
 
 async function listConfiguredProjects() {
   const config = await configStore.load()
-  return config.global.projects.map((project) => ({
+  return (config.global?.projects ?? []).map((project) => ({
     projectId: project.id,
     name: project.name,
     workspacePath: resolveKnowledgeBaseAwareProjectWorkspacePath(project, {
@@ -2918,11 +2753,8 @@ export const coreAutomationDescriptor: ServiceDescriptor<AutomationService> = {
       defaultCwd,
       resolveProjectWorkspacePath: async (projectId) => {
         const config = await configStore.load()
-        const repo = config.repositories.find((candidate) => candidate.uuid === projectId)
-        const project = !repo
-          ? config.global.projects.find((candidate) => candidate.id === projectId)
-          : undefined
-        return resolveWorkflowProjectWorkspacePath(config, repo, project)
+        const project = (config.global?.projects ?? []).find((candidate) => candidate.id === projectId)
+        return resolveWorkflowProjectWorkspacePath(config, project)
       },
     })
     return new AutomationService({
@@ -2989,14 +2821,38 @@ export const gitCommandRunnerDescriptor: ServiceDescriptor<GitClientCommandRunne
   },
 }
 
+function createKeyedLock() {
+  const queues = new Map<string, Promise<void>>()
+  return async (key: string, _operation: string): Promise<() => void> => {
+    const previous = queues.get(key) ?? Promise.resolve()
+    let release!: () => void
+    const current = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const chained = previous.then(() => current)
+    queues.set(key, chained)
+    await previous
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      release()
+      if (queues.get(key) === chained) {
+        queues.delete(key)
+      }
+    }
+  }
+}
+
 export const gitOperationCoordinatorDescriptor: ServiceDescriptor<GitOperationCoordinator> = {
   id: "git.operation-coordinator",
   criticality: "degraded",
   dependsOn: ["core.event-bus"],
   create(ctx) {
     const eventBus = ctx.registry.get<EventBus>("core.event-bus")
+    const acquireLock = createKeyedLock()
     return createGitOperationCoordinator({
-      acquireLock: (key, operation) => repositoryLockManager.acquire(key, operation),
+      acquireLock,
       onStateChanged: (state) => eventBus.emit({
         domain: "git",
         type: "operation.changed",
@@ -3240,9 +3096,6 @@ export const coreWorkflowServiceDescriptor: ServiceDescriptor<WorkflowService> =
       configuredProjectIds: configuredWorkflowProjectIdsFromConfig(await configStore.load()),
     }), ctx.registry.get<WorkflowParamPresetService>("core.workflow.param-presets"), {
       dataRootPath,
-      listLegacyRepositoryPaths: async () => (
-        (await configStore.load()).repositories.map((repository) => repository.localPath)
-      ),
     })
   },
   start(service) { return service.initialize() },
@@ -3329,10 +3182,8 @@ export const coreWorkflowRunStatusesDescriptor: ServiceDescriptor<Map<string, Wo
 
 function resolveWorkflowProjectWorkspacePath(
   config: Pick<SynapseConfig, "global">,
-  repo: SynapseRepositoryConfig | undefined,
   project: SynapseProjectConfig | undefined,
 ): string | null {
-  if (repo) return repo.localPath
   if (!project) return null
   return resolveKnowledgeBaseAwareProjectWorkspacePath(project, {
     storage: config.global.knowledgeBaseStorage,
@@ -3361,9 +3212,8 @@ export const coreWorkflowEngineDescriptor: ServiceDescriptor<WorkflowEngine> = {
     const engineLogger = createMainLogger("service.workflow.engine.agent-deps")
     const loadWorkflowProject = async (projectId: string) => {
       const config = await configStore.load()
-      const repo = config.repositories.find((r) => r.uuid === projectId)
-      const proj = !repo ? config.global.projects.find((p) => p.id === projectId) : undefined
-      return { config, repo, proj }
+      const proj = (config.global?.projects ?? []).find((p) => p.id === projectId)
+      return { config, proj }
     }
     const sendToAgent: import("../../workflow-nodes/types").AgentSendDeps["sendToAgent"] = async ({
       providerId,
@@ -3384,22 +3234,20 @@ export const coreWorkflowEngineDescriptor: ServiceDescriptor<WorkflowEngine> = {
         if (!projectId) {
           throw new Error("Workflow prompt project is required")
         }
-        const { config, repo, proj } = await loadWorkflowProject(projectId)
-        if (!repo && !proj) {
+        const { config, proj } = await loadWorkflowProject(projectId)
+        if (!proj) {
           throw new Error("Workflow prompt project was not found")
         }
-        if (proj) {
-          try {
-            assertKnowledgeBaseStorageMigrationInactive(<T>(serviceId: string) => registry.get<T>(serviceId), proj)
-          } catch (error) {
-            if (error instanceof Error && error.message === KNOWLEDGE_BASE_MIGRATION_ACTIVE_ERROR) {
-              return { status: "failed", response: "", error: KNOWLEDGE_BASE_MIGRATION_ACTIVE_ERROR, durationMs: 0 }
-            }
-            throw error
+        try {
+          assertKnowledgeBaseStorageMigrationInactive(<T>(serviceId: string) => registry.get<T>(serviceId), proj)
+        } catch (error) {
+          if (error instanceof Error && error.message === KNOWLEDGE_BASE_MIGRATION_ACTIVE_ERROR) {
+            return { status: "failed", response: "", error: KNOWLEDGE_BASE_MIGRATION_ACTIVE_ERROR, durationMs: 0 }
           }
+          throw error
         }
-        const effectiveProjectId = repo?.uuid ?? proj?.id ?? projectId
-        const workspacePath = resolveWorkflowProjectWorkspacePath(config, repo, proj) ?? os.homedir()
+        const effectiveProjectId = proj.id
+        const workspacePath = resolveWorkflowProjectWorkspacePath(config, proj) ?? os.homedir()
         const containers = registry.get<ProjectContainerRegistry>("core.project-containers")
         const container = await containers.open(effectiveProjectId, {
           name: "",
@@ -3472,8 +3320,8 @@ export const coreWorkflowEngineDescriptor: ServiceDescriptor<WorkflowEngine> = {
       permissionGuard,
       auditSink,
       resolveProjectWorkspacePath: async (projectId) => {
-        const { config, repo, proj } = await loadWorkflowProject(projectId)
-        return resolveWorkflowProjectWorkspacePath(config, repo, proj)
+        const { config, proj } = await loadWorkflowProject(projectId)
+        return resolveWorkflowProjectWorkspacePath(config, proj)
       },
       resolveService: <T>(serviceId: string) => registry.get<T>(serviceId),
       workflowCall: {

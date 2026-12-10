@@ -1,10 +1,7 @@
 import { z } from "zod"
 
-import type { EventBus } from "../../../electron/runtime/event-bus"
 import type { IpcHandlerContext, IpcModule } from "../../../electron/runtime/ipc/types"
 import type { AuditSink, PermissionGuard } from "../../../electron/runtime/security"
-import { notifyInstallStatusChanged } from "../../../electron/modules/install-status-events"
-import { createMainLogger } from "../../../electron/services/log-store"
 import {
   skillUninstallBatchResultSchema,
   skillUninstallCancelRequestSchema,
@@ -25,8 +22,6 @@ import {
   type SkillUninstallerSecurity,
   type SkillUninstallerService,
 } from "./service"
-
-const logger = createMainLogger("ipc.skill-uninstaller")
 
 function securityFrom(ctx: IpcHandlerContext): SkillUninstallerSecurity {
   return {
@@ -113,17 +108,8 @@ export function createSkillUninstallerIpcModule(
           activeUninstalls.get(request.operationId)?.abort("superseded")
           const controller = new AbortController()
           activeUninstalls.set(request.operationId, controller)
-          const eventBus = ctx.resolve<EventBus>("core.event-bus")
           try {
-            return await service.uninstall(request.targets, securityFrom(ctx), {
-              onTrashedContentId: async (contentId) => {
-                const refreshed = await notifyInstallStatusChanged(eventBus, contentId, {
-                  logger,
-                  warningMessage: "Failed to refresh install status after Skill uninstall.",
-                })
-                if (refreshed === false) throw new Error("Install status refresh failed.")
-              },
-            }, controller.signal)
+            return await service.uninstall(request.targets, securityFrom(ctx), undefined, controller.signal)
           } finally {
             if (activeUninstalls.get(request.operationId) === controller) {
               activeUninstalls.delete(request.operationId)

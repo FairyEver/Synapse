@@ -7,7 +7,6 @@ const OPEN_SETTINGS_TAB_EVENT = "synapse:app:open_settings_tab:operation"
 const OPEN_SETTINGS_ACCOUNT_EVENT = "synapse:app:open_settings_account:operation"
 const OPEN_SETTINGS_ABOUT_EVENT = "synapse:app:open_settings_about:operation"
 const OPEN_SETTINGS_DOCK_EVENT = "synapse:app:open_settings_dock:operation"
-const OPEN_SETTINGS_STORAGE_EVENT = "synapse:app:open_settings_storage:operation"
 const APP_TAB_CHANGED_EVENT = "synapse:app:app_tab_changed:operation"
 const WATCH_NEXT_AGENT_SESSION_EVENT = "synapse:app:watch_next_agent_session:operation"
 const CANCEL_WATCH_NEXT_AGENT_SESSION_EVENT = "synapse:app:cancel_watch_next_agent_session:operation"
@@ -17,7 +16,7 @@ type WatchNextAgentSessionPayload = {
   platform?: string
   sessionKeyPrefix?: string
 }
-type RequestedSettingsCategory = "account" | "repositories" | "about" | "dock"
+type RequestedSettingsCategory = "account" | "about" | "dock"
 let currentAppId = "agent"
 let requestedSettingsCategory: RequestedSettingsCategory | null = null
 
@@ -93,24 +92,6 @@ function subscribeOpenSettingsDock(listener: () => void): () => void {
 
   return () => {
     window.removeEventListener(OPEN_SETTINGS_DOCK_EVENT, handleEvent)
-  }
-}
-
-function requestOpenSettingsStorage(): void {
-  requestedSettingsCategory = "repositories"
-  requestOpenSettingsTab()
-  window.dispatchEvent(new CustomEvent(OPEN_SETTINGS_STORAGE_EVENT))
-}
-
-function subscribeOpenSettingsStorage(listener: () => void): () => void {
-  const handleEvent = () => {
-    listener()
-  }
-
-  window.addEventListener(OPEN_SETTINGS_STORAGE_EVENT, handleEvent)
-
-  return () => {
-    window.removeEventListener(OPEN_SETTINGS_STORAGE_EVENT, handleEvent)
   }
 }
 
@@ -206,7 +187,6 @@ export {
   requestOpenSettingsAccount,
   requestOpenSettingsAbout,
   requestOpenSettingsDock,
-  requestOpenSettingsStorage,
   requestOpenSettingsTab,
   requestWatchNextAgentSession,
   subscribeActiveAppTab,
@@ -215,7 +195,6 @@ export {
   subscribeOpenSettingsAccount,
   subscribeOpenSettingsAbout,
   subscribeOpenSettingsDock,
-  subscribeOpenSettingsStorage,
   subscribeOpenSettingsTab,
   subscribeWatchNextAgentSession,
 }

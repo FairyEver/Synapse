@@ -4,7 +4,6 @@ import { toast } from "sonner"
 import { useAppConfig } from "@/app-shell/config"
 import { createRendererLogger } from "@/app-shell/logging"
 import type { OpenAgentSessionPayload } from "@/app-shell/navigation"
-import { useActiveRepository } from "@/app-shell/use-repository-manager"
 import { SidebarContentLayout } from "@/components/sidebar-content-layout"
 import { agentDefinitions } from "@/definitions/generated/renderer-registry"
 import {
@@ -12,7 +11,6 @@ import {
   isDefaultAgentWorkspaceProjectId,
 } from "@/lib/default-agent-workspace"
 import { requireSynapseBridge } from "@/lib/electron-bridge"
-import { getRendererPlatform } from "@/lib/runtime-platform"
 import type {
   SynapseAgentDisplayProfile,
   SynapseAgentPublishedCommand,
@@ -59,12 +57,10 @@ type AgentModuleProps = {
 }
 
 function AgentModule({ pendingAgentSession, onPendingAgentSessionConsumed }: AgentModuleProps) {
-  const activeRepository = useActiveRepository()
   const { config } = useAppConfig()
-  const platform = getRendererPlatform()
   const projectScope = useMemo(() =>
-    resolveAgentProjectScope(activeRepository, config.global.projects, platform),
-  [activeRepository, config.global.projects, platform])
+    resolveAgentProjectScope(config.global.projects),
+  [config.global.projects])
   const [sourceFilter, setSourceFilter] = useState<ConversationSourceFilter>("user")
   const chat = useAgentChat(projectScope)
   const detachedConversations = useDetachedAgentConversations()

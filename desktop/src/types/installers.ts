@@ -7,13 +7,11 @@ import type {
 } from "./editor"
 
 export type SynapseInstallerOrigin =
-  | "repository"
   | "prepared"
   | "skill-hub"
   | "local-directory"
-  | "inline"
 
-export type SynapseInstallerKind = Extract<SynapseContentType, "skill" | "rule">
+export type SynapseInstallerKind = Extract<SynapseContentType, "skill">
 
 export type SynapseInstallerSourceBase = {
   kind: SynapseInstallerKind
@@ -32,7 +30,6 @@ export type SynapseSkillInstallerSource = SynapseInstallerSourceBase & {
   localSourceId?: string
   mainContent?: string
   preparedSourceId?: string
-  repositoryContentId?: string
 }
 
 export type SynapseSkillEnvDeclaration = {
@@ -45,25 +42,10 @@ export type SynapseSkillEnvInspectionResult = {
   legacyPlaceholders: string[]
 }
 
-export type SynapseRuleInstallerSource = SynapseInstallerSourceBase & {
-  kind: "rule"
-  body?: string
-  inlineSourceId?: string
-  preparedSourceId?: string
-  repositoryContentId?: string
-}
-
-export type SynapseInstallerSource =
-  | SynapseSkillInstallerSource
-  | SynapseRuleInstallerSource
+export type SynapseInstallerSource = SynapseSkillInstallerSource
 
 export type SynapsePrepareLocalSkillSourcePayload = {
   sourceDirectoryPath: string
-}
-
-export type SynapsePrepareInlineRuleSourcePayload = {
-  body: string
-  name: string
 }
 
 export type SynapseInstallSourceMode = "install" | "reinstall" | "update"

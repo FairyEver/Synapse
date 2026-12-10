@@ -72,18 +72,13 @@ describe("agentIpcModule", () => {
     electronMock.clipboard.read.mockReset()
     electronMock.clipboard.read.mockResolvedValue([])
     vi.mocked(configStore.load).mockResolvedValue({
-      repositories: [{
-        uuid: "project-1",
-        name: "Project One",
-        localPath: "/repo",
-        contentDirs: {},
-      }],
       global: {
         themeMode: "system",
-        projects: [],
-        favorites: { rule: [], skill: [], prompt: [] },
-        recentlyViewed: { rule: [], skill: [], prompt: [] },
-        contentSortOrder: "modified-desc",
+        projects: [{
+          id: "project-1",
+          name: "Project One",
+          path: "/repo",
+        }],
       },
       agent: {
         defaultPermissionMode: "default",
@@ -2238,18 +2233,13 @@ describe("agentIpcModule", () => {
 
   it("uses global default permission mode when create-session mode is omitted", async () => {
     vi.mocked(configStore.load).mockResolvedValue({
-      repositories: [{
-        uuid: "project-1",
-        name: "Project One",
-        localPath: "/repo",
-        contentDirs: {},
-      }],
       global: {
         themeMode: "system",
-        projects: [],
-        favorites: { rule: [], skill: [], prompt: [] },
-        recentlyViewed: { rule: [], skill: [], prompt: [] },
-        contentSortOrder: "modified-desc",
+        projects: [{
+          id: "project-1",
+          name: "Project One",
+          path: "/repo",
+        }],
       },
       agent: {
         defaultPermissionMode: "plan",
@@ -2279,18 +2269,13 @@ describe("agentIpcModule", () => {
 
   it("lets explicit create-session mode override the global default permission mode", async () => {
     vi.mocked(configStore.load).mockResolvedValue({
-      repositories: [{
-        uuid: "project-1",
-        name: "Project One",
-        localPath: "/repo",
-        contentDirs: {},
-      }],
       global: {
         themeMode: "system",
-        projects: [],
-        favorites: { rule: [], skill: [], prompt: [] },
-        recentlyViewed: { rule: [], skill: [], prompt: [] },
-        contentSortOrder: "modified-desc",
+        projects: [{
+          id: "project-1",
+          name: "Project One",
+          path: "/repo",
+        }],
       },
       agent: {
         defaultPermissionMode: "bypassPermissions",

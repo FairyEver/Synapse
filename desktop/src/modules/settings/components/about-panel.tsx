@@ -86,12 +86,7 @@ function getDownloadDetails(updateState: SynapseAppUpdateState): string | null {
   return parts.length > 0 ? parts.join(" · ") : null
 }
 
-type AboutPanelProps = {
-  isAdminMode: boolean
-  onAdminModeChange: (enabled: boolean) => void
-}
-
-function AboutPanel({ isAdminMode, onAdminModeChange }: AboutPanelProps) {
+function AboutPanel() {
   const [installCountdown, setInstallCountdown] = useState<number | null>(null)
   const [isRestarting, setIsRestarting] = useState(false)
   const countdownIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
@@ -199,14 +194,8 @@ function AboutPanel({ isAdminMode, onAdminModeChange }: AboutPanelProps) {
   ])
 
   const cheatCodeContext = useMemo<CheatCodeContext>(
-    () => ({
-      enableRepositoryMaintenance: () => {
-        if (!isAdminMode) {
-          onAdminModeChange(true)
-        }
-      },
-    }),
-    [isAdminMode, onAdminModeChange],
+    () => ({}),
+    [],
   )
   const cheatCodeStateStore = useMemo<CheatCodeStateStore | undefined>(
     () => window.synapse?.cheatCodes,
@@ -471,7 +460,7 @@ function AboutPanel({ isAdminMode, onAdminModeChange }: AboutPanelProps) {
   )
 }
 
-export { AboutPanel, type AboutPanelProps }
+export { AboutPanel }
 
 function isOfficialMacInstallerUrl(value: string, targetVersion: string): boolean {
   try {

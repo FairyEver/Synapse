@@ -6,7 +6,6 @@ import { app } from "electron"
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { CONFIG_BACKUP_IMPORT_MAX_BYTES } from "../../config"
-import { CONTENT_TYPE_DEFINITIONS } from "../../src/config/content-types"
 import { DEFAULT_AGENT_GLOBAL_CONFIG, DEFAULT_KNOWLEDGE_BASE_STORAGE } from "../../src/constants/defaults"
 import {
   DEFAULT_DOCK_APP_IDS,
@@ -21,37 +20,26 @@ import type {
   SynapseConfigBackupImportResult,
 } from "../../src/types/backup"
 import type { DataRepository } from "../runtime/data-repo"
-import { SYNAPSE_CONTENT_SORT_OPTIONS, SYNAPSE_THEME_MODE_OPTIONS } from "../../src/types/config"
+import { SYNAPSE_THEME_MODE_OPTIONS } from "../../src/types/config"
 import type {
   SynapseAgentGlobalConfig,
   SynapseConfig,
-  SynapseFavorites,
   SynapseKnowledgeBaseStorageConfig,
   SynapseProjectCapabilities,
   SynapseQuickInput,
-  SynapseRecentlyViewed,
   SynapseVariable,
 } from "../../src/types/config"
 import { SYNAPSE_AGENT_PERMISSION_MODES } from "../../src/types/agent"
 import { MODEL_TIERS } from "../../src/types/provider-model"
 import type { ModelTier } from "../../src/types/provider-model"
-import type { SynapseContentType } from "../../src/types/content"
 import { configStore } from "./config-store"
 import { createMainLogger } from "./log-store"
-import { normalizeUserId, userIdentityService } from "./user-identity-service"
 
 const BACKUP_SCHEMA_VERSION = 1 as const
 const logger = createMainLogger("service.config-backup")
 let dataRepositoryForBackup: Pick<DataRepository, "exportAll" | "importAll"> | null = null
-type LegacyBackupRepositoryConfig = SynapseConfigBackup["config"]["repositories"][number] & {
-  variables?: unknown
-}
-type BackupConfigWithLegacyVariables = Omit<SynapseConfigBackup["config"], "repositories"> & {
-  repositories: LegacyBackupRepositoryConfig[]
-}
 export type ConfigBackupPreparedImport = {
   readonly filePath: string
-  readonly identity: SynapseConfigBackup["identity"]
   readonly dataRepository?: SynapseDataRepositoryBackupPayload
   readonly previousConfig: SynapseConfig
   readonly nextConfig: SynapseConfigBackup["config"]
@@ -365,82 +353,6 @@ function variableKey(variable: SynapseVariable): string {
   return variable.name.toLowerCase()
 }
 
-function sanitizeVariableNamePart(value: string): string {
-  const sanitized = value.trim().replace(/[^A-Za-z0-9_]+/g, "_").replace(/^_+|_+$/g, "")
-  return sanitized.length > 0 ? sanitized : "Repository"
-}
-
-function appendLegacyVariableSource(variable: SynapseVariable, repositoryName: string): SynapseVariable {
-  const sourceDescription = `来源：${repositoryName}`
-  return {
-    ...variable,
-    description: variable.description
-      ? `${variable.description}；${sourceDescription}`
-      : sourceDescription,
-  }
-}
-
-function uniqueLegacyVariableName(baseName: string, repositoryName: string, usedNames: Set<string>): string {
-  const prefix = `${baseName}__${sanitizeVariableNamePart(repositoryName)}`
-  let candidate = prefix
-  let index = 2
-
-  while (usedNames.has(candidate.toLowerCase())) {
-    candidate = `${prefix}_${index}`
-    index += 1
-  }
-
-  return candidate
-}
-
-function normalizeLegacyRepositoryVariables(rawValue: unknown): SynapseVariable[] {
-  const ignoredErrors: string[] = []
-  return validateVariables(rawValue, "config.repositories.variables", ignoredErrors) ?? []
-}
-
-function mergeBackupVariables(config: BackupConfigWithLegacyVariables): SynapseConfigBackup["config"] {
-  const repositories = config.repositories.map(({ variables: _variables, ...repository }) => repository)
-  const result = [...config.global.variables]
-  const usedNames = new Set(result.map(variableKey))
-  const orderedRepositories = [
-    ...config.repositories.filter((repository) => repository.uuid === config.activeRepoUuid),
-    ...config.repositories.filter((repository) => repository.uuid !== config.activeRepoUuid),
-  ]
-
-  for (const repository of orderedRepositories) {
-    const legacyVariables = normalizeLegacyRepositoryVariables(repository.variables)
-
-    for (const variable of legacyVariables) {
-      const existing = result.find((item) => variableKey(item) === variableKey(variable))
-      if (!existing) {
-        result.push(variable)
-        usedNames.add(variableKey(variable))
-        continue
-      }
-
-      if (existing.value === variable.value) {
-        continue
-      }
-
-      const renamed = appendLegacyVariableSource({
-        ...variable,
-        name: uniqueLegacyVariableName(variable.name, repository.name, usedNames),
-      }, repository.name)
-      result.push(renamed)
-      usedNames.add(variableKey(renamed))
-    }
-  }
-
-  return {
-    ...config,
-    repositories,
-    global: {
-      ...config.global,
-      variables: result,
-    },
-  }
-}
-
 function mergeLocalMachineConfig(
   importedConfig: SynapseConfigBackup["config"],
   currentConfig: SynapseConfig,
@@ -472,133 +384,6 @@ function mergeLocalVariableValues(
 
     return variable
   })
-}
-
-function validateRepository(
-  rawValue: unknown,
-  index: number,
-  errors: string[],
-): LegacyBackupRepositoryConfig | null {
-  const itemPath = `config.repositories[${index}]`
-
-  if (!isRecord(rawValue)) {
-    errors.push(`${itemPath} 不是对象。`)
-    return null
-  }
-
-  const uuid = readRequiredField(rawValue, "uuid", itemPath, errors)
-  const name = readRequiredField(rawValue, "name", itemPath, errors)
-  const localPath = readRequiredField(rawValue, "localPath", itemPath, errors)
-  const rawContentDirs = rawValue.contentDirs
-  const rulesDir = rawValue.rulesDir
-  const skillsDir = rawValue.skillsDir
-
-  if (!isNonEmptyString(uuid)) {
-    errors.push(`${itemPath}.uuid 必须是非空字符串。`)
-  }
-
-  if (!isNonEmptyString(name)) {
-    errors.push(`${itemPath}.name 必须是非空字符串。`)
-  }
-
-  if (!isNonEmptyString(localPath)) {
-    errors.push(`${itemPath}.localPath 必须是非空字符串。`)
-  }
-
-  if (rawContentDirs !== undefined && !isRecord(rawContentDirs)) {
-    errors.push(`${itemPath}.contentDirs 必须是对象。`)
-  }
-
-  if (rulesDir !== undefined && !isNonEmptyString(rulesDir)) {
-    errors.push(`${itemPath}.rulesDir 必须是非空字符串。`)
-  }
-
-  if (skillsDir !== undefined && !isNonEmptyString(skillsDir)) {
-    errors.push(`${itemPath}.skillsDir 必须是非空字符串。`)
-  }
-
-  if (
-    !isNonEmptyString(uuid)
-    || !isNonEmptyString(name)
-    || !isNonEmptyString(localPath)
-  ) {
-    return null
-  }
-
-  const contentDirs = Object.fromEntries(
-    CONTENT_TYPE_DEFINITIONS.map((definition) => {
-      const fromMap = isRecord(rawContentDirs) ? rawContentDirs[definition.id] : undefined
-      const legacyKey = definition.repositoryDir.legacyConfigKey
-      const legacyValue = legacyKey ? rawValue[legacyKey] : undefined
-      const resolvedValue = isNonEmptyString(fromMap)
-        ? fromMap.trim()
-        : isNonEmptyString(legacyValue)
-          ? legacyValue.trim()
-          : definition.repositoryDir.defaultDirectoryName
-
-      if (fromMap !== undefined && !isNonEmptyString(fromMap)) {
-        errors.push(`${itemPath}.contentDirs.${definition.id} 必须是非空字符串。`)
-      }
-
-      if (legacyValue !== undefined && !isNonEmptyString(legacyValue)) {
-        errors.push(`${itemPath}.${legacyKey} 必须是非空字符串。`)
-      }
-
-      return [definition.id, resolvedValue]
-    }),
-  ) as Partial<Record<SynapseContentType, string>>
-
-  return {
-    uuid: uuid.trim(),
-    name: name.trim(),
-    localPath: localPath.trim(),
-    contentDirs,
-    ...(isNonEmptyString(rulesDir) ? { rulesDir: rulesDir.trim() } : undefined),
-    ...(isNonEmptyString(skillsDir) ? { skillsDir: skillsDir.trim() } : undefined),
-    ...(rawValue.variables !== undefined ? { variables: rawValue.variables } : undefined),
-  }
-}
-
-function validateStringList(rawValue: unknown, itemPath: string, errors: string[]): string[] {
-  if (rawValue === undefined) {
-    return []
-  }
-
-  if (!Array.isArray(rawValue)) {
-    errors.push(`${itemPath} 必须是数组。`)
-    return []
-  }
-
-  const values: string[] = []
-  rawValue.forEach((item, index) => {
-    if (!isNonEmptyString(item)) {
-      errors.push(`${itemPath}[${index}] 必须是非空字符串。`)
-      return
-    }
-    values.push(item.trim())
-  })
-  return values
-}
-
-function validateContentLists(
-  rawValue: unknown,
-  itemPath: string,
-  errors: string[],
-): SynapseFavorites & SynapseRecentlyViewed {
-  if (rawValue === undefined) {
-    return { rule: [], skill: [], prompt: [] }
-  }
-
-  if (!isRecord(rawValue)) {
-    errors.push(`${itemPath} 必须是对象。`)
-    return { rule: [], skill: [], prompt: [] }
-  }
-
-  return {
-    rule: validateStringList(rawValue.rule, `${itemPath}.rule`, errors),
-    skill: validateStringList(rawValue.skill, `${itemPath}.skill`, errors),
-    prompt: validateStringList(rawValue.prompt, `${itemPath}.prompt`, errors),
-  }
 }
 
 function validateQuickInputs(rawValue: unknown, errors: string[]): SynapseQuickInput[] {
@@ -758,46 +543,15 @@ function validateRecentSlashSkills(rawValue: unknown, errors: string[]): string[
 function validateConfig(
   rawValue: unknown,
   errors: string[],
-): BackupConfigWithLegacyVariables | null {
+): SynapseConfigBackup["config"] | null {
   rawValue = migrateInternalMailConfig(rawValue)
   if (!isRecord(rawValue)) {
     errors.push("config 不是对象。")
     return null
   }
 
-  const activeRepoUuid = readRequiredField(rawValue, "activeRepoUuid", "config", errors)
-  const repositories = readRequiredField(rawValue, "repositories", "config", errors)
   const global = readRequiredField(rawValue, "global", "config", errors)
   const normalizedAgent = validateAgentConfig(rawValue.agent, errors)
-
-  if (activeRepoUuid !== null && activeRepoUuid !== undefined && !isNonEmptyString(activeRepoUuid)) {
-    errors.push("config.activeRepoUuid 必须是字符串或 null。")
-  }
-
-  const normalizedRepositories: LegacyBackupRepositoryConfig[] = []
-
-  if (!Array.isArray(repositories)) {
-    errors.push("config.repositories 必须是数组。")
-  } else {
-    repositories.forEach((item, index) => {
-      const normalizedRepository = validateRepository(item, index, errors)
-
-      if (normalizedRepository) {
-        normalizedRepositories.push(normalizedRepository)
-      }
-    })
-  }
-
-  const repositoryUuidSet = new Set<string>()
-
-  normalizedRepositories.forEach((repository, index) => {
-    if (repositoryUuidSet.has(repository.uuid)) {
-      errors.push(`config.repositories[${index}].uuid 重复。`)
-      return
-    }
-
-    repositoryUuidSet.add(repository.uuid)
-  })
 
   if (!isRecord(global)) {
     errors.push("config.global 必须是对象。")
@@ -815,9 +569,6 @@ function validateConfig(
     global.defaultQuickInputsSeededVersion,
     errors,
   )
-  const favorites = validateContentLists(global.favorites, "config.global.favorites", errors)
-  const recentlyViewed = validateContentLists(global.recentlyViewed, "config.global.recentlyViewed", errors)
-  const contentSortOrder = global.contentSortOrder ?? "modified-desc"
   const variables = validateVariables(global.variables, "config.global.variables", errors) ?? []
   const knowledgeBaseStorage = validateKnowledgeBaseStorageConfig(
     global.knowledgeBaseStorage,
@@ -831,13 +582,6 @@ function validateConfig(
     || !SYNAPSE_THEME_MODE_OPTIONS.includes(themeMode as (typeof SYNAPSE_THEME_MODE_OPTIONS)[number])
   ) {
     errors.push(`config.global.themeMode 必须是 ${SYNAPSE_THEME_MODE_OPTIONS.join(" / ")} 之一。`)
-  }
-
-  if (
-    typeof contentSortOrder !== "string"
-    || !SYNAPSE_CONTENT_SORT_OPTIONS.includes(contentSortOrder as (typeof SYNAPSE_CONTENT_SORT_OPTIONS)[number])
-  ) {
-    errors.push(`config.global.contentSortOrder 必须是 ${SYNAPSE_CONTENT_SORT_OPTIONS.join(" / ")} 之一。`)
   }
 
   const normalizedProjects: SynapseConfigBackup["config"]["global"]["projects"] = []
@@ -872,27 +616,8 @@ function validateConfig(
   )
 
   if (
-    activeRepoUuid !== null
-    && activeRepoUuid !== undefined
-    && isNonEmptyString(activeRepoUuid)
-    && !repositoryUuidSet.has(activeRepoUuid.trim())
-  ) {
-    errors.push("config.activeRepoUuid 在 repositories 里不存在。")
-  }
-
-  if (
-    activeRepoUuid !== null
-    && activeRepoUuid !== undefined
-    && !isNonEmptyString(activeRepoUuid)
-  ) {
-    return null
-  }
-
-  if (
     typeof themeMode !== "string"
     || !SYNAPSE_THEME_MODE_OPTIONS.includes(themeMode as (typeof SYNAPSE_THEME_MODE_OPTIONS)[number])
-    || typeof contentSortOrder !== "string"
-    || !SYNAPSE_CONTENT_SORT_OPTIONS.includes(contentSortOrder as (typeof SYNAPSE_CONTENT_SORT_OPTIONS)[number])
     || !normalizedAgent
     || !knowledgeBaseStorage
     || !dockAppIds
@@ -903,17 +628,12 @@ function validateConfig(
   }
 
   return {
-    activeRepoUuid: activeRepoUuid === null ? null : activeRepoUuid?.trim() ?? null,
-    repositories: normalizedRepositories,
     global: {
       themeMode: themeMode as SynapseConfigBackup["config"]["global"]["themeMode"],
       ...(isTerminalThemeId(terminalTheme) ? { terminalTheme } : {}),
       projects: normalizedProjects,
       quickInputs,
       defaultQuickInputsSeededVersion,
-      favorites,
-      recentlyViewed,
-      contentSortOrder: contentSortOrder as SynapseConfigBackup["config"]["global"]["contentSortOrder"],
       variables,
       knowledgeBaseStorage,
       dockAppIds,
@@ -921,48 +641,6 @@ function validateConfig(
       agentProjectOrder,
     },
     agent: normalizedAgent,
-  }
-}
-
-function validateIdentity(
-  rawValue: unknown,
-  errors: string[],
-): SynapseConfigBackup["identity"] | null {
-  if (!isRecord(rawValue)) {
-    errors.push("identity 不是对象。")
-    return null
-  }
-
-  const schemaVersion = readRequiredField(rawValue, "schemaVersion", "identity", errors)
-  const userId = readRequiredField(rawValue, "userId", "identity", errors)
-  const generatedAt = readRequiredField(rawValue, "generatedAt", "identity", errors)
-
-  if (schemaVersion !== 2) {
-    errors.push("identity.schemaVersion 必须是 2。")
-  }
-
-  const normalizedUserId = typeof userId === "string" ? normalizeUserId(userId) : null
-
-  if (!normalizedUserId) {
-    errors.push("identity.userId 必须是 32 位十六进制字符串。")
-  }
-
-  if (!isIsoDateString(generatedAt)) {
-    errors.push("identity.generatedAt 必须是有效时间字符串。")
-  }
-
-  if (
-    schemaVersion !== 2
-    || !normalizedUserId
-    || !isIsoDateString(generatedAt)
-  ) {
-    return null
-  }
-
-  return {
-    schemaVersion: 2,
-    userId: normalizedUserId,
-    generatedAt: generatedAt.trim(),
   }
 }
 
@@ -991,7 +669,6 @@ function parseBackup(rawValue: unknown): SynapseConfigBackup {
   const schemaVersion = readRequiredField(rawValue, "schemaVersion", "backup", errors)
   const exportedAt = readRequiredField(rawValue, "exportedAt", "backup", errors)
   const config = readRequiredField(rawValue, "config", "backup", errors)
-  const identity = readRequiredField(rawValue, "identity", "backup", errors)
   const dataRepository = rawValue.dataRepository
 
   if (schemaVersion !== BACKUP_SCHEMA_VERSION) {
@@ -1003,7 +680,6 @@ function parseBackup(rawValue: unknown): SynapseConfigBackup {
   }
 
   const normalizedConfig = validateConfig(config, errors)
-  const normalizedIdentity = validateIdentity(identity, errors)
   const normalizedDataRepository = dataRepository === undefined
     ? undefined
     : isDataRepositoryBackupPayload(dataRepository)
@@ -1013,7 +689,7 @@ function parseBackup(rawValue: unknown): SynapseConfigBackup {
     errors.push("backup.dataRepository 必须是有效的数据仓库备份。")
   }
 
-  if (errors.length > 0 || !normalizedConfig || !normalizedIdentity || !isIsoDateString(exportedAt)) {
+  if (errors.length > 0 || !normalizedConfig || !isIsoDateString(exportedAt)) {
     throw new Error(formatValidationErrors(errors))
   }
 
@@ -1021,7 +697,6 @@ function parseBackup(rawValue: unknown): SynapseConfigBackup {
     schemaVersion: BACKUP_SCHEMA_VERSION,
     exportedAt: exportedAt.trim(),
     config: normalizedConfig,
-    identity: normalizedIdentity,
     ...(normalizedDataRepository ? { dataRepository: normalizedDataRepository } : undefined),
   }
 }
@@ -1064,16 +739,7 @@ async function createConfigBackupPayload(exportedAt = new Date()): Promise<Synap
           ...(variable.description !== undefined ? { description: variable.description } : undefined),
         })),
       },
-      repositories: config.repositories.map((repository) => ({
-        uuid: repository.uuid,
-        name: repository.name,
-        localPath: repository.localPath,
-        contentDirs: repository.contentDirs,
-        ...(repository.rulesDir !== undefined ? { rulesDir: repository.rulesDir } : undefined),
-        ...(repository.skillsDir !== undefined ? { skillsDir: repository.skillsDir } : undefined),
-      })),
     },
-    identity: await userIdentityService.exportIdentity(),
     ...(dataRepository ? { dataRepository } : undefined),
   }
 }
@@ -1260,11 +926,10 @@ class ConfigBackupService {
     const backup = parseBackup(parsedValue)
 
     const previousConfig = await configStore.load()
-    const nextConfig = mergeLocalMachineConfig(mergeBackupVariables(backup.config), previousConfig)
+    const nextConfig = mergeLocalMachineConfig(backup.config, previousConfig)
 
     return {
       filePath,
-      identity: backup.identity,
       ...(backup.dataRepository ? { dataRepository: backup.dataRepository } : undefined),
       previousConfig,
       nextConfig,
@@ -1295,27 +960,6 @@ class ConfigBackupService {
         }
         throw dataRepositoryError
       }
-    }
-
-    try {
-      await userIdentityService.importIdentity(plan.identity)
-    } catch (identityError) {
-      logger.warn("Identity import failed, rolling back config.", { filePath: redactedFilePathForLog() })
-      try {
-        await configStore.replace(plan.previousConfig)
-      } catch (rollbackError) {
-        logger.error("Config backup import rollback failed.", {
-          filePath: redactedFilePathForLog(),
-          identityErrorName: identityError instanceof Error ? identityError.name : typeof identityError,
-          identityErrorLength: String(identityError).length,
-          rollbackErrorName: rollbackError instanceof Error ? rollbackError.name : typeof rollbackError,
-          rollbackErrorLength: String(rollbackError).length,
-        })
-        throw new Error("配置备份导入失败，且旧配置恢复也失败。当前配置可能已部分改变，请检查配置后重试。", {
-          cause: rollbackError,
-        })
-      }
-      throw identityError
     }
 
     logger.info("Config backup imported.", {

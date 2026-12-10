@@ -1,7 +1,4 @@
 import type { ReactNode } from "react"
-import { QuickRepositorySwitchDialog } from "@/app-shell/components/quick-repository-switch-dialog"
-import { RepoOnboardingDialog } from "@/app-shell/components/repo-onboarding-dialog"
-import { SwitchRepositoryOnboardingDialog } from "@/app-shell/components/switch-repository-onboarding-dialog"
 
 type AppShellLayoutProps = {
   dock: ReactNode
@@ -13,9 +10,6 @@ type AppShellLayoutProps = {
 function AppShellLayout({ dock, children, leading, actions }: AppShellLayoutProps) {
   return (
     <main className="group/app-shell h-screen overflow-hidden bg-muted/30">
-      <RepoOnboardingDialog />
-      <QuickRepositorySwitchDialog />
-      <SwitchRepositoryOnboardingDialog />
       <div className="flex h-full">
         <aside className="flex w-[54px] min-h-0 shrink-0 flex-col items-center border-r border-sidebar-border/50 pt-1 pb-1.5 group-has-[[data-system-app-immersive=true]]/app-shell:hidden">
           {dock}

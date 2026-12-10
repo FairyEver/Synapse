@@ -183,37 +183,6 @@ describe("createSystemAppWindowService", () => {
     expect(window.loadURL).toHaveBeenCalledWith("app://index.html?window=system-app&appId=database")
   })
 
-  it("delivers content open requests to an existing resource repository window", async () => {
-    const window = createWindowMock()
-    const createWindow = vi.fn(() => window as never)
-    const windowManager = createWindowManagerMock()
-    const service = createSystemAppWindowService({
-      createWindow,
-      baseUrl: () => "app://index.html",
-      windowManager,
-    })
-    const contentOpenRequest = {
-      kind: "detail",
-      requestId: "request-1",
-      contentType: "skill",
-      contentId: "skill-1",
-    } as const
-
-    await service.open("resource-repository")
-    await service.open("resource-repository", { contentOpenRequest })
-
-    expect(createWindow).toHaveBeenCalledTimes(1)
-    expect(window.focus).toHaveBeenCalledTimes(1)
-    expect(windowManager.broadcast).toHaveBeenCalledWith(
-      "synapse:app:apps:operation:content_open_request",
-      contentOpenRequest,
-      expect.any(Function),
-    )
-    const filter = windowManager.broadcast.mock.calls[0]?.[2] as BroadcastFilter | undefined
-    expect(filter?.({ id: window.webContents.id } as never)).toBe(true)
-    expect(filter?.({ id: window.webContents.id + 1 } as never)).toBe(false)
-  })
-
   it("opens and retargets a Git window to a repository", async () => {
     const window = createWindowMock()
     const createWindow = vi.fn(() => window as never)

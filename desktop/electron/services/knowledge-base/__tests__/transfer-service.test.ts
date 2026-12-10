@@ -265,8 +265,6 @@ async function createHarness(options: {
   await mkdir(path.join(userDataPath, "knowledge-bases"), { recursive: true })
   await mkdir(path.join(customRoot, "knowledge-bases"), { recursive: true })
   let config: SynapseConfig = {
-    activeRepoUuid: null,
-    repositories: [],
     global: {
       ...structuredClone(DEFAULT_GLOBAL_CONFIG),
       projects: [],

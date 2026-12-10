@@ -6,8 +6,6 @@
 export type EventDomain =
   | "account"
   | "live"
-  | "repository"
-  | "content"
   | "update"
   | "database"
   | "agent"      // M1
@@ -17,7 +15,6 @@ export type EventDomain =
   | "knowledge-base"
   | "project"    // Phase 0.5
   | "system"     // handshake / lifecycle
-  | "install-status"
   | "workflow"
   | "git"
   | "cheat-code"

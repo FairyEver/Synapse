@@ -21,10 +21,7 @@ import {
   workflowDocumentDigest,
   type WorkflowDocumentMigrationResult,
 } from "./workflow-document-migration"
-import {
-  listLegacyWorkflowSources,
-  WorkflowMigrationStorage,
-} from "./workflow-migration-storage"
+import { WorkflowMigrationStorage } from "./workflow-migration-storage"
 
 const logger = createMainLogger("service.workflow")
 
@@ -53,7 +50,6 @@ export type WorkflowValidationOptionsProvider = () => Promise<WorkflowValidation
 
 export interface WorkflowServiceMigrationOptions {
   readonly dataRootPath?: string
-  readonly listLegacyRepositoryPaths?: () => Promise<readonly string[]>
   readonly now?: () => number
 }
 
@@ -110,7 +106,6 @@ export class WorkflowService {
 
   private async initializeInternal(): Promise<void> {
     await this.migrateCurrentStore()
-    await this.recoverLegacyRepositoryWorkflows()
   }
 
   private versionHash(def: WorkflowDefinition): string {
@@ -219,46 +214,9 @@ export class WorkflowService {
     throw workflowReadError(result)
   }
 
-  async getLegacyMigrationExportDocument(diagnosticId: string): Promise<WorkflowExportDocumentResult | null> {
+  async getLegacyMigrationExportDocument(_diagnosticId: string): Promise<WorkflowExportDocumentResult | null> {
     await this.initialize()
-    const state = await this.migrationStateNamespace.get(diagnosticId)
-    if (
-      !state
-      || state.sourceKind !== "legacy_repository"
-      || state.status !== "unsupported_future"
-      || !state.rawExportAvailable
-      || !this.migrationOptions.listLegacyRepositoryPaths
-    ) return null
-
-    const sources = await listLegacyWorkflowSources(
-      await this.migrationOptions.listLegacyRepositoryPaths(),
-      (issue) => {
-        logger.warn("legacy repository workflow raw export scan entry skipped", {
-          operation: issue.operation,
-          workflowId: issue.workflowId,
-          limit: issue.limit,
-          observed: issue.observed,
-          maximum: issue.maximum,
-          ...errorLogMeta(issue.error),
-        })
-      },
-    )
-    const source = sources.find((candidate) => (
-      candidate.workflowId === state.workflowId
-      && candidate.digest === state.sourceDigest
-    ))
-    if (!source || source.document.id !== state.workflowId) {
-      throw new Error("旧仓库工作流原文已变化或无法读取，请重新打开工作流列表后再试。")
-    }
-    const result = migrateWorkflowDocument(source.document)
-    if (result.kind !== "unsupported_future") {
-      throw new Error("旧仓库工作流原文已变化，不再是可导出的未来版本文档。")
-    }
-    return {
-      kind: "future",
-      document: structuredClone(source.document) as WorkflowFutureDocument,
-      sourceVersion: result.sourceVersion,
-    }
+    return null
   }
 
   async save(def: WorkflowDefinition): Promise<WorkflowSaveResult | WorkflowSaveError> {
@@ -603,146 +561,6 @@ export class WorkflowService {
     }
   }
 
-  private async recoverLegacyRepositoryWorkflows(): Promise<void> {
-    if (!this.migrationOptions.listLegacyRepositoryPaths) return
-    const repositoryPaths = await this.migrationOptions.listLegacyRepositoryPaths()
-    const sources = await listLegacyWorkflowSources(repositoryPaths, (issue) => {
-      logger.warn("legacy repository workflow scan entry skipped", {
-        operation: issue.operation,
-        workflowId: issue.workflowId,
-        limit: issue.limit,
-        observed: issue.observed,
-        maximum: issue.maximum,
-        ...errorLogMeta(issue.error),
-      })
-    })
-    const existingIds = new Set((await this.workflowsNamespace.list()).map((entry) => entry.id))
-    const migrationStates = await this.migrationStateNamespace.list()
-    const states = new Map(migrationStates.map((entry) => [entry.id, entry]))
-    const completedLegacyWorkflowIds = new Set(
-      migrationStates
-        .filter((entry) => entry.sourceKind === "legacy_repository"
-          && (entry.status === "legacy_recovered" || entry.status === "legacy_conflict"))
-        .map((entry) => entry.workflowId),
-    )
-    let expectedStoreBytes: Uint8Array | null | undefined
-    let backupPrepared = false
-
-    for (const source of sources) {
-      if (completedLegacyWorkflowIds.has(source.workflowId)) continue
-      const stateId = legacyMigrationStateId(source.workflowId)
-      const previousState = states.get(stateId)
-      if (previousState?.status === "legacy_recovered" || previousState?.status === "legacy_conflict") continue
-
-      if (previousState?.status === "legacy_recovering" && existingIds.has(source.workflowId)) {
-        const existing = await this.workflowsNamespace.get(source.workflowId)
-        if (existing && workflowDocumentDigest(existing) === previousState.targetDigest) {
-          await this.writeMigrationState({
-            id: stateId,
-            workflowId: source.workflowId,
-            sourceDigest: previousState.sourceDigest,
-            sourceKind: "legacy_repository",
-            status: "legacy_recovered",
-          })
-          completedLegacyWorkflowIds.add(source.workflowId)
-          logger.info("legacy repository workflow recovery state repaired", {
-            workflowId: source.workflowId,
-            sourceDigest: previousState.sourceDigest,
-          })
-          continue
-        }
-      }
-
-      if (existingIds.has(source.workflowId)) {
-        await this.writeMigrationState({
-          id: stateId,
-          workflowId: source.workflowId,
-          sourceDigest: source.digest,
-          sourceKind: "legacy_repository",
-          status: "legacy_conflict",
-        })
-        completedLegacyWorkflowIds.add(source.workflowId)
-        continue
-      }
-
-      const legacyDocument = source.document.id
-        ? source.document
-        : { ...source.document, id: source.workflowId }
-      const result = migrateWorkflowDocument(legacyDocument)
-      if (result.kind !== "current") {
-        const rawExportAvailable = result.kind === "unsupported_future"
-          && typeof source.document.id === "string"
-          && source.document.id === source.workflowId
-        await this.writeMigrationState({
-          id: stateId,
-          workflowId: source.workflowId,
-          sourceDigest: source.digest,
-          sourceKind: "legacy_repository",
-          status: result.kind === "unsupported_future" ? "unsupported_future" : "failed",
-          rawExportAvailable,
-          error: result.error,
-        })
-        continue
-      }
-
-      if (!backupPrepared) {
-        expectedStoreBytes = await this.migrationStorage.ensureCurrentStoreBackup()
-        backupPrepared = true
-      }
-      const targetDigest = workflowDocumentDigest(result.document)
-      await this.writeMigrationState({
-        id: stateId,
-        workflowId: source.workflowId,
-        sourceDigest: source.digest,
-        sourceKind: "legacy_repository",
-        status: "legacy_recovering",
-        targetDigest,
-      })
-      expectedStoreBytes = await this.upsertMigratedWorkflow(
-        result.document as WorkflowEntryV1,
-        expectedStoreBytes,
-      )
-      existingIds.add(source.workflowId)
-      await this.writeMigrationState({
-        id: stateId,
-        workflowId: source.workflowId,
-        sourceDigest: source.digest,
-        sourceKind: "legacy_repository",
-        status: "legacy_recovered",
-      })
-      completedLegacyWorkflowIds.add(source.workflowId)
-      logger.info("legacy repository workflow recovered", {
-        workflowId: source.workflowId,
-        sourceDigest: source.digest,
-      })
-    }
-  }
-
-  private async upsertMigratedWorkflow(
-    document: WorkflowEntryV1,
-    expectedStoreBytes: Uint8Array | null | undefined,
-  ): Promise<Uint8Array | null | undefined> {
-    if (expectedStoreBytes === undefined) {
-      await this.workflowsNamespace.upsert(document)
-      return undefined
-    }
-    if (!this.workflowsJsonNamespace) {
-      throw new Error("Workflow migration requires the JSON DataRepository backend.")
-    }
-    try {
-      return await this.workflowsJsonNamespace.upsertIfFileUnchanged(document, expectedStoreBytes)
-    } catch (error) {
-      if (error instanceof AtomicSourceChangedError) {
-        logger.warn("workflow migration write blocked because the store changed", {
-          boundary: "workflow-migration.write",
-          workflowId: document.id,
-          errorName: error.name,
-        })
-      }
-      throw error
-    }
-  }
-
   private async upsertMigratedWorkflows(
     documents: readonly WorkflowEntryV1[],
     expectedStoreBytes: Uint8Array | null | undefined,
@@ -827,10 +645,6 @@ export class WorkflowService {
 
 function currentMigrationStateId(workflowId: string): string {
   return `current:${workflowId}`
-}
-
-function legacyMigrationStateId(workflowId: string): string {
-  return `legacy:${workflowId}`
 }
 
 export function workflowReadError(result: Exclude<WorkflowDocumentMigrationResult, { kind: "current" }>): Error {

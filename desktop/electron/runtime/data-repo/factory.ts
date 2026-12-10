@@ -137,7 +137,6 @@ export function sqliteIndexesFor(namespace: string): readonly string[] {
         "json_extract(value, '$.projectId')",
         "json_extract(value, '$.projectId'), json_extract(value, '$.status'), id",
       ]
-    case "repo.pending-pushes":
     case "webhook.runs":
     case "relay.runs":
       return ["json_extract(value, '$.projectId')"]

@@ -31,10 +31,15 @@
 - 不新建编辑窗口或页面级 Dialog/Sheet；除附加条件与旧版隔离规格明确要求外，不改权限、存储、Webhook 或运行结果协议，不新增依赖、IPC 或 MCP 工具。注册数量以当前能力清单为准。
 - 当前编辑规格：`docs/superpowers/specs/2026-11-05-automation-inline-editor-design.md`；附加条件与旧版隔离以 `docs/superpowers/specs/2026-11-05-automation-run-conditions-legacy-isolation-design.md` 为准。
 
+## 资源仓库已移除（2026-12-10）
+
+- 桌面端旧 Git 资源仓库（`resource-repository` System App、`content` 与 `repository` MCP domain、`core.identity` 本地身份、按仓库署名、规则安装器 `rule-installer`、IDE 管理快捷发布/回看仓库内容/重装，以及旧 `<repo>/workflows/` 工作流自动找回）已全部下线；团队 Skill 管理统一使用 SkillHub。
+- 历史 `core.config.json` 与旧配置备份中的 `repositories` / `activeRepoUuid` / `favorites` / `recentlyViewed` / `contentSortOrder` / `identity` 读取时静默兼容忽略，绝不触碰用户本地 Git 仓库目录；`userData/` 内残留索引与身份记录由后台维护清理。
+
 ## 云端 Skills 已移除（2026-11-02）
 
 - “我的 Skills / 探索 Skills”及管理、公开浏览、上传、Fork、安装和九项 MCP 能力已删除；没有兼容路由。重新设计前不得恢复旧入口或引导调用旧工具。
-- 保留资源仓库、本地编辑器 Skills、系统 Synapse Skill 与账号用户名；旧云身份文件仅作本地读取排除，不再写入或恢复关联。
+- 保留本地编辑器 Skills、系统 Synapse Skill、SkillHub 与账号用户名；旧云身份文件仅作本地读取排除，不再写入或恢复关联。
 - 历史六表和独立 COS `skill-repositories/` 前缀由下次正式部署退役；当前任务不操作线上。普通启动与预演不删除 COS，详见仓库指南。
 
 ## 云端数据表
@@ -336,22 +341,14 @@
 - loop 退出由子图真实节点和 Loop Output 的 continue/break 出口表达，不得退回隐藏配置表达式。
 - Scheduler 子进程环境经过 allowlist；`PATH` 按用户配置和 login shell 合并；运行诊断必须保留并用于失败排查。
 
-## Rule、Skill、Content 与 Secrets
+## Skill 与 Secrets
 
 - 写入编辑器目录、覆盖、替换、备份失败等敏感路径必须确认、权限检查和审计；备份失败阻断替换。安装与复制文案不得混用。
-- 资源仓库非只读 Skill 采用协作编辑：有写权限且完成仓库身份配置的用户可更新、删除、恢复和永久删除，判断依据只有仓库可写，不判断 `createdBy`；更新保留原 `createdBy` 不变并记录修改者。该规则不扩展到 Rule/Prompt——Rule 与 Prompt 的更新和删除（含恢复、永久删除）仍仅限创建者。
 - Skill 卸载统一使用 `skill-uninstaller`：无路径只扫已注册 Agent 全局 Skill 根，有路径则受限递归；单个 `SKILL.md` 最大 1 MiB，超限标记不完整并继续下级；执行前重验名称、真实路径和符号链接，确认后只移入系统废纸篓。IDE 管理不得另写删除逻辑。
-- 可持续配置在根 `.env.example` 声明，安装器生成/合并本地 `.env`；每个 Skill 最多 100 个变量。不得把真实 `.env` 写入资源仓库，也不得把持续同步值替换进 `SKILL.md`。
+- 可持续配置在根 `.env.example` 声明，安装器生成/合并本地 `.env`；每个 Skill 最多 100 个变量。不得把真实 `.env` 写入发布包，也不得把持续同步值替换进 `SKILL.md`。
 - 密钥名称与 `.env` key 构成关联，创建后不可改名；Secrets update 至少包含 `value` 或 `description`。值变化只扫描可信编辑器 Skill 目录，经用户确认进入内存串行队列，不保存安装实例、不静默改写。
 - Skill `.env` 扫描、重装合并和队列更新上限 1 MiB。macOS/Linux 新文件默认 owner-only；重装不放宽权限。Windows 可扫描但队列写入逐项失败并提示手动处理，不降级非原子写。
-- 发布统一排除 `.env`、`.env.*`（根 `.env.example` 除外）、`.synapse.json`、`.synapse.repository.json`、其它隐藏项和符号链接。`.synapse.json` 只存资源仓库身份，云身份只存 `.synapse.repository.json`。
-- 云上传读取身份时拒绝符号链接/非普通文件，校验路径在 Skill 目录内且读取前后身份未变化，并经过本地文件读取权限和审计；失败必须在远端更新前阻断。
-- 发布不得基于正文中 token/Authorization/URL 参数模式或 `id_rsa`、`.pem`、`.key` 文件名做硬阻断；仍必须执行路径、容量、符号链接、运行时 `.env` 排除和权限规则。
-- 发布保存区分本地提交与远端同步。只有预检快照、保存后内容和身份文件并发复查一致时更新关联；仓库已保存但关联失败时不得重复提交，提供重试关联入口。
-
-## 扫描与发布
-
-- 扫描详情“发布到仓库”不得静默落库；覆盖路径只预填本地版本并进入内容详情编辑态，用户保存后才写入。
+- 发布统一排除 `.env`、`.env.*`（根 `.env.example` 除外）、`.synapse.json`、`.synapse.repository.json`、其它隐藏项和符号链接。`.synapse.json` 保留给 SkillHub 与系统 Skill 本地安装身份读取与版本检查。
 - 修改编辑器 Rule/Skill/Prompt 安装、扫描、复制或兼容策略前，阅读 `docs/reference/editor-integration-matrix.md`。
 
 ## Live 设备身份与名称

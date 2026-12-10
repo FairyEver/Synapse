@@ -10,15 +10,13 @@ Portal Link uses `app.connectors.portal_link.credential.get` / `app_connectors_p
 | --- | --- | ---: |
 | `database_*` | `app_database_*` | 30 |
 | `model_price_*` | `app_model_price_*` | 10 |
-| `repository_*` | `app_settings_repository_*` | 1 |
-| `automation_*` | `app_automation_*` | 15 |
+| `automation_*` | `app_automation_*` | 14 |
 | `workflow_*` | `app_workflow_*` | 19 |
-| `content_*` | `app_resource_repository_*` | 16 |
-| `drive_*` | `app_drive_*` | 48 |
+| `drive_*` | `app_drive_*` | 55 |
 
-The suffix after the prefix is unchanged. For example, `database_table_list` became `app_database_table_list`.
+The suffix after the prefix is unchanged. For example, `database_table_list` became `app_database_table_list`. The legacy `repository_*` / `app_settings_repository_*` and `content_*` / `app_resource_repository_*` domains were retired in full.
 
-For a two-column list of all 148 renamed tools, see [MCP tool name migration](./mcp-tool-name-migration.md).
+For a two-column list of all 137 renamed tools, see [MCP tool name migration](./mcp-tool-name-migration.md).
 For HTTP action, IPC channel, and preload bridge changes, see [API、IPC 与 Bridge 名称迁移](./api-ipc-bridge-name-migration.md).
 
 | Capability id | MCP tool | HTTP action | Service method |
@@ -60,7 +58,6 @@ For HTTP action, IPC channel, and preload bridge changes, see [API、IPC 与 Bri
 | `app.model_price.rule.delete` | `app_model_price_rule_delete` | `app.model_price.rule.delete` | `modelPriceRuleDelete` |
 | `app.model_price.rule.enable` | `app_model_price_rule_enable` | `app.model_price.rule.enable` | `modelPriceRuleEnable` |
 | `app.model_price.rule.disable` | `app_model_price_rule_disable` | `app.model_price.rule.disable` | `modelPriceRuleDisable` |
-| `app.settings.repository.item.list` | `app_settings_repository_item_list` | `app.settings.repository.item.list` | `repositoryItemList` |
 | `app.document_template.docx.generate` | `app_document_template_docx_generate` | `app.document_template.docx.generate` | `documentTemplateDocxGenerate` |
 | `app.file_opener.file.open` | `app_file_opener_file_open` | `app.file_opener.file.open` | `fileOpenerFileOpen` |
 | `app.html_generator.ejs.generate` | `app_html_generator_ejs_generate` | `app.html_generator.ejs.generate` | `htmlGeneratorEjsGenerate` |
@@ -99,22 +96,6 @@ For HTTP action, IPC channel, and preload bridge changes, see [API、IPC 与 Bri
 | `app.workflow.edge.delete` | `app_workflow_edge_delete` | `app.workflow.edge.delete` | `workflowEdgeDelete` |
 | `app.workflow.param.update` | `app_workflow_param_update` | `app.workflow.param.update` | `workflowParamUpdate` |
 | `app.workflow.layout.update` | `app_workflow_layout_update` | `app.workflow.layout.update` | `workflowLayoutUpdate` |
-| `app.resource_repository.type.describe` | `app_resource_repository_type_describe` | `app.resource_repository.type.describe` | `contentTypeDescribe` |
-| `app.resource_repository.rule.list` | `app_resource_repository_rule_list` | `app.resource_repository.rule.list` | `contentRuleList` |
-| `app.resource_repository.rule.get` | `app_resource_repository_rule_get` | `app.resource_repository.rule.get` | `contentRuleGet` |
-| `app.resource_repository.rule.create` | `app_resource_repository_rule_create` | `app.resource_repository.rule.create` | `contentRuleCreate` |
-| `app.resource_repository.rule.update` | `app_resource_repository_rule_update` | `app.resource_repository.rule.update` | `contentRuleUpdate` |
-| `app.resource_repository.rule.delete` | `app_resource_repository_rule_delete` | `app.resource_repository.rule.delete` | `contentRuleDelete` |
-| `app.resource_repository.skill.list` | `app_resource_repository_skill_list` | `app.resource_repository.skill.list` | `contentSkillList` |
-| `app.resource_repository.skill.get` | `app_resource_repository_skill_get` | `app.resource_repository.skill.get` | `contentSkillGet` |
-| `app.resource_repository.skill.create` | `app_resource_repository_skill_create` | `app.resource_repository.skill.create` | `contentSkillCreate` |
-| `app.resource_repository.skill.update` | `app_resource_repository_skill_update` | `app.resource_repository.skill.update` | `contentSkillUpdate` |
-| `app.resource_repository.skill.delete` | `app_resource_repository_skill_delete` | `app.resource_repository.skill.delete` | `contentSkillDelete` |
-| `app.resource_repository.prompt.list` | `app_resource_repository_prompt_list` | `app.resource_repository.prompt.list` | `contentPromptList` |
-| `app.resource_repository.prompt.get` | `app_resource_repository_prompt_get` | `app.resource_repository.prompt.get` | `contentPromptGet` |
-| `app.resource_repository.prompt.create` | `app_resource_repository_prompt_create` | `app.resource_repository.prompt.create` | `contentPromptCreate` |
-| `app.resource_repository.prompt.update` | `app_resource_repository_prompt_update` | `app.resource_repository.prompt.update` | `contentPromptUpdate` |
-| `app.resource_repository.prompt.delete` | `app_resource_repository_prompt_delete` | `app.resource_repository.prompt.delete` | `contentPromptDelete` |
 | `app.drive.item.list` | `app_drive_item_list` | `app.drive.item.list` | `driveItemList` |
 | `app.drive.item.get` | `app_drive_item_get` | `app.drive.item.get` | `driveItemGet` |
 | `app.drive.file.upload` | `app_drive_file_upload` | `app.drive.file.upload` | `driveFileUpload` |

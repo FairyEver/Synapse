@@ -66,11 +66,11 @@ describe("Phase 0.4 EventBus integration (T4.8)", () => {
       defaultBackpressure: "drop-newest",
     })
 
-    bus.emit(event("repository", "updated", { v: 1 }))
+    bus.emit(event("git", "updated", { v: 1 }))
     bus.flushAllForTests()
     expect(a.sent).toHaveLength(1)
     expect(b.sent).toHaveLength(1)
-    expect(a.sent[0]?.channel).toBe(channelForDomain("repository"))
+    expect(a.sent[0]?.channel).toBe(channelForDomain("git"))
     expect((a.sent[0]?.payload as DomainEvent).type).toBe("updated")
   })
 
@@ -108,7 +108,7 @@ describe("Phase 0.4 EventBus integration (T4.8)", () => {
     expect(proj2Window.sent).toHaveLength(0)
 
     // Non-scoped event reaches both windows.
-    bus.emit(event("repository", "updated"))
+    bus.emit(event("git", "updated"))
     bus.flushAllForTests()
     expect(proj1Window.sent).toHaveLength(2)
     expect(proj2Window.sent).toHaveLength(1)

@@ -250,18 +250,6 @@ describe("MCP RPC capability normalization coverage", () => {
   })
 })
 
-describe("Content MCP RPC", () => {
-  it("returns content dispatcher data without the internal envelope", async () => {
-    const payload = await callTool("app_resource_repository_skill_list", {
-      ok: true,
-      data: [{ id: "skill-1", title: "Skill" }],
-      total: 1,
-    })
-
-    expect(payload).toEqual([{ id: "skill-1", title: "Skill" }])
-  })
-})
-
 describe("Model Price MCP RPC", () => {
   it("returns model price dispatcher data without the internal envelope", async () => {
     const payload = await callTool("app_model_price_rule_list", {
@@ -273,23 +261,7 @@ describe("Model Price MCP RPC", () => {
   })
 })
 
-describe("Repository and Secrets MCP RPC", () => {
-  it("returns repository data without the internal dispatcher envelope", async () => {
-    const payload = await callTool("app_settings_repository_item_list", {
-      ok: true,
-      data: {
-        activeRepositoryUuid: "repo-1",
-        repositories: [{ uuid: "repo-1", name: "Main", localPath: "/repo", isActive: true }],
-      },
-      total: 1,
-    })
-
-    expect(payload).toEqual({
-      activeRepositoryUuid: "repo-1",
-      repositories: [{ uuid: "repo-1", name: "Main", localPath: "/repo", isActive: true }],
-    })
-  })
-
+describe("Secrets MCP RPC", () => {
   it("returns secret data without the internal dispatcher envelope", async () => {
     const payload = await callTool("app_secrets_item_get", {
       ok: true,

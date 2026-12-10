@@ -37,8 +37,6 @@ type SynapseDiagnosticsReport = {
   app: Record<string, unknown>
   knowledgeBaseStorage?: SynapseKnowledgeBaseStorageDiagnostics
   activeContext: {
-    repositoryUuid?: string
-    repositoryName?: string
     projectId?: string
     projectName?: string
   }

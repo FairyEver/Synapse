@@ -5,7 +5,6 @@ import { registerNavigationGuard } from "@/app-shell/navigation-guard"
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { ContentOpenRequest } from "@/app-shell/content-navigation"
 import { SystemAppContent } from "../components/system-app-content"
 
 const mocks = vi.hoisted(() => ({
@@ -58,28 +57,6 @@ vi.mock("@/modules/git", () => ({
 
 vi.mock("@/modules/model-price", () => ({
   ModelPriceModule: () => <div>价格内容</div>,
-}))
-
-vi.mock("@/modules/resource-repository", () => ({
-  ResourceRepositoryModule: ({
-    initialContentOpenRequest,
-    onInitialContentOpenRequestConsumed,
-  }: {
-    initialContentOpenRequest?: ContentOpenRequest | null
-    onInitialContentOpenRequestConsumed?: (requestId: string) => void
-  }) => (
-    <div>
-      资源仓库内容
-      {initialContentOpenRequest ? (
-        <button
-          type="button"
-          onClick={() => onInitialContentOpenRequestConsumed?.(initialContentOpenRequest.requestId)}
-        >
-          消费内容请求
-        </button>
-      ) : null}
-    </div>
-  ),
 }))
 
 vi.mock("@/modules/settings", () => ({
@@ -154,26 +131,6 @@ describe("SystemAppContent launcher", () => {
     expect(document.querySelector("button[aria-label='返回应用列表']")).toBeNull()
   })
 
-  it("opens pending resource content requests inside a reachable embedded app shell", async () => {
-    const onConsumed = vi.fn()
-    await renderLauncher(roots, {
-      kind: "detail",
-      requestId: "request-1",
-      contentType: "skill",
-      contentId: "skill-1",
-    }, onConsumed)
-
-    expect(document.body.textContent).toContain("资源仓库内容")
-    expect(findButtonByLabel("返回应用列表")).toBeInstanceOf(HTMLButtonElement)
-
-    await act(async () => {
-      findButton("消费内容请求").click()
-      await Promise.resolve()
-    })
-
-    expect(onConsumed).toHaveBeenCalledWith("request-1")
-  })
-
   it("retains the embedded editor when back, reset or window transfer is blocked", async () => {
     const launcher = await renderLauncher(roots)
     await act(async () => { findButton("本地数据库").click() })
@@ -206,8 +163,6 @@ describe("SystemAppContent launcher", () => {
 
 async function renderLauncher(
   roots: Root[],
-  request: ContentOpenRequest | null = null,
-  onConsumed?: (requestId: string) => void,
 ): Promise<{
   rerender: (options?: { readonly launcherResetKey?: number }) => Promise<void>
 }> {
@@ -221,8 +176,6 @@ async function renderLauncher(
       root.render(
         <SystemAppContent
           appId="launcher"
-          resourceContentOpenRequest={request}
-          onResourceContentOpenRequestConsumed={onConsumed}
           launcherResetKey={options.launcherResetKey}
         />,
       )

@@ -645,7 +645,7 @@ describe("AutomationEditorApp", () => {
 
   it.each([undefined, { start: "08:00", end: "17:00" }])("saves Agent automation on Windows with the selected daily range %j", async (timeRange) => {
     vi.spyOn(rendererActionRegistry, "getDefaultConfig").mockReturnValue(buildAutomationItem().executor.config)
-    window.synapse = { platform: "win32", settings: { repository: {} } } as typeof window.synapse
+    window.synapse = { platform: "win32" } as typeof window.synapse
     createItem.mockResolvedValue(buildAutomationItem())
     vi.spyOn(window, "close").mockImplementation(() => undefined)
     window.history.replaceState(null, "", "/?window=automation-editor&mode=create")

@@ -22,9 +22,7 @@ export type SettingsTitlePart = {
   readonly clickable: boolean
 }
 
-export type CheatCodeContext = {
-  readonly enableRepositoryMaintenance: () => void
-}
+export type CheatCodeContext = Record<string, never>
 
 export type SettingsTitleSequenceBinding = {
   readonly settingsTitleSequence: readonly number[]
@@ -48,18 +46,6 @@ export function getSettingsTitleActiveColorClass(index: number, offset = 0): str
 export const settingsTitleParts = buildSettingsTitleParts()
 
 const registeredCheatCodes = [
-  {
-    definition: {
-      name: "settings:repository-maintenance:enable",
-      kind: "action",
-      run: ({ enableRepositoryMaintenance }) => {
-        enableRepositoryMaintenance()
-      },
-    },
-    binding: {
-      settingsTitleSequence: [0, 11, 8, 9],
-    },
-  },
   {
     definition: {
       name: WORKFLOW_ENTRY_CHEAT_CODE_NAME,

@@ -5,7 +5,7 @@ import { act, type ButtonHTMLAttributes, type ReactNode } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { EditorBulkSkillCopyDialog } from "../components/editor-bulk-skill-copy-dialog"
-import type { EditorWriteTargetSelection } from "@/modules/content/components/editor-write-target-selector"
+import type { EditorWriteTargetSelection } from "@/modules/installers/shared/editor-write-target-selector"
 import type { EditorScanSkillCopyItem } from "../lib/editor-copy-source"
 
 const mocks = vi.hoisted(() => ({
@@ -44,7 +44,7 @@ vi.mock("@/app-shell/notifications", () => ({
   }),
 }))
 
-vi.mock("@/modules/content/hooks/use-editor-adapters-for-content-type", () => ({
+vi.mock("@/modules/installers/shared/use-editor-adapters-for-content-type", () => ({
   useEditorAdaptersForContentType: () => ({
     error: null,
     filteredAdapters: [{
@@ -60,7 +60,7 @@ vi.mock("@/modules/content/hooks/use-editor-adapters-for-content-type", () => ({
   }),
 }))
 
-vi.mock("@/modules/content/components/editor-write-target-selector", () => ({
+vi.mock("@/modules/installers/shared/editor-write-target-selector", () => ({
   EditorWriteTargetSelector: ({
     onSelectionChange,
   }: {

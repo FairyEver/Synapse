@@ -170,37 +170,4 @@ describe("InstallerSourceService", () => {
       resource: root,
     }))
   })
-
-  it("prepares an inline Rule source with normalized name", async () => {
-    const service = new InstallerSourceService()
-    const source = await service.prepareInlineRuleSource({
-      name: "Team.Rule",
-      body: "# Team Rule\nUse project conventions.",
-    })
-
-    expect(source.kind).toBe("rule")
-    expect(source.origin).toBe("inline")
-    expect(source.name).toBe("team.rule")
-    expect(source.body).toBe("# Team Rule\nUse project conventions.")
-    expect(source.sourceIdentity).toMatch(/^inline-rule:[a-f0-9]{64}$/)
-    expect(source.inlineSourceId).toBeTruthy()
-  })
-
-  it("rejects invalid inline Rule names", async () => {
-    const service = new InstallerSourceService()
-
-    await expect(service.prepareInlineRuleSource({
-      name: "Bad Name",
-      body: "# Body",
-    })).rejects.toThrow("只能使用小写字母、数字、连字符、点号；首尾必须是字母或数字。")
-  })
-
-  it("rejects empty inline Rule body", async () => {
-    const service = new InstallerSourceService()
-
-    await expect(service.prepareInlineRuleSource({
-      name: "team.rule",
-      body: "   ",
-    })).rejects.toThrow("Rule 正文不能为空。")
-  })
 })

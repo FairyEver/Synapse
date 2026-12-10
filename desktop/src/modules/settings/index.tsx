@@ -10,14 +10,9 @@ import {
   subscribeOpenSettingsAccount,
   subscribeOpenSettingsAbout,
   subscribeOpenSettingsDock,
-  subscribeOpenSettingsStorage,
   type RequestedSettingsCategory,
 } from "@/app-shell/navigation"
 import { useAppNotifications } from "@/app-shell/notifications"
-import {
-  useActiveRepository,
-  useRepositoryActions,
-} from "@/app-shell/use-repository-manager"
 import { SidebarContentLayout } from "@/components/sidebar-content-layout"
 import { Button } from "@/components/ui/button"
 import { Card, CardHeader } from "@/components/ui/card"
@@ -28,13 +23,10 @@ import type { SettingsCategory } from "@/modules/settings/types"
 import { ConfigBackupPanel } from "@/modules/settings/components/config-backup-panel"
 import { AppResetPanel } from "@/modules/settings/components/app-reset-panel"
 import { ClaudeCodePanel } from "@/modules/settings/components/claude-code-panel"
-import { IdentityPanel } from "@/modules/settings/components/identity-panel"
 import { DeviceNamePanel } from "@/modules/settings/components/device-name-panel"
-import { RepositoryMaintenancePanel } from "@/modules/settings/components/repository-maintenance-panel"
 import { SettingItemRow } from "@/modules/settings/components/setting-item-row"
 import { SettingsGroup } from "@/modules/settings/components/settings-group"
 import { SettingsCategorySidebar } from "@/modules/settings/components/settings-category-sidebar"
-import { RepositoryListEditor } from "@/modules/settings/components/repository-list-editor"
 import { ProjectListEditor } from "@/modules/settings/components/project-list-editor"
 import { KnowledgeBaseStoragePanel } from "@/modules/settings/components/knowledge-base-storage-panel"
 import { TroubleshootingPanel } from "@/modules/settings/components/troubleshooting-panel"
@@ -43,7 +35,6 @@ import { McpSettingsPanel } from "@/modules/settings/components/mcp-settings-pan
 import { AgentMcpSettingsPanel } from "@/modules/settings/components/agent-mcp-settings-panel"
 import type { SettingItem, SettingsCategoryId } from "@/modules/settings/types"
 import { createSettingPatch, getSettingValue } from "@/modules/settings/utils"
-import type { SynapseRepositoryConfig } from "@/types/config"
 
 const logger = createRendererLogger("settings")
 const DEFAULT_SETTINGS_CATEGORY: SettingsCategoryId = "account"
@@ -67,8 +58,6 @@ type SettingsModuleProps = {
 function SettingsModule({ workflowEntryVisible = false }: SettingsModuleProps) {
   const { config, error, isReady, refreshConfig, updateConfig } = useAppConfig()
   const projectActions = useProjectActions()
-  const activeRepository = useActiveRepository()
-  const { replaceRepositories } = useRepositoryActions()
   const { promise, warning } = useAppNotifications()
   const accountUiVisible = isAccountUiVisible()
   const [activeCategory, setActiveCategoryRaw] = useState<SettingsCategoryId>(
@@ -76,7 +65,6 @@ function SettingsModule({ workflowEntryVisible = false }: SettingsModuleProps) {
   )
   const activeCategoryRef = useRef(activeCategory)
   activeCategoryRef.current = activeCategory
-  const [isAdminMode, setIsAdminModeState] = useState(false)
 
   const setActiveCategory = useCallback((nextCategory: SettingsCategoryId) => {
     const normalizedCategory = resolveSettingsCategory(nextCategory, accountUiVisible)
@@ -87,10 +75,6 @@ function SettingsModule({ workflowEntryVisible = false }: SettingsModuleProps) {
     setActiveCategoryRaw(normalizedCategory)
   }, [accountUiVisible])
 
-  const setIsAdminMode = useCallback((enabled: boolean) => {
-    setIsAdminModeState(enabled)
-  }, [])
-
   useEffect(() => {
     const handleRequestedCategory = (category: RequestedSettingsCategory) => {
       setActiveCategory(category)
@@ -100,7 +84,6 @@ function SettingsModule({ workflowEntryVisible = false }: SettingsModuleProps) {
       subscribeOpenSettingsAbout(() => handleRequestedCategory("about")),
       subscribeOpenSettingsAccount(() => handleRequestedCategory("account")),
       subscribeOpenSettingsDock(() => handleRequestedCategory("dock")),
-      subscribeOpenSettingsStorage(() => handleRequestedCategory("repositories")),
     ]
     const requestedCategory = readRequestedSettingsCategory()
     if (requestedCategory) {
@@ -117,9 +100,8 @@ function SettingsModule({ workflowEntryVisible = false }: SettingsModuleProps) {
   const context = useMemo(
     () => ({
       config,
-      activeRepository,
     }),
-    [activeRepository, config],
+    [config],
   )
   const visibleCategories = useMemo<SettingsCategory[]>(
     () =>
@@ -127,12 +109,9 @@ function SettingsModule({ workflowEntryVisible = false }: SettingsModuleProps) {
         if (category.id === "account") {
           return accountUiVisible
         }
-        if (category.id === "admin") {
-          return isAdminMode
-        }
         return true
       }),
-    [accountUiVisible, isAdminMode],
+    [accountUiVisible],
   )
 
   const categoryItems = useMemo(
@@ -188,32 +167,6 @@ function SettingsModule({ workflowEntryVisible = false }: SettingsModuleProps) {
     [applyPatch, context, warning],
   )
 
-  const handleSaveRepositories = useCallback(
-    async (nextRepositories: SynapseRepositoryConfig[], activeRepoUuid: string | null) => {
-      logger.info("Saving repository list from settings.", {
-        activeRepoUuid,
-        repositoryCount: nextRepositories.length,
-      })
-      try {
-        await promise(
-          () => replaceRepositories(nextRepositories, activeRepoUuid),
-          {
-            trackingName: "settings.repositories.save",
-            loading: "正在保存目录...",
-            success: () => "目录已保存。",
-            error: (updateError) => updateError instanceof Error ? updateError.message : "保存目录失败。",
-          },
-        )
-
-        return true
-      } catch (updateError) {
-        logger.error("Failed to save repository list from settings.", updateError)
-        return false
-      }
-    },
-    [promise, replaceRepositories],
-  )
-
   const handleSaveProjects = useCallback(
     async (projects: typeof config.global.projects) => {
       logger.info("Saving project list from settings.", {
@@ -245,11 +198,6 @@ function SettingsModule({ workflowEntryVisible = false }: SettingsModuleProps) {
       }
     >
       <div className="flex min-w-0 max-w-full flex-col gap-2 overflow-hidden p-2">
-        {activeCategory === "admin" && activeRepository ? (
-          <p className="text-sm text-muted-foreground">
-            {activeRepository.name}
-          </p>
-        ) : null}
         {error ? (
           <div className="flex items-center gap-2">
             <p className="text-sm text-destructive">{error}</p>
@@ -274,18 +222,6 @@ function SettingsModule({ workflowEntryVisible = false }: SettingsModuleProps) {
           </Card>
         ) : null}
 
-        {isReady && activeCategory === "admin" && activeRepository === null ? (
-          <div className="flex min-h-60 flex-col items-center justify-center gap-2">
-            <p className="text-sm text-muted-foreground">请先添加本地目录</p>
-            <Button
-              variant="outline"
-              onClick={() => setActiveCategory("repositories")}
-            >
-              前往添加目录
-            </Button>
-          </div>
-        ) : null}
-
         {isReady && regularItems.length > 0 ? (
           <SettingsGroup>
             {regularItems.map((item) => (
@@ -303,7 +239,6 @@ function SettingsModule({ workflowEntryVisible = false }: SettingsModuleProps) {
         {isReady && activeCategory === "account" && accountUiVisible ? <AccountPanel /> : null}
 
         {isReady && activeCategory === "general" ? <DeviceNamePanel /> : null}
-        {isReady && activeCategory === "general" ? <IdentityPanel /> : null}
         {isReady && activeCategory === "general" ? <ConfigBackupPanel /> : null}
         {isReady && activeCategory === "general" ? <AppResetPanel /> : null}
 
@@ -312,10 +247,6 @@ function SettingsModule({ workflowEntryVisible = false }: SettingsModuleProps) {
         ) : null}
 
         {isReady && activeCategory === "mcp" ? <><AgentMcpSettingsPanel /><McpSettingsPanel /></> : null}
-
-        {isReady && activeCategory === "repositories" ? (
-          <RepositoryListEditor onSave={handleSaveRepositories} />
-        ) : null}
 
         {isReady && activeCategory === "projects" ? (
           <>
@@ -332,16 +263,7 @@ function SettingsModule({ workflowEntryVisible = false }: SettingsModuleProps) {
         {isReady && activeCategory === "claude-code" ? <ClaudeCodePanel /> : null}
         {isReady && activeCategory === "troubleshooting" ? <TroubleshootingPanel /> : null}
 
-        {isReady && activeCategory === "admin" && activeRepository ? (
-          <RepositoryMaintenancePanel repositoryUuid={activeRepository.uuid} />
-        ) : null}
-
-        {isReady && activeCategory === "about" ? (
-          <AboutPanel
-            isAdminMode={isAdminMode}
-            onAdminModeChange={setIsAdminMode}
-          />
-        ) : null}
+        {isReady && activeCategory === "about" ? <AboutPanel /> : null}
       </div>
     </SidebarContentLayout>
   )

@@ -30,13 +30,6 @@ vi.mock("../editor-adapter-service", () => ({
   },
 }))
 
-vi.mock("../content-service", () => ({
-  contentService: {
-    getContent: vi.fn(),
-    getSkillDetail: vi.fn(),
-  },
-}))
-
 vi.mock("../definitions/generated/main-registry", () => ({
   editorAdapterById: new Map([
     ["test-editor", {
@@ -77,7 +70,6 @@ vi.mock("../config-store", () => ({
 }))
 
 import { editorInstallService } from "../editor-install-service"
-import { contentService } from "../content-service"
 
 const tempRoots: string[] = []
 
@@ -89,23 +81,18 @@ async function createTempRoot(): Promise<string> {
 
 function mockConfiguredProjects(paths: string[]) {
   mocks.configLoad.mockResolvedValue({
-    activeRepoUuid: null,
     agent: {
       defaultPermissionMode: "default",
       defaultProviderModel: null,
     },
     global: {
-      contentSortOrder: "modified-desc",
-      favorites: { prompt: [], rule: [], skill: [] },
       projects: paths.map((projectPath, index) => ({
         id: `project-${index + 1}`,
         name: `Project ${index + 1}`,
         path: projectPath,
       })),
-      recentlyViewed: { prompt: [], rule: [], skill: [] },
       themeMode: "system",
     },
-    repositories: [],
   })
 }
 
@@ -170,9 +157,17 @@ describe("EditorInstallService path security", () => {
   it("rejects Rule install targets outside configured editor rule roots", async () => {
     const configuredRoot = await createTempRoot()
     mockConfiguredProjects([configuredRoot])
-    vi.mocked(contentService.getContent).mockResolvedValue({
-      content: "# Escaped Rule\n",
-    } as Awaited<ReturnType<typeof contentService.getContent>>)
+    const readPreparedRule = vi.fn(async () => "# Escaped Rule\n")
+    editorInstallService.setPreparedSourceProvider({
+      hasPreparedSource: () => true,
+      readPreparedRule,
+      readPreparedSkill: vi.fn(),
+      readPreparedSkillAttachmentText: vi.fn(),
+      beginPreparedInstall: vi.fn(async () => undefined),
+      endPreparedInstall: vi.fn(async () => undefined),
+      copyPreparedSkillAttachment: vi.fn(async () => undefined),
+      markPreparedInstalled: vi.fn(async () => undefined),
+    })
     mocks.resolveTarget.mockResolvedValue({
       contentType: "rule",
       editorId: "test-editor",
@@ -189,6 +184,7 @@ describe("EditorInstallService path security", () => {
       contentId: "foo/../../settings",
       contentType: "rule",
       editorId: "test-editor",
+      preparedSourceId: "prepared-1",
       projectPath: configuredRoot,
       scope: "project",
     }
@@ -199,6 +195,6 @@ describe("EditorInstallService path security", () => {
       permissionGuard: createPermissionGuard(),
     })).rejects.toThrow("安装目标不在已配置编辑器路径中。")
 
-    expect(contentService.getContent).not.toHaveBeenCalled()
+    expect(readPreparedRule).not.toHaveBeenCalled()
   })
 })

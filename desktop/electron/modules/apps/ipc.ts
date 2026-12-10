@@ -16,26 +16,6 @@ import { mainNavigationTargetSchema, mainNavigationRequestSchema } from "../../.
 
 const systemAppIdSchema = z.enum(SYSTEM_APP_IDS)
 
-const contentOpenRequestSchema = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("create"),
-    requestId: z.string().min(1),
-    contentType: z.enum(["rule", "skill"]),
-  }).passthrough(),
-  z.object({
-    kind: z.literal("detail"),
-    requestId: z.string().min(1),
-    contentType: z.enum(["rule", "skill"]),
-    contentId: z.string().min(1),
-  }).passthrough(),
-  z.object({
-    kind: z.literal("edit-overwrite"),
-    requestId: z.string().min(1),
-    contentType: z.enum(["rule", "skill"]),
-    contentId: z.string().min(1),
-  }).passthrough(),
-])
-
 const gitOpenRequestSchema = z.object({
   requestId: z.string().min(1),
   repositoryId: z.string().min(1),
@@ -54,7 +34,6 @@ const mailInternalOpenRequestSchema = z.object({ requestId: z.string().min(1), m
 const openSystemAppRequestSchema = z.object({
   appId: systemAppIdSchema,
   options: z.object({
-    contentOpenRequest: contentOpenRequestSchema.optional(),
     gitOpenRequest: gitOpenRequestSchema.optional(),
     terminalOpenRequest: terminalOpenRequestSchema.optional(),
     mailOpenRequest: mailOpenRequestSchema.nullable().optional(),

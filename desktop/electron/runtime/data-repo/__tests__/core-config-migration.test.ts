@@ -35,7 +35,7 @@ describe("core.config schema (T2.7)", () => {
     expect(isLegacyCoreConfigV0({ random: 1 })).toBe(false)
   })
 
-  it("v0 -> v1 migration adds schemaVersion and preserves required fields", async () => {
+  it("v0 -> v1 migration adds schemaVersion, preserves global, and strips retired repository fields", async () => {
     const v0 = {
       activeRepoUuid: "abc",
       repositories: [{ uuid: "abc", name: "demo" }],
@@ -49,8 +49,8 @@ describe("core.config schema (T2.7)", () => {
       data: v0,
     })
     expect(result.schemaVersion).toBe(1)
-    expect(result.activeRepoUuid).toBe("abc")
-    expect(result.repositories).toHaveLength(1)
+    expect(result).not.toHaveProperty("activeRepoUuid")
+    expect(result).not.toHaveProperty("repositories")
     expect(result.global).toEqual({ theme: "dark" })
     expect(coreConfigSchema.validate(result)).toBe(true)
   })
@@ -59,17 +59,13 @@ describe("core.config schema (T2.7)", () => {
     expect(coreConfigSchema.validate({})).toBe(false)
     expect(
       coreConfigSchema.validate({
-        schemaVersion: 1,
-        activeRepoUuid: null,
-        repositories: "not-an-array",
+        schemaVersion: 2,
         global: {},
       }),
     ).toBe(false)
     expect(
       coreConfigSchema.validate({
         schemaVersion: 1,
-        activeRepoUuid: null,
-        repositories: [],
         global: null,
       }),
     ).toBe(false)
@@ -97,12 +93,6 @@ describe("core.config schema (T2.7)", () => {
           if (isLegacyCoreConfigV0(raw)) {
             const promoted: CoreConfigV1 = {
               schemaVersion: 1,
-              activeRepoUuid:
-                typeof (raw as Record<string, unknown>).activeRepoUuid === "string"
-                || (raw as Record<string, unknown>).activeRepoUuid === null
-                  ? ((raw as Record<string, unknown>).activeRepoUuid as string | null)
-                  : null,
-              repositories: ((raw as Record<string, unknown>).repositories as CoreConfigV1["repositories"]) ?? [],
               global: ((raw as Record<string, unknown>).global as Record<string, unknown>) ?? {},
             }
             return { schemaVersion: 1, singleton: promoted, items: {} }
@@ -113,8 +103,7 @@ describe("core.config schema (T2.7)", () => {
 
       const config = await ns.getSingleton()
       expect(config?.schemaVersion).toBe(1)
-      expect(config?.activeRepoUuid).toBe("uuid-1")
-      expect(config?.repositories).toHaveLength(1)
+      expect(config?.global).toEqual({ theme: "system" })
 
       // Persist + re-read: the on-disk file should now be in v1 envelope shape.
       await ns.setSingleton(config!)

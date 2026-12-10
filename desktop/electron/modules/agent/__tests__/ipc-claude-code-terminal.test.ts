@@ -79,8 +79,9 @@ describe("Claude Code terminal IPC", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     configStoreMock.load.mockResolvedValue({
-      repositories: [{ uuid: "project-1", name: "Project One", localPath: "/repo", contentDirs: {} }],
-      global: { projects: [] },
+      global: {
+        projects: [{ id: "project-1", name: "Project One", path: "/repo" }],
+      },
     })
     runtimeBinaryMock.resolveBundledClaudeExecutable.mockReturnValue("/app/claude")
   })
@@ -183,8 +184,7 @@ describe("Claude Code terminal IPC", () => {
 
   it("launches with the default permission mode configured for Agent conversations", async () => {
     configStoreMock.load.mockResolvedValue({
-      repositories: [{ uuid: "project-1", name: "Project One", localPath: "/repo", contentDirs: {} }],
-      global: { projects: [] },
+      global: { projects: [{ id: "project-1", name: "Project One", path: "/repo" }] },
       agent: { defaultPermissionMode: "bypassPermissions" },
     })
     const buildEnv = vi.fn().mockResolvedValue({ ANTHROPIC_AUTH_TOKEN: "token-value" })
@@ -202,8 +202,7 @@ describe("Claude Code terminal IPC", () => {
 
     // Configs written before the setting existed still launch with the safe default mode.
     configStoreMock.load.mockResolvedValue({
-      repositories: [{ uuid: "project-1", name: "Project One", localPath: "/repo", contentDirs: {} }],
-      global: { projects: [] },
+      global: { projects: [{ id: "project-1", name: "Project One", path: "/repo" }] },
       agent: {},
     })
 

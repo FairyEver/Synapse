@@ -6,13 +6,17 @@
  */
 
 import { z } from "zod"
-import { shell } from "electron"
+import { shell, type OpenDialogOptions } from "electron"
 import { lstat } from "node:fs/promises"
 import path from "node:path"
 import type { IpcModule } from "../../runtime/ipc/types"
+import { showSenderOpenDialog } from "../../runtime/ipc/sender-dialog"
+import { createMainLogger } from "../../services/log-store"
 import { runGuardedShellOperation } from "./guarded-shell"
 import { SKILL_NAME_PATTERN } from "../../../src/lib/skill-name-input"
 import { sanitizeUrl } from "../../../src/lib/url-sanitize"
+
+const logger = createMainLogger("ipc.shell")
 
 export const shellIpcModule: IpcModule = {
   id: "shell",
@@ -72,6 +76,22 @@ export const shellIpcModule: IpcModule = {
             if (await shell.openPath(directoryPath)) throw new Error("无法打开文件夹。")
           },
         })
+      },
+    },
+    chooseDirectory: {
+      kind: "invoke",
+      operationId: "app.shell.directory.choose",
+      request: z.void(),
+      response: z.string().nullable(),
+      handler: async (ctx) => {
+        logger.info("Opening native directory picker.")
+        const options: OpenDialogOptions = {
+          properties: ["openDirectory"],
+        }
+        const result = await showSenderOpenDialog(ctx, options)
+        const selectedPath = result.canceled ? null : result.filePaths[0] ?? null
+        logger.info(`Native directory picker closed. canceled: ${result.canceled}, selectedPath: ${selectedPath}`)
+        return selectedPath
       },
     },
   },

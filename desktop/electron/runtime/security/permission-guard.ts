@@ -12,6 +12,7 @@
  */
 
 export type PermissionAction =
+  | "content.read"
   | "database.read"
   | "database.mutate"
   | "fs.write"
@@ -43,8 +44,6 @@ export type PermissionAction =
   | "workflow.run"
   | "workflow.read"
   | "workflow.mutate"
-  | "content.read"
-  | "content.mutate"
   | "terminal.discover"
   | "terminal.state.read"
   | "terminal.metadata.read"

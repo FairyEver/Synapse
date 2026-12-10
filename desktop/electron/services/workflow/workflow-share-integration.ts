@@ -20,7 +20,7 @@ interface WorkflowShareIntegrationDeps {
   readonly paramPresets: Pick<WorkflowParamPresetService, "list" | "deleteForWorkflow">
   readonly eventBus: Pick<EventBus, "emit">
   readonly gitCommandRunner: GitClientCommandRunner
-  readonly loadConfig: () => Promise<Pick<SynapseConfig, "repositories" | "global">>
+  readonly loadConfig: () => Promise<Pick<SynapseConfig, "global">>
   readonly drive: {
     getDriveItem: (itemId: string) => Promise<{
       id: string
@@ -42,31 +42,11 @@ export function createWorkflowShareIntegration(deps: WorkflowShareIntegrationDep
   return {
     loadProjects: async () => {
       const config = await deps.loadConfig()
-      const repositories = await Promise.all(config.repositories.map(async (repository) => {
-        let gitRemoteFingerprint: string | undefined
-        try {
-          const result = await deps.gitCommandRunner.run({
-            cwd: repository.localPath,
-            args: ["config", "--get", "remote.origin.url"],
-            operation: "workflow.share.project-fingerprint",
-            repositoryId: repository.uuid,
-            logFailure: false,
-            timeoutMs: 2_000,
-          })
-          gitRemoteFingerprint = workflowShareGitRemoteFingerprint(result.stdout)
-        } catch {
-          // 不是 Git 仓库或没有 origin 时仍可按名称和项目类型匹配。
-        }
-        return { id: repository.uuid, name: repository.name, type: "repository", gitRemoteFingerprint }
+      return config.global.projects.map((project) => ({
+        id: project.id,
+        name: project.name,
+        type: project.capabilities?.knowledgeBase ? "knowledge-base" : "project",
       }))
-      return [
-        ...repositories,
-        ...config.global.projects.map((project) => ({
-          id: project.id,
-          name: project.name,
-          type: project.capabilities?.knowledgeBase ? "knowledge-base" : "project",
-        })),
-      ]
     },
     countLinkedAutomations: async (workflowIds: readonly string[]) => {
       const ids = new Set(workflowIds)

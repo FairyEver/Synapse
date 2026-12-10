@@ -20,7 +20,7 @@ import { ScrollArea } from "../../../src/components/ui/scroll-area"
 import { Spinner } from "../../../src/components/ui/spinner"
 import { useAppConfig } from "../../../src/app-shell/config"
 import { requireBridgeDomain } from "../../../src/lib/electron-bridge"
-import { useEditorAdaptersForContentType } from "../../../src/modules/content/hooks/use-editor-adapters-for-content-type"
+import { useEditorAdaptersForContentType } from "../../../src/modules/installers/shared/use-editor-adapters-for-content-type"
 import { SharedInstallerFlow } from "../../../src/modules/installers/shared/shared-installer-flow"
 import type { SynapseInstallerSource } from "../../../src/types/installers"
 import { SystemAppWindowShell } from "../../../src/modules/apps/components/system-app-window-shell"
@@ -102,7 +102,7 @@ function SkillSourceInput({
 
   const chooseDirectory = async () => {
     setError("")
-    const selected = await requireBridgeDomain("settings").repository.chooseDirectory()
+    const selected = await requireBridgeDomain("shell").chooseDirectory()
     if (!selected) return
     setSourceDirectoryPath(selected)
     await prepare(selected)

@@ -349,6 +349,14 @@ const forbiddenExtraResourceFiles = [
     label: "retired Enterprise WeChat Skills",
   },
   {
+    relativePath: "synapse-skill/content",
+    label: "retired Resource Repository content Skills",
+  },
+  {
+    relativePath: "synapse-skill/repository",
+    label: "retired Resource Repository settings Skills",
+  },
+  {
     relativePath: "database/mcp/index.js",
     label: "retired stdio MCP bridge",
   },
@@ -1078,7 +1086,10 @@ async function verifyResources(resourcesPath, label) {
       || relativePath.startsWith("dist-electron/app-capabilities/tunnel/")
       || /^dist-electron\/synapse-capabilities\/shared\/tunnel-domain\./u.test(relativePath)
       || /^dist-electron\/electron\/runtime\/data-repo\/schemas\/tunnel\./u.test(relativePath)
-      || /^node_modules\/@synapse\/shared\/dist\/tunnel-(?:contracts|stream-node)\./u.test(relativePath)) {
+      || /^node_modules\/@synapse\/shared\/dist\/tunnel-(?:contracts|stream-node)\./u.test(relativePath)
+      || relativePath.startsWith("dist-electron/app-capabilities/rule-installer/")
+      || /^dist-electron\/synapse-capabilities\/shared\/(?:content|repository)-domain\./u.test(relativePath)
+      || /^dist-electron\/electron\/modules\/(?:content|repository|identity|user-profile|install-status|editor-install-status)\//u.test(relativePath)) {
       failures.push(`retired runtime must not be packaged: ${relativePath}`)
     }
     if (node.unpacked) {

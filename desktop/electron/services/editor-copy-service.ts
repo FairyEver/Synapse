@@ -17,7 +17,7 @@ import { configStore } from "./config-store"
 import { editorInstallService } from "./editor-install-service"
 import { pathExists } from "./fs-utils"
 import { createMainLogger } from "./log-store"
-import { prepareQuickPublishDraft } from "./editor-scan-service"
+import { readScannedRuleTextForCopy } from "./editor-scan-service"
 import {
   formatEditorWriteFailure,
   readExistingTextFile,
@@ -255,27 +255,21 @@ class EditorCopyService {
       throw new Error("当前编辑器没有返回合法的 Rule 复制目标。")
     }
 
-    const draft = await prepareQuickPublishDraft({
+    const ruleBody = await readScannedRuleTextForCopy({
       itemName: payload.source.itemName,
       itemPath: payload.source.itemPath,
-      itemType: "rule",
-      metadata: payload.source.metadata,
       ruleContent: payload.source.content,
     }, security)
-
-    if (draft.itemType !== "rule") {
-      throw new Error("读取 Rule 内容失败。")
-    }
 
     const installStrategy = editorInstallStrategyById.get(payload.targetEditorId)
     const content = installStrategy
       ? await installStrategy.prepareRuleFileContent({
           payload: createInstallPayload(payload),
           readExistingTextFile,
-          ruleBody: draft.content,
+          ruleBody,
           targetPath: target.targetPath,
         })
-      : draft.content
+      : ruleBody
 
     await replaceFileAtomically(target.targetPath, content)
   }

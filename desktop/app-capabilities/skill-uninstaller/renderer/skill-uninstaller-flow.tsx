@@ -83,7 +83,7 @@ export function SkillUninstallerFlow({
   const activeUninstallIdRef = useRef<string | null>(null)
   const uninstallCancelRequestedRef = useRef(false)
   const skillUninstallerBridge = useMemo(getSkillUninstallerBridge, [])
-  const repositoryBridge = useMemo(() => requireBridgeDomain("settings").repository, [])
+  const shellBridge = useMemo(() => requireBridgeDomain("shell"), [])
 
   const normalizedQuery = useMemo<SkillUninstallQuery>(() => ({
     name: query.name.trim(),
@@ -339,7 +339,7 @@ export function SkillUninstallerFlow({
   }
 
   const chooseSearchRoot = async () => {
-    const selectedPath = await repositoryBridge.chooseDirectory()
+    const selectedPath = await shellBridge.chooseDirectory()
     if (selectedPath) {
       updateQuery((current) => ({ ...current, searchRootPath: selectedPath }))
       void scanNameOptions(selectedPath)

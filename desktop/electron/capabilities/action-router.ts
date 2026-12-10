@@ -17,7 +17,6 @@ export type SynapseActionRouter = {
 export type SynapseActionRouterDeps = {
   readonly appDispatch: DomainDispatch
   readonly automationDispatch: DomainDispatch
-  readonly contentDispatch: DomainDispatch
   readonly databaseDispatch: DomainDispatch
   readonly driveDispatch: DomainDispatch
   readonly mailDispatch?: DomainDispatch
@@ -28,7 +27,6 @@ export type SynapseActionRouterDeps = {
   readonly channelsDispatch?: DomainDispatch
   readonly stateSyncDispatch?: DomainDispatch
   readonly modelPriceDispatch: DomainDispatch
-  readonly repositoryDispatch: DomainDispatch
   readonly workflowDispatch: DomainDispatch
 }
 
@@ -38,7 +36,6 @@ export function createSynapseActionRouter(deps: SynapseActionRouterDeps): Synaps
       const domainId = resolveActionDomainId(action)
       if (domainId === "app") return deps.appDispatch(action, params, context)
       if (domainId === "automation") return deps.automationDispatch(action, params, context)
-      if (domainId === "content") return deps.contentDispatch(action, params, context)
       if (domainId === "database") return deps.databaseDispatch(action, params, context)
       if (domainId === "drive") return deps.driveDispatch(action, params, context)
       if (domainId === "mail") { if (!deps.mailDispatch) throw new Error("Mail dispatcher is not configured"); return deps.mailDispatch(action, params, context) }
@@ -64,7 +61,6 @@ export function createSynapseActionRouter(deps: SynapseActionRouterDeps): Synaps
         return deps.stateSyncDispatch(action, params, context)
       }
       if (domainId === "model_price") return deps.modelPriceDispatch(action, params, context)
-      if (domainId === "repository") return deps.repositoryDispatch(action, params, context)
       if (domainId === "workflow") return deps.workflowDispatch(action, params, context)
       throw new Error(`Unknown action: ${action}`)
     },

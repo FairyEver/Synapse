@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest"
 
-import { getRepositoryNameFromPath } from "../path-utils"
+import { getProjectNameFromPath } from "../path-utils"
 
-describe("getRepositoryNameFromPath", () => {
+describe("getProjectNameFromPath", () => {
   it("reads the last segment from Windows paths", () => {
-    expect(getRepositoryNameFromPath("C:\\Users\\Ada\\SynapseRepo")).toBe("SynapseRepo")
-    expect(getRepositoryNameFromPath("C:\\Users\\Ada\\SynapseRepo\\")).toBe("SynapseRepo")
+    expect(getProjectNameFromPath("C:\\Users\\Ada\\SynapseProject")).toBe("SynapseProject")
+    expect(getProjectNameFromPath("C:\\Users\\Ada\\SynapseProject\\")).toBe("SynapseProject")
   })
 })

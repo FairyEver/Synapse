@@ -31,11 +31,9 @@ const DOMAIN_ALIASES: Readonly<Record<string, readonly string[]>> = {
   skill_hub: ["Synapse Skill Hub", "团队 Skill", "本人团队", "上传 Skill", "Skill 发布", "Skill 回执"],
   app: ["应用", "终端", "通知", "模板", "文件", "密钥", "app", "terminal", "notification", "secret"],
   automation: ["自动化", "定时任务", "调度", "cron", "automation", "schedule"],
-  content: ["资源", "规则", "技能", "提示词", "content", "rule", "skill", "prompt"],
   database: ["数据库", "表", "字段", "记录", "SQL", "database", "table", "field", "row"],
   drive: ["云盘", "文件", "分享", "站点", "评论", "同步", "drive", "share", "site", "comment", "sync"],
   model_price: ["模型价格", "费用", "价格", "model price", "pricing", "cost"],
-  repository: ["仓库", "repository", "repo"],
   workflow: ["工作流", "节点", "workflow", "node"],
 }
 

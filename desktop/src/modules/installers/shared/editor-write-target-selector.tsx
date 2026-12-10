@@ -12,7 +12,6 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { getContentTypeDefinition } from "@/config/content-types"
 import type { SynapseContentType } from "@/types/content"
 import type { SynapseProjectConfig } from "@/types/config"
 import type {
@@ -108,7 +107,7 @@ function EditorWriteTargetSelector({
   projects,
   resolveTarget,
 }: EditorWriteTargetSelectorProps) {
-  const definition = getContentTypeDefinition(contentType)
+  const contentTypeLabel = contentType === "skill" ? "Skill" : "Rule"
   const copy = actionKind === "copy"
   const logger = useMemo(() => createRendererLogger(loggerName), [loggerName])
   const [scope, setScope] = useState<SynapseEditorInstallScope>("global")
@@ -118,7 +117,7 @@ function EditorWriteTargetSelector({
   const [projectTargetState, setProjectTargetState] = useState<InstallTargetState>(createIdleTargetState)
   const lastSelectionKeyRef = useRef<string | null>(null)
   const onSelectionChangeRef = useRef(onSelectionChange)
-  const hasDirectoryPicker = Boolean(window.synapse?.settings.repository)
+  const hasDirectoryPicker = Boolean(window.synapse?.shell?.chooseDirectory)
 
   const selectedProject = projects.find((project) => project.id === projectSelection) ?? null
   const projectPath =
@@ -327,14 +326,14 @@ function EditorWriteTargetSelector({
   }, [activeTarget, activeTargetState, onSelectionChange, projectPath, scope])
 
   const handleBrowseDirectory = async () => {
-    const bridge = window.synapse?.settings.repository
+    const chooseDirectory = window.synapse?.shell?.chooseDirectory
 
-    if (!bridge) {
+    if (!chooseDirectory) {
       return
     }
 
     try {
-      const selectedPath = await bridge.chooseDirectory()
+      const selectedPath = await chooseDirectory()
 
       if (!selectedPath) {
         return
@@ -441,7 +440,7 @@ function EditorWriteTargetSelector({
               <p className="text-xs text-muted-foreground">
                 {activeTarget.targetKind === "file"
                   ? "将写入单个文件。"
-                  : `将写入 ${definition.singularLabel} 目录。`}
+                  : `将写入 ${contentTypeLabel} 目录。`}
               </p>
             </>
           ) : activeTarget?.status === "conflict" ? (

@@ -29,19 +29,6 @@ describe("scan item detail dialog layout", () => {
     expect(source).toContain('<ScrollArea className="mt-4 min-h-0 flex-1">')
   })
 
-  it("uses import wording for external scan items", async () => {
-    const source = await readFile(
-      new URL("../components/scan-item-detail-dialog.tsx", import.meta.url),
-      "utf8",
-    )
-
-    expect(source).toContain("导入到仓库")
-    expect(source).toContain("查看仓库内容")
-    expect(source).toContain("作为新内容导入")
-    expect(source).not.toContain("保存到仓库")
-    expect(source).not.toContain("作为新内容保存")
-  })
-
   it("offers editor copy from scan item details", async () => {
     const source = await readFile(
       new URL("../components/scan-item-detail-dialog.tsx", import.meta.url),
@@ -61,11 +48,14 @@ describe("scan item detail dialog layout", () => {
     const menuEnd = source.indexOf("</DropdownMenuContent>", menuStart)
     const menuSource = source.slice(menuStart, menuEnd)
 
-    expect(menuSource.match(/<DropdownMenuGroup>/g)).toHaveLength(3)
-    expect(menuSource.match(/<DropdownMenuSeparator \/>/g)).toHaveLength(2)
+    expect(menuSource.match(/<DropdownMenuGroup>/g)).toHaveLength(2)
+    expect(menuSource.match(/<DropdownMenuSeparator \/>/g)).toHaveLength(1)
     expect(menuSource).toMatch(
-      /<DropdownMenuGroup>[\s\S]*\{primaryActionLabel\}[\s\S]*重新安装[\s\S]*发布到仓库[\s\S]*<\/DropdownMenuGroup>[\s\S]*<DropdownMenuSeparator \/>[\s\S]*<DropdownMenuGroup>[\s\S]*移到废纸篓[\s\S]*<\/DropdownMenuGroup>[\s\S]*<DropdownMenuSeparator \/>[\s\S]*<DropdownMenuGroup>[\s\S]*复制到其它编辑器[\s\S]*<\/DropdownMenuGroup>/,
+      /<DropdownMenuGroup>[\s\S]*移到废纸篓[\s\S]*<\/DropdownMenuGroup>[\s\S]*<DropdownMenuSeparator \/>[\s\S]*<DropdownMenuGroup>[\s\S]*复制到其它编辑器[\s\S]*<\/DropdownMenuGroup>/,
     )
+    expect(menuSource).not.toContain("发布到仓库")
+    expect(menuSource).not.toContain("导入到仓库")
+    expect(menuSource).not.toContain("重新安装")
   })
 
   it("uses copy wording for editor copy", async () => {
@@ -86,7 +76,7 @@ describe("scan item detail dialog layout", () => {
 
   it("keeps shared editor write target copy wording neutral", async () => {
     const source = await readFile(
-      new URL("../../content/components/editor-write-target-selector.tsx", import.meta.url),
+      new URL("../../installers/shared/editor-write-target-selector.tsx", import.meta.url),
       "utf8",
     )
 
@@ -144,60 +134,6 @@ describe("scan item detail dialog layout", () => {
     expect(source).toMatch(/if \(item\.type === "skill"\) \{[\s\S]*onRequestSkillUninstall\?\.\(item\)[\s\S]*return[\s\S]*\}[\s\S]*setIsTrashConfirmOpen\(true\)/)
     expect(source).toContain('if (!item || item.type !== "rule" || trashDisabledReason) return')
     expect(source).toContain('{item.type === "rule" ? (')
-  })
-
-  it("offers a publish-to-repo action for synapse-installed scan items", async () => {
-    const source = await readFile(
-      new URL("../components/scan-item-detail-dialog.tsx", import.meta.url),
-      "utf8",
-    )
-
-    expect(source).toContain("发布到仓库")
-    expect(source).toContain("canPublishToRepo")
-    expect(source).toContain('item.source === "synapse"')
-  })
-
-  it("guards reinstall with the same disabled reason as repository actions", async () => {
-    const source = await readFile(
-      new URL("../components/scan-item-detail-dialog.tsx", import.meta.url),
-      "utf8",
-    )
-
-    expect(source).toContain("if (!item?.synapseContentId || disabledReason) return")
-    expect(source).toContain("disabled={isReinstallBusy || disabledReason !== null}")
-    expect(source).toContain("}, [disabledReason, item, notifyError])")
-  })
-
-  it("asks user to choose between overwrite and publish-as-new", async () => {
-    const source = await readFile(
-      new URL("../components/scan-item-detail-dialog.tsx", import.meta.url),
-      "utf8",
-    )
-
-    expect(source).toContain("覆盖现有内容")
-    expect(source).toContain("发布为新内容")
-    expect(source).toContain("isPublishChoiceOpen")
-  })
-
-  it("dispatches edit-overwrite for the overwrite choice", async () => {
-    const source = await readFile(
-      new URL("../components/scan-item-detail-dialog.tsx", import.meta.url),
-      "utf8",
-    )
-
-    expect(source).toContain("requestOpenContentEditOverwrite")
-    expect(source).toContain("prepareQuickPublishDraft")
-    expect(source).toContain('kind: "edit-overwrite"')
-  })
-
-  it("falls back to publish-as-new when linked content is unavailable on overwrite", async () => {
-    const source = await readFile(
-      new URL("../components/scan-item-detail-dialog.tsx", import.meta.url),
-      "utf8",
-    )
-
-    expect(source).toContain("setFallbackReason")
-    expect(source).toContain("handlePublishOverwrite")
   })
 
   it("does not call catch on an optional showItemInFolder result", async () => {

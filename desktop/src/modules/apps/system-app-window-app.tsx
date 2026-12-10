@@ -1,12 +1,8 @@
-import { createRendererLogger } from "@/app-shell/logging"
 import { HUB_INSTALLER_VIEW, HUB_INSTALL_REQUEST_PARAM, hubInstallOpenRequestSchema, type HubInstallOpenRequest } from "../../../app-capabilities/skill-hub/shared/install-source"
 import { SkillInstallerModule } from "../../../app-capabilities/skill-installer/renderer"
 import { MailComposeWindow } from "../mail/compose-window"
 import { mailOpenRequestSchema } from "../../../app-capabilities/mail/shared/private-schema"
 import { useCallback, useEffect, useMemo, useState } from "react"
-import {
-  type ContentOpenRequest,
-} from "@/app-shell/content-navigation"
 import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { getSynapseBridge } from "@/lib/electron-bridge"
 import { updateTrackingContext } from "@/lib/ui-tracking"
@@ -21,7 +17,6 @@ import { parseSystemAppId } from "./definitions"
 
 type AppsBridge = {
   readonly navigateMain: import("../../types/bridge").SynapseBridge["apps"]["navigateMain"]
-  readonly onContentOpenRequest: (listener: (request: ContentOpenRequest) => void) => () => void
   readonly onGitOpenRequest: (listener: (request: SynapseSystemAppGitOpenRequest) => void) => () => void
   readonly onTerminalOpenRequest: (listener: (request: SynapseSystemAppTerminalOpenRequest) => void) => () => void
   readonly onMailOpenRequest?: (listener: (request: import("../../../app-capabilities/mail/shared/private-schema").MailOpenRequest) => void) => () => void
@@ -33,16 +28,6 @@ type AppsBridge = {
 function getAppsBridge(): AppsBridge | undefined {
   return (getSynapseBridge() as (ReturnType<typeof getSynapseBridge> & { readonly apps?: AppsBridge }) | undefined)
     ?.apps
-}
-
-function parseInitialContentOpenRequest(): ContentOpenRequest | null {
-  const raw = new URLSearchParams(window.location.search).get("contentOpenRequest")
-  if (!raw) return null
-  try {
-    return JSON.parse(raw) as ContentOpenRequest
-  } catch {
-    return null
-  }
 }
 
 function parseInitialGitOpenRequest(): SynapseSystemAppGitOpenRequest | null {
@@ -140,8 +125,6 @@ function RegisteredSystemAppWindow() {
     () => parseSystemAppId(new URLSearchParams(window.location.search).get("appId")),
     [],
   )
-  const [pendingContentOpenRequest, setPendingContentOpenRequest] =
-    useState<ContentOpenRequest | null>(() => parseInitialContentOpenRequest())
   const [pendingGitOpenRequest, setPendingGitOpenRequest] =
     useState<SynapseSystemAppGitOpenRequest | null>(() => parseInitialGitOpenRequest())
   const [pendingTerminalOpenRequest, setPendingTerminalOpenRequest] =
@@ -161,15 +144,6 @@ function RegisteredSystemAppWindow() {
   useEffect(() => {
     updateTrackingContext({ moduleId: appId ?? "apps", windowType: "system-app" })
   }, [appId])
-
-  useEffect(() => {
-    const bridge = getAppsBridge()
-    if (!bridge) return undefined
-    return bridge.onContentOpenRequest((request) => {
-      replaceOpenRequestInUrl("contentOpenRequest", request)
-      setPendingContentOpenRequest(request)
-    })
-  }, [])
 
   useEffect(() => {
     const bridge = getAppsBridge()
@@ -207,12 +181,6 @@ function RegisteredSystemAppWindow() {
     window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`)
   }, [])
 
-  const forwardContentOpenRequest = useCallback((request: ContentOpenRequest) => {
-    void getAppsBridge()?.navigateMain({ appId: "resource-repository", target: request }).catch((error) => {
-      createRendererLogger("system-app.navigation").warn("Could not open resource in the main window.", { error })
-    })
-  }, [])
-
   if (!appId) {
     return <SystemAppWindowError />
   }
@@ -222,10 +190,6 @@ function RegisteredSystemAppWindow() {
   return (
     <SystemAppContent
       appId={appId}
-      resourceContentOpenRequest={pendingContentOpenRequest}
-      onResourceContentOpenRequestConsumed={(requestId) => {
-        setPendingContentOpenRequest((current) => current?.requestId === requestId ? null : current)
-      }}
       gitOpenRequest={pendingGitOpenRequest}
       onGitOpenRequestConsumed={(requestId) => {
         setPendingGitOpenRequest((current) => current?.requestId === requestId ? null : current)
@@ -243,7 +207,6 @@ function RegisteredSystemAppWindow() {
       onMailInternalOpenRequestConsumed={(requestId) => {
         setPendingMailInternalOpenRequest((current) => current?.requestId === requestId ? null : current)
       }}
-      onContentOpenRequest={forwardContentOpenRequest}
     />
   )
 }

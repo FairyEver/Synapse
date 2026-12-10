@@ -662,49 +662,7 @@ describe("Synapse user variables config", () => {
     ])
   })
 
-  it("migrates legacy repository variables into global variables without keeping repository variables", () => {
-    const config = sanitizeSynapseConfig({
-      activeRepoUuid: "repo-2",
-      repositories: [
-        {
-          uuid: "repo-1",
-          name: "First Repo",
-          localPath: "/repo/first",
-          contentDirs: {},
-          variables: [
-            { name: "TOKEN", value: "first-secret", description: "first token" },
-            { name: "SHARED", value: "same" },
-          ],
-        },
-        {
-          uuid: "repo-2",
-          name: "Active Repo",
-          localPath: "/repo/active",
-          contentDirs: {},
-          variables: [
-            { name: "TOKEN", value: "active-secret", description: "active token" },
-            { name: "SHARED", value: "same" },
-            { name: "OTHER", value: "other-secret" },
-          ],
-        },
-      ],
-      global: { themeMode: "light", projects: [] },
-    })
-
-    expect(config.repositories.every((repository) => !("variables" in repository))).toBe(true)
-    expect(config.global.variables).toEqual([
-      { name: "TOKEN", value: "active-secret", description: "active token" },
-      { name: "SHARED", value: "same" },
-      { name: "OTHER", value: "other-secret" },
-      {
-        name: "TOKEN__First_Repo",
-        value: "first-secret",
-        description: "first token；来源：First Repo",
-      },
-    ])
-  })
-
-  it("preserves existing global variables before adding legacy repository variables", () => {
+  it("ignores legacy repository fields while preserving existing global variables", () => {
     const config = sanitizeSynapseConfig({
       activeRepoUuid: "repo-1",
       repositories: [{
@@ -724,10 +682,10 @@ describe("Synapse user variables config", () => {
       },
     })
 
+    expect("repositories" in config).toBe(false)
+    expect("activeRepoUuid" in config).toBe(false)
     expect(config.global.variables).toEqual([
       { name: "TOKEN", value: "global-secret", description: "global token" },
-      { name: "TOKEN__Repo", value: "repo-secret", description: "来源：Repo" },
-      { name: "NEW_ONE", value: "new-secret" },
     ])
   })
 

@@ -1123,7 +1123,7 @@ describe("DiagnosticsService.exportBundle", () => {
     }
     expect(parsedConfigSummary.schemaVersion).toBe(2)
     expect(parsedConfigSummary.secrets).toEqual({ count: 1 })
-    expect(configSummary).toContain('"repositories"')
+    expect(configSummary).not.toContain('"repositories"')
     expect(configSummary).toContain('"secrets"')
     expect(configSummary).not.toContain("API_TOKEN")
     expect(configSummary).not.toContain('"variables"')
@@ -1452,21 +1452,11 @@ function createConfig(options: {
   knowledgeBaseStorage?: SynapseConfig["global"]["knowledgeBaseStorage"]
 } = {}): SynapseConfig {
   return {
-    activeRepoUuid: "repo-1",
-    repositories: [{
-      uuid: "repo-1",
-      name: "Repo",
-      localPath: "/repo",
-      contentDirs: {},
-    }],
     global: {
       themeMode: "system",
       projects: options.projects ?? [{ id: "project-1", name: "Project", path: "/missing-project" }],
       quickInputs: [],
       defaultQuickInputsSeededVersion: null,
-      favorites: { rule: [], skill: [], prompt: [] },
-      recentlyViewed: { rule: [], skill: [], prompt: [] },
-      contentSortOrder: "modified-desc",
       variables: [],
       knowledgeBaseStorage: options.knowledgeBaseStorage ?? { mode: "default" },
       dockAppIds: [...DEFAULT_DOCK_APP_IDS],

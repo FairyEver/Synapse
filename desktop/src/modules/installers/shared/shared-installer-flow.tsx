@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { ChevronRight, Package } from "lucide-react"
 
-import { readContent, resolveEditorInstallTarget } from "@/app-shell/content"
-import { inspectSkillEnvSource, installSourceToEditor } from "@/app-shell/installers"
+import {
+  inspectSkillEnvSource,
+  installSourceToEditor,
+  resolveEditorInstallTarget,
+} from "@/app-shell/installers"
 import { createRendererLogger } from "@/app-shell/logging"
 import { EditorIcon } from "@/components/editor-icon"
 import {
@@ -18,27 +21,26 @@ import {
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
-import { installFormDefinitionByEditorId } from "@/definitions/generated/renderer-registry"
 import {
   SkillEnvValuesDialog,
-} from "@/modules/content/components/skill-env-values-dialog"
+} from "./skill-env-values-dialog"
 import {
   VariableSaveConfirmationDialog,
-} from "@/modules/content/components/variable-save-confirmation-dialog"
+} from "./variable-save-confirmation-dialog"
 import {
   VariableSubstitutionDialog,
-} from "@/modules/content/components/variable-substitution-dialog"
+} from "./variable-substitution-dialog"
 import {
   EditorWriteTargetSelector,
   type EditorWriteTargetInitialSelection,
   type EditorWriteTargetSelection,
   type ResolveEditorTargetInput,
-} from "@/modules/content/components/editor-write-target-selector"
+} from "./editor-write-target-selector"
 import {
   buildUserSecretChangeSet,
   hasUserSecretChanges,
   type UserSecretChangeSet,
-} from "@/modules/content/lib/repository-variables"
+} from "./skill-secret-changes"
 import type { SynapseProjectConfig } from "@/types/config"
 import type {
   SynapseEditorAdapterSummary,
@@ -49,7 +51,6 @@ import type {
   SynapseInstallerSource,
   SynapseSkillEnvDeclaration,
 } from "@/types/installers"
-import { detectPlaceholders } from "@/lib/variable-substitution"
 import { useAppNotifications } from "@/app-shell/notifications"
 import { requireBridgeDomain } from "@/lib/electron-bridge"
 import type { SecretSafeView } from "../../../../app-capabilities/secrets/shared/schema"
@@ -94,26 +95,7 @@ function getKindLabel(kind: SynapseInstallerKind | undefined) {
   if (kind === "skill") {
     return "Skill"
   }
-  if (kind === "rule") {
-    return "Rule"
-  }
   return "内容"
-}
-
-async function readInstallerSourceContent(source: SynapseInstallerSource): Promise<string> {
-  if (source.kind === "rule") {
-    if (source.body !== undefined) return source.body
-    if (source.origin === "repository") {
-      return (await readContent("rule", source.repositoryContentId ?? source.sourceIdentity)).content
-    }
-    throw new Error("Rule 安装源正文不可用。")
-  }
-
-  if (source.mainContent !== undefined) return source.mainContent
-  if (source.origin === "repository") {
-    return (await readContent("skill", source.repositoryContentId ?? source.sourceIdentity)).content
-  }
-  throw new Error("Skill 安装源正文不可用。")
 }
 
 function findValueByName(
@@ -190,8 +172,6 @@ export function SharedInstallerFlow({
   const [isSavingVariables, setIsSavingVariables] = useState(false)
   const [isOverwriteConfirmOpen, setIsOverwriteConfirmOpen] = useState(false)
   const [isConflictConfirmOpen, setIsConflictConfirmOpen] = useState(false)
-  const [isRuleProjectInstallFormOpen, setIsRuleProjectInstallFormOpen] = useState(false)
-  const [isRuleGlobalInstallFormOpen, setIsRuleGlobalInstallFormOpen] = useState(false)
   const [isCompletionRetryPending, setIsCompletionRetryPending] = useState(false)
 
   const scope = selection?.scope ?? "global"
@@ -202,9 +182,6 @@ export function SharedInstallerFlow({
   const targetScopeLabel = scope === "global"
     ? "全局"
     : projects.find((project) => project.path === selection?.projectPath)?.name ?? "项目"
-  const installFormDefinition = flow.selectedEditor ? installFormDefinitionByEditorId.get(flow.selectedEditor.id) : undefined
-  const RuleProjectInstallForm = installFormDefinition?.RuleProjectInstallForm
-  const RuleGlobalInstallForm = installFormDefinition?.RuleGlobalInstallForm
 
   const resolveTarget = useCallback(async (input: ResolveEditorTargetInput) => {
     if (!flow.source) {
@@ -217,9 +194,8 @@ export function SharedInstallerFlow({
       contentType: flow.source.kind,
       contentId: flow.source.sourceIdentity,
       preparedSourceId: flow.source.preparedSourceId,
-      skillName: flow.source.kind === "skill" ? flow.source.name : undefined,
-      skillTitle: flow.source.kind === "skill" ? flow.source.title : undefined,
-      ruleName: flow.source.kind === "rule" ? flow.source.name : undefined,
+      skillName: flow.source.name,
+      skillTitle: flow.source.title,
     })
   }, [flow.source, targetRefresh])
 
@@ -331,65 +307,48 @@ export function SharedInstallerFlow({
 
     if (!variableConfirmPassedRef.current) {
       try {
-        if (flow.source.kind === "rule") {
-          const content = await readInstallerSourceContent(flow.source)
-          const placeholders = detectPlaceholders(content, { includeCodeBlocks: true })
-          if (placeholders.length > 0) {
-            const list = await secretsBridge.item.list()
-            setUserSecrets(list.secrets)
-            setLegacyInitialValues(Object.fromEntries(placeholders.map((name) => [
-              name,
-              findValueByName(pendingLegacySubstitutionsRef.current, name) ?? "",
-            ])))
-            pendingInstallOptionsRef.current = options
-            setDetectedPlaceholders(placeholders)
+        const inspection = await inspectSkillEnvSource(flow.source)
+        const names = [
+          ...inspection.declarations.map(({ name }) => name),
+          ...inspection.legacyPlaceholders,
+        ]
+        setSkillEnvDeclarations(inspection.declarations)
+        setDetectedPlaceholders(inspection.legacyPlaceholders)
+
+        if (names.length > 0) {
+          const list = await secretsBridge.item.list()
+          const envInitialValues = Object.fromEntries(inspection.declarations.map(({ name, defaultValue }) => [
+            name,
+            findValueByName(pendingSkillEnvValuesRef.current, name)
+              ?? defaultValue
+              ?? "",
+          ]))
+          const nextLegacyInitialValues = Object.fromEntries(inspection.legacyPlaceholders.map((name) => [
+            name,
+            findValueByName(pendingLegacySubstitutionsRef.current, name)
+              ?? "",
+          ]))
+
+          setUserSecrets(list.secrets)
+          setSkillEnvInitialValues(envInitialValues)
+          setLegacyInitialValues(nextLegacyInitialValues)
+          pendingInstallOptionsRef.current = options
+          if (inspection.declarations.length > 0) {
+            setIsSkillEnvConfirmOpen(true)
+          } else {
             setIsVariableConfirmOpen(true)
-            return
           }
-        } else {
-          const inspection = await inspectSkillEnvSource(flow.source)
-          const names = [
-            ...inspection.declarations.map(({ name }) => name),
-            ...inspection.legacyPlaceholders,
-          ]
-          setSkillEnvDeclarations(inspection.declarations)
-          setDetectedPlaceholders(inspection.legacyPlaceholders)
-
-          if (names.length > 0) {
-            const list = await secretsBridge.item.list()
-            const envInitialValues = Object.fromEntries(inspection.declarations.map(({ name, defaultValue }) => [
-              name,
-              findValueByName(pendingSkillEnvValuesRef.current, name)
-                ?? defaultValue
-                ?? "",
-            ]))
-            const nextLegacyInitialValues = Object.fromEntries(inspection.legacyPlaceholders.map((name) => [
-              name,
-              findValueByName(pendingLegacySubstitutionsRef.current, name)
-                ?? "",
-            ]))
-
-            setUserSecrets(list.secrets)
-            setSkillEnvInitialValues(envInitialValues)
-            setLegacyInitialValues(nextLegacyInitialValues)
-            pendingInstallOptionsRef.current = options
-            if (inspection.declarations.length > 0) {
-              setIsSkillEnvConfirmOpen(true)
-            } else {
-              setIsVariableConfirmOpen(true)
-            }
-            return
-          }
-
-          variableConfirmPassedRef.current = true
+          return
         }
+
+        variableConfirmPassedRef.current = true
       } catch (err) {
         setError(err instanceof Error ? err.message : "读取安装源失败。")
         return
       }
     }
 
-    if (activeTarget.status === "conflict" && flow.source.kind === "skill" && !replaceConfirmed && !isCompletionRetryPending) {
+    if (activeTarget.status === "conflict" && !replaceConfirmed && !isCompletionRetryPending) {
       setHubConfirmationToken(undefined)
       setIsConflictConfirmOpen(true)
       return
@@ -401,30 +360,9 @@ export function SharedInstallerFlow({
       && ((activeTarget.targetExists && !activeTarget.ownedTargetExists) || activeTarget.previousSkillPath
         || (flow.source.origin === "skill-hub" && activeTarget.hubInstallation !== undefined
           && activeTarget.hubInstallation?.fingerprint !== flow.source.sourceFingerprint))
-      && flow.source.kind === "skill"
       && !overwriteConfirmed
     ) {
       setIsOverwriteConfirmOpen(true)
-      return
-    }
-
-    if (flow.source.kind === "rule" && scope === "global" && RuleGlobalInstallForm) {
-      if (activeTarget.status !== "ready") {
-        setError("当前还没有可用的安装目标。")
-        return
-      }
-      setError("")
-      setIsRuleGlobalInstallFormOpen(true)
-      return
-    }
-
-    if (flow.source.kind === "rule" && scope === "project" && RuleProjectInstallForm) {
-      if (activeTarget.status !== "ready") {
-        setError("当前还没有可用的安装目标。")
-        return
-      }
-      setError("")
-      setIsRuleProjectInstallFormOpen(true)
       return
     }
 
@@ -516,8 +454,6 @@ export function SharedInstallerFlow({
     await continueInstallAfterVariableSaveDecision()
   }
 
-  const sourceDescription = flow.source?.description ?? ""
-
   const pageSkill = mode === "page" && flow.source?.kind === "skill" && flow.step !== "success"
     ? flow.source
     : null
@@ -570,42 +506,6 @@ export function SharedInstallerFlow({
         onSkip={continueInstallAfterVariableSaveDecision}
         open={isVariableSaveConfirmOpen}
       />
-
-      {RuleGlobalInstallForm && flow.source?.kind === "rule" ? (
-        <RuleGlobalInstallForm
-          editorId={flow.selectedEditor?.id ?? ""}
-          item={{ description: sourceDescription }}
-          isSubmitting={installing}
-          onConfirm={(values) => {
-            setIsRuleGlobalInstallFormOpen(false)
-            void runInstall(values, pendingInstallOptionsRef.current)
-          }}
-          onError={setError}
-          onOpenChange={(next) => {
-            if (!installing) setIsRuleGlobalInstallFormOpen(next)
-          }}
-          open={isRuleGlobalInstallFormOpen}
-          target={activeTarget?.status === "ready" ? activeTarget : null}
-        />
-      ) : null}
-
-      {RuleProjectInstallForm && flow.source?.kind === "rule" ? (
-        <RuleProjectInstallForm
-          editorId={flow.selectedEditor?.id ?? ""}
-          item={{ description: sourceDescription }}
-          isSubmitting={installing}
-          onConfirm={(values) => {
-            setIsRuleProjectInstallFormOpen(false)
-            void runInstall(values, pendingInstallOptionsRef.current)
-          }}
-          onError={setError}
-          onOpenChange={(next) => {
-            if (!installing) setIsRuleProjectInstallFormOpen(next)
-          }}
-          open={isRuleProjectInstallFormOpen}
-          target={activeTarget?.status === "ready" ? activeTarget : null}
-        />
-      ) : null}
 
       <AlertDialog open={isOverwriteConfirmOpen} onOpenChange={setIsOverwriteConfirmOpen}>
         <AlertDialogContent>

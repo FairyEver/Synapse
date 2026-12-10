@@ -1,7 +1,6 @@
 import type {
   SynapseConfigPatch,
   SynapseProjectConfig,
-  SynapseRepositoryConfig,
   SynapseThemeMode,
 } from "@/types/config"
 import type { SettingItem, SettingsContext } from "@/modules/settings/types"
@@ -33,10 +32,6 @@ function getSettingValue(item: SettingItem, context: SettingsContext): unknown {
     return item.getValue(context)
   }
 
-  if (item.key === "repositories") {
-    return context.config.repositories
-  }
-
   if (item.key.startsWith("global.")) {
     return getGlobalSettingValue(item.key.slice("global.".length), context, item.defaultValue)
   }
@@ -51,10 +46,6 @@ function createSettingPatch(item: SettingItem, value: unknown, context: Settings
 
   if (item.createPatch) {
     return item.createPatch(value, context)
-  }
-
-  if (item.key === "repositories") {
-    return { repositories: value as SynapseRepositoryConfig[] }
   }
 
   if (item.key.startsWith("global.")) {

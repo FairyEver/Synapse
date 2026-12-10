@@ -108,7 +108,6 @@ function buildDiagnosticsSummary(report: SynapseDiagnosticsReport): string {
     `- 结果：通过 ${report.summary.ok}，异常 ${report.summary.degraded}，失败 ${report.summary.failed}`,
   ]
   const context = [
-    report.activeContext.repositoryName,
     report.activeContext.projectName,
   ].filter(Boolean).join(" / ")
 

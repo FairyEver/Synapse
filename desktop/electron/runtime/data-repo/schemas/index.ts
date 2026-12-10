@@ -56,10 +56,6 @@ export {
   type WorkflowShareUndoEntryV1,
 } from "./workflow-share-state"
 export {
-  coreIdentitySchema,
-  type CoreIdentityV2,
-} from "./core-identity"
-export {
   driveSyncBaselineSchema,
   driveSyncBindingsSchema,
   driveSyncConflictsSchema,
@@ -75,14 +71,6 @@ export {
   gitCloneJournalSchema,
   type GitCloneJournalEntryV1,
 } from "./git-clone-journal"
-export {
-  repoPendingPushesSchema,
-  type RepoPendingPushV1,
-} from "./repo-pending-pushes"
-export {
-  repoRepositoriesSchema,
-  type RepoRepositoryV1,
-} from "./repo-repositories"
 export {
   quickInputItemsSchema,
   quickInputSettingsSchema,
@@ -242,11 +230,8 @@ import { clientTelemetryEnvironmentSchema, clientTelemetryOutboxSchema } from ".
 import { workflowMigrationStateSchema } from "./workflow-migration-state"
 import { workflowShareStateSchema } from "./workflow-share-state"
 import { cheatCodeStatesSchema } from "./cheat-code-states"
-import { coreIdentitySchema } from "./core-identity"
 import { driveSyncBaselineSchema, driveSyncBindingsSchema, driveSyncConflictsSchema, driveSyncOperationsSchema, driveSyncStateSchema } from "./drive-sync"
 import { gitCloneJournalSchema } from "./git-clone-journal"
-import { repoPendingPushesSchema } from "./repo-pending-pushes"
-import { repoRepositoriesSchema } from "./repo-repositories"
 import { quickInputItemsSchema, quickInputSettingsSchema } from "./quick-input"
 import {
   connectorsItemsSchema,
@@ -315,15 +300,12 @@ export const allSchemas: readonly NamespaceSchema<unknown>[] = [
   customAppsSnapshotSchema,
   clientTelemetryOutboxSchema,
   clientTelemetryEnvironmentSchema,
-  coreIdentitySchema,
   driveSyncBindingsSchema,
   driveSyncBaselineSchema,
   driveSyncOperationsSchema,
   driveSyncConflictsSchema,
   driveSyncStateSchema,
   gitCloneJournalSchema,
-  repoRepositoriesSchema,
-  repoPendingPushesSchema,
   cheatCodeStatesSchema,
   quickInputItemsSchema,
   quickInputSettingsSchema,

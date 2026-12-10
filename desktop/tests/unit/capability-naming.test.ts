@@ -28,8 +28,8 @@ describe("capability naming", () => {
   it("derives canonical IPC and bridge names", () => {
     expect(capabilityIdToIpcChannel("app.database.table.list")).toBe("synapse:app:database:table:list")
     expect(ipcOperationIdToChannel("app.model_price.rule.clear")).toBe("synapse:app:model_price:rule:clear")
-    expect(ipcOperationIdToBridgePath("app.resource_repository.skill.create")).toBe(
-      "resourceRepository.skill.create",
+    expect(ipcOperationIdToBridgePath("app.skill_hub.skill.create")).toBe(
+      "skillHub.skill.create",
     )
   })
 

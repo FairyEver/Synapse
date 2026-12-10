@@ -109,7 +109,7 @@ vi.mock("@/lib/electron-bridge", () => ({
   },
 }))
 
-vi.mock("@/modules/content/hooks/use-editor-adapters-for-content-type", () => ({
+vi.mock("@/modules/installers/shared/use-editor-adapters-for-content-type", () => ({
   useEditorAdaptersForContentType: () => ({
     filteredAdapters: [codexEditor, claudeEditor],
     isLoading: false,

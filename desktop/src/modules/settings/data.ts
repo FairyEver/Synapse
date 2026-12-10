@@ -1,14 +1,12 @@
 import {
   Activity,
   Bot,
-  FolderGit2,
   FolderOpen,
   Info,
   CircleUserRound,
   Network,
   PanelBottom,
   Settings2,
-  Shield,
 } from "lucide-react"
 import { DEFAULT_GLOBAL_CONFIG } from "@/constants/defaults"
 import type { SettingItem, SettingsCategory } from "@/modules/settings/types"
@@ -25,7 +23,7 @@ const settingsCategories: SettingsCategory[] = [
     id: "general",
     icon: Settings2,
     label: "基础设置",
-    description: "身份、外观与应用数据。",
+    description: "外观与应用数据。",
   },
   {
     id: "dock",
@@ -38,12 +36,6 @@ const settingsCategories: SettingsCategory[] = [
     icon: Network,
     label: "MCP",
     description: "服务状态和客户端注册。",
-  },
-  {
-    id: "repositories",
-    icon: FolderGit2,
-    label: "资源仓库",
-    description: "管理 Synapse 内容仓库。",
   },
   {
     id: "projects",
@@ -67,13 +59,7 @@ const settingsCategories: SettingsCategory[] = [
     id: "about",
     icon: Info,
     label: "关于 Synapse",
-    description: "版本、更新和管理员模式。",
-  },
-  {
-    id: "admin",
-    icon: Shield,
-    label: "仓库维护",
-    description: "当前仓库的维护操作。",
+    description: "版本与更新。",
   },
 ]
 
@@ -93,14 +79,6 @@ const settingsItems: SettingItem[] = [
             : "跟随系统",
       value,
     })),
-    scope: "global",
-  },
-  {
-    key: "repositories",
-    label: "本地仓库目录",
-    category: "repositories",
-    type: "list",
-    defaultValue: [],
     scope: "global",
   },
   {

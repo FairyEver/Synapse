@@ -4,7 +4,6 @@
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { ContentOpenRequest } from "@/app-shell/content-navigation"
 import type { SynapseSystemAppTerminalOpenRequest } from "@/modules/apps/types"
 
 import { WORKFLOW_ENTRY_CHEAT_CODE_NAME } from "@/lib/cheat-codes/names"
@@ -16,7 +15,6 @@ const mocks = vi.hoisted(() => ({
     warn: vi.fn(),
   },
   cheatCodeStateListener: null as null | ((state: { name: string; active: boolean }) => void),
-  contentOpenRequestListener: null as null | ((request: ContentOpenRequest) => void),
   terminalOpenRequestListener: null as null | ((request: SynapseSystemAppTerminalOpenRequest) => void),
   getStates: vi.fn(),
   lastDockProps: null as null | {
@@ -74,27 +72,8 @@ vi.mock("@/app-shell/components/app-shell-dock", () => ({
   },
 }))
 
-vi.mock("@/app-shell/components/empty-repository-state", () => ({
-  EmptyRepositoryState: () => <div data-testid="empty-repository-state" />,
-}))
-
-vi.mock("@/app-shell/components/identity-gate", () => ({
-  IdentityGate: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}))
-
-vi.mock("@/app-shell/identity-context", () => ({
-  useCurrentRepoProfile: () => ({ currentRepoProfileState: null }),
-}))
-
 vi.mock("@/components/error-boundary", () => ({
   ErrorBoundary: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}))
-
-vi.mock("@/app-shell/active-repository-switch", () => ({
-  useActiveRepositorySwitch: () => ({
-    isSwitchingRepository: false,
-    openRepositorySwitchDialog: vi.fn(),
-  }),
 }))
 
 vi.mock("@/app-shell/config", () => ({
@@ -105,31 +84,13 @@ vi.mock("@/app-shell/config", () => ({
   }),
 }))
 
-vi.mock("@/app-shell/use-repository-manager", () => ({
-  useActiveRepository: () => ({ uuid: "repo-1", name: "Repo" }),
-  useHasRepositories: () => true,
-  useRepositoryActions: () => ({ syncRepository: vi.fn(async () => ({ message: "ok" })) }),
-  useRepositoryManager: () => ({ refreshRepositoryStates: vi.fn(async () => undefined) }),
-  useRepositoryState: () => ({ status: "ready" }),
-}))
-
 vi.mock("@/app-shell/navigation", () => ({
   publishActiveAppTab: vi.fn(),
   requestOpenSettingsAccount: vi.fn(),
   requestOpenSettingsAbout: vi.fn(),
   requestOpenSettingsDock: vi.fn(),
-  requestOpenSettingsStorage: vi.fn(),
   subscribeOpenAgentSession: () => () => undefined,
   subscribeOpenSettingsTab: () => () => undefined,
-}))
-
-vi.mock("@/app-shell/content-navigation", () => ({
-  subscribeContentOpenRequest: (listener: (request: ContentOpenRequest) => void) => {
-    mocks.contentOpenRequestListener = listener
-    return () => {
-      mocks.contentOpenRequestListener = null
-    }
-  },
 }))
 
 vi.mock("@/app-shell/terminal-navigation", () => ({
@@ -202,15 +163,11 @@ vi.mock("@/modules/apps/components/system-app-content", async () => {
     SystemAppContent: ({
       appId,
       launcherResetKey,
-      resourceContentOpenRequest,
-      onResourceContentOpenRequestConsumed,
       terminalOpenRequest,
       onTerminalOpenRequestConsumed,
     }: {
       appId: string
       launcherResetKey?: number
-      resourceContentOpenRequest?: ContentOpenRequest | null
-      onResourceContentOpenRequestConsumed?: (requestId: string) => void
       terminalOpenRequest?: SynapseSystemAppTerminalOpenRequest | null
       onTerminalOpenRequestConsumed?: (requestId: string) => void
     }) => {
@@ -229,14 +186,6 @@ vi.mock("@/modules/apps/components/system-app-content", async () => {
         <div>
           {appId === "agent" ? "对话模块" : appId === "launcher" ? "应用模块" : appId === "workflow" ? "工作流模块" : appId}
           {appId === "launcher" ? <span>launcher-reset:{launcherResetKey ?? "none"}</span> : null}
-          {resourceContentOpenRequest ? (
-            <button
-              type="button"
-              onClick={() => onResourceContentOpenRequestConsumed?.(resourceContentOpenRequest.requestId)}
-            >
-              {resourceContentOpenRequest.contentType}:{resourceContentOpenRequest.kind}
-            </button>
-          ) : null}
           {terminalOpenRequest ? (
             <button
               type="button"
@@ -255,9 +204,6 @@ vi.mock("@/modules/agent", () => ({ AgentModule: () => <div>对话模块</div> }
 vi.mock("@/modules/automation", () => ({ AutomationModule: () => <div>自动化模块</div> }))
 vi.mock("@/modules/drive", () => ({ DriveModule: () => <div>云盘模块</div> }))
 vi.mock("@/modules/workflow", () => ({ WorkflowModule: () => <div>工作流模块</div> }))
-vi.mock("@/modules/content/components/content-window-page", () => ({
-  ContentWindowPage: () => <div>内容窗口</div>,
-}))
 import App from "@/App"
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -266,7 +212,6 @@ let roots: Root[] = []
 
 beforeEach(() => {
   mocks.cheatCodeStateListener = null
-  mocks.contentOpenRequestListener = null
   mocks.terminalOpenRequestListener = null
   mocks.lastDockProps = null
   mocks.lastSystemAppContentProps = null
@@ -413,26 +358,6 @@ describe("App workflow entry visibility", () => {
     expect(mocks.lastDockProps).not.toHaveProperty("onUnpinApp")
     expect(mocks.lastDockProps).not.toHaveProperty("onMoveApp")
     expect(mocks.updateConfig).not.toHaveBeenCalled()
-  })
-
-  it("opens resource content requests inside the Apps module", async () => {
-    mocks.getStates.mockResolvedValue({})
-
-    await renderApp()
-
-    await act(async () => {
-      mocks.contentOpenRequestListener?.({
-        kind: "detail",
-        requestId: "request-1",
-        contentType: "skill",
-        contentId: "skill-1",
-      })
-      await Promise.resolve()
-    })
-
-    expect(document.body.textContent).toContain("应用模块")
-    expect(document.body.textContent).toContain("skill:detail")
-    expect(mocks.openSystemApp).not.toHaveBeenCalled()
   })
 
   it("opens terminal sessions in the built-in Terminal app instead of a separate window", async () => {

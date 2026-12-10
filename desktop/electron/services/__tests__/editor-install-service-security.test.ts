@@ -24,9 +24,6 @@ const mocks = vi.hoisted(() => ({
   configStore: {
     load: vi.fn(),
   },
-  repositoryStore: {
-    getRepositoryState: vi.fn(),
-  },
 }))
 
 vi.mock("node:fs/promises", async () => {
@@ -59,13 +56,6 @@ vi.mock("../log-store", () => ({
   createMainLogger: () => mocks.logger,
 }))
 
-vi.mock("../content-service", () => ({
-  contentService: {
-    getContent: vi.fn(),
-    getSkillDetail: mocks.getSkillDetail,
-  },
-}))
-
 vi.mock("../config-store", () => ({
   configStore: mocks.configStore,
 }))
@@ -76,11 +66,17 @@ vi.mock("../definitions/generated/main-registry", () => ({
   ]),
 }))
 
-vi.mock("../repository-store", () => ({
-  repositoryStore: mocks.repositoryStore,
-}))
-
 import { editorInstallService } from "../editor-install-service"
+
+function installToEditor(
+  payload: SynapseInstallToEditorPayload,
+  security?: Parameters<typeof editorInstallService.installToEditor>[1],
+) {
+  return editorInstallService.installToEditor({
+    preparedSourceId: "prepared-test",
+    ...payload,
+  }, security)
+}
 
 const tempRoots: string[] = []
 const testDesktopPath = "/tmp/synapse-editor-install-test-desktop"
@@ -119,19 +115,20 @@ function createSkillDetail(contentId: string): SynapseSkillDetail {
 describe("EditorInstallService security", () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.configStore.load.mockResolvedValue({
-      activeRepoUuid: "repo-1",
-      repositories: [{
-        uuid: "repo-1",
-        name: "Repo",
-        localPath: "/repo",
-        contentDirs: {},
-      }],
+    editorInstallService.setPreparedSourceProvider({
+      hasPreparedSource: () => true,
+      readPreparedRule: vi.fn(async () => ""),
+      readPreparedSkill: (_sourceId, contentId) => mocks.getSkillDetail(contentId),
+      readPreparedSkillAttachmentText: vi.fn(async () => null),
+      beginPreparedInstall: vi.fn(async () => undefined),
+      endPreparedInstall: vi.fn(async () => undefined),
+      copyPreparedSkillAttachment: vi.fn(async (_sourceId, _contentId, relativePath) => {
+        throw new Error(`missing attachment: ${relativePath}`)
+      }),
+      markPreparedInstalled: vi.fn(async () => undefined),
     })
-    mocks.repositoryStore.getRepositoryState.mockResolvedValue({
-      status: "ready",
-      isGitRepository: true,
-      gitRootPath: "/repo",
+    mocks.configStore.load.mockResolvedValue({
+      global: { projects: [] },
     })
     mocks.chmod.mockImplementation(async (...args: Parameters<typeof import("node:fs/promises")["chmod"]>) => {
       const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises")
@@ -185,7 +182,7 @@ describe("EditorInstallService security", () => {
       scope: "global",
     }
 
-    await expect(editorInstallService.installToEditor(payload, {
+    await expect(installToEditor(payload, {
       actor: { kind: "user" },
       auditSink: new InMemoryAuditSink(),
       permissionGuard: createPermissionGuard(),
@@ -231,7 +228,7 @@ describe("EditorInstallService security", () => {
       scope: "global",
     }
 
-    await expect(editorInstallService.installToEditor(payload, {
+    await expect(installToEditor(payload, {
       actor: { kind: "user" },
       auditSink: new InMemoryAuditSink(),
       permissionGuard: createPermissionGuard(),
@@ -252,18 +249,7 @@ describe("EditorInstallService security", () => {
     await writeFile(path.join(targetPath, ".synapse.json"), JSON.stringify({ id: "skill-1" }), "utf8")
     await writeFile(path.join(targetPath, "SKILL.md"), "# Existing Skill\n", "utf8")
     mocks.configStore.load.mockResolvedValue({
-      activeRepoUuid: "repo-1",
-      repositories: [{
-        uuid: "repo-1",
-        name: "Repo",
-        localPath: root,
-        contentDirs: {},
-      }],
-    })
-    mocks.repositoryStore.getRepositoryState.mockResolvedValue({
-      status: "ready",
-      isGitRepository: true,
-      gitRootPath: root,
+      global: { projects: [] },
     })
     mocks.resolveTarget.mockResolvedValue({
       contentType: "skill",
@@ -297,7 +283,7 @@ describe("EditorInstallService security", () => {
       )
     })
 
-    await expect(editorInstallService.installToEditor({
+    await expect(installToEditor({
       contentId: "skill-1",
       contentType: "skill",
       editorId: "test-editor",
@@ -306,7 +292,7 @@ describe("EditorInstallService security", () => {
       actor: { kind: "user" },
       auditSink: new InMemoryAuditSink(),
       permissionGuard: createPermissionGuard(),
-    })).rejects.toThrow("Skill 附件复制失败：references/guide.md")
+    })).rejects.toThrow("missing attachment: references/guide.md")
 
     await expect(readFile(path.join(targetPath, "SKILL.md"), "utf8")).resolves.toBe("# Existing Skill\n")
     await expect(readFile(path.join(targetPath, "references", "guide.md"), "utf8")).rejects.toThrow()
@@ -340,9 +326,9 @@ describe("EditorInstallService security", () => {
       scope: "global",
       source: {
         kind: "skill",
-        origin: "repository",
+        origin: "prepared",
         sourceIdentity: "skill-1",
-        repositoryContentId: "skill-1",
+        preparedSourceId: "prepared-test",
         name: "test-skill",
         title: "Test Skill",
       },
@@ -393,7 +379,7 @@ describe("EditorInstallService security", () => {
       scope: "global",
     }
 
-    await expect(editorInstallService.installToEditor(payload, {
+    await expect(installToEditor(payload, {
       actor: { kind: "user" },
       auditSink: new InMemoryAuditSink(),
       permissionGuard: createPermissionGuard(),
@@ -439,7 +425,7 @@ describe("EditorInstallService security", () => {
     })
 
     const auditSink = new InMemoryAuditSink()
-    await expect(editorInstallService.installToEditor({
+    await expect(installToEditor({
       contentId: "skill-1",
       contentType: "skill",
       editorId: "test-editor",
@@ -508,7 +494,7 @@ describe("EditorInstallService security", () => {
       )
     })
 
-    await expect(editorInstallService.installToEditor({
+    await expect(installToEditor({
       contentId: "skill-1",
       contentType: "skill",
       editorId: "test-editor",
@@ -566,7 +552,7 @@ describe("EditorInstallService security", () => {
       )
     })
 
-    await expect(editorInstallService.installToEditor({
+    await expect(installToEditor({
       contentId: "skill-1",
       contentType: "skill",
       editorId: "test-editor",
@@ -628,7 +614,7 @@ describe("EditorInstallService security", () => {
       scope: "global",
     }
 
-    await expect(editorInstallService.installToEditor(payload, {
+    await expect(installToEditor(payload, {
       actor: { kind: "user" },
       auditSink,
       permissionGuard: createPermissionGuard(),
@@ -689,7 +675,7 @@ describe("EditorInstallService security", () => {
       await writeFile(path.join(backupPath, ".env"), "TOKEN=changed-after-materialize\n", "utf8")
     })
 
-    await expect(editorInstallService.installToEditor({
+    await expect(installToEditor({
       contentId: "skill-1",
       contentType: "skill",
       editorId: "test-editor",
@@ -757,7 +743,7 @@ describe("EditorInstallService security", () => {
         await writeFile(path.join(stagingDirectoryPath, "SKILL.md"), "# New Skill\n", "utf8")
       })
 
-      const result = await editorInstallService.installToEditor({
+      const result = await installToEditor({
         contentId: "skill-1",
         contentType: "skill",
         editorId: "test-editor",
@@ -822,7 +808,7 @@ describe("EditorInstallService security", () => {
       await writeFile(path.join(stagingDirectoryPath, "SKILL.md"), "# New Skill\n", "utf8")
     })
 
-    const result = await editorInstallService.installToEditor({
+    const result = await installToEditor({
       contentId: "skill-1",
       contentType: "skill",
       editorId: "test-editor",
@@ -877,7 +863,7 @@ describe("EditorInstallService security", () => {
       await writeFile(path.join(stagingDirectoryPath, "SKILL.md"), "# New Skill\n", "utf8")
     })
 
-    const result = await editorInstallService.installToEditor({
+    const result = await installToEditor({
       contentId: "skill-1",
       contentType: "skill",
       editorId: "test-editor",
@@ -933,7 +919,7 @@ describe("EditorInstallService security", () => {
       scope: "global",
     }
 
-    await expect(editorInstallService.installToEditor(payload, {
+    await expect(installToEditor(payload, {
       actor: { kind: "user" },
       auditSink: new InMemoryAuditSink(),
       permissionGuard: createPermissionGuard(),
@@ -985,7 +971,7 @@ describe("EditorInstallService security", () => {
       scope: "global",
     }
 
-    await expect(editorInstallService.installToEditor(payload, {
+    await expect(installToEditor(payload, {
       actor: { kind: "user" },
       auditSink,
       permissionGuard: createPermissionGuard(),
@@ -1039,7 +1025,7 @@ describe("EditorInstallService security", () => {
       scope: "global",
     }
 
-    await expect(editorInstallService.installToEditor(payload, {
+    await expect(installToEditor(payload, {
       actor: { kind: "user" },
       auditSink,
       permissionGuard,
@@ -1090,7 +1076,7 @@ describe("EditorInstallService security", () => {
       scope: "global",
     }
 
-    await expect(editorInstallService.installToEditor(payload, {
+    await expect(installToEditor(payload, {
       actor: { kind: "user" },
       auditSink,
       permissionGuard: createPermissionGuard(),
@@ -1150,7 +1136,7 @@ describe("EditorInstallService security", () => {
       await writeFile(path.join(stagingDirectoryPath, "SKILL.md"), "# Installed Skill\n", "utf8")
     })
 
-    await expect(editorInstallService.installToEditor({
+    await expect(installToEditor({
       contentId: "skill-1",
       contentType: "skill",
       editorId: "test-editor",
@@ -1201,7 +1187,7 @@ describe("EditorInstallService security", () => {
     mocks.getSkillDetail.mockResolvedValue(createSkillDetail("skill-1"))
     mocks.prepareSkillDirectory.mockRejectedValue(new Error("prepare failed"))
 
-    await expect(editorInstallService.installToEditor({
+    await expect(installToEditor({
       contentId: "skill-1",
       contentType: "skill",
       editorId: "test-editor",
@@ -1256,7 +1242,7 @@ describe("EditorInstallService security", () => {
       scope: "global",
     }
 
-    await expect(editorInstallService.installToEditor(payload, {
+    await expect(installToEditor(payload, {
       actor: { kind: "user" },
       auditSink,
       permissionGuard: createPermissionGuard(),
@@ -1330,7 +1316,7 @@ describe("EditorInstallService security", () => {
       scope: "global",
     }
 
-    await expect(editorInstallService.installToEditor(payload, {
+    await expect(installToEditor(payload, {
       actor: { kind: "user" },
       auditSink,
       permissionGuard: createPermissionGuard(),

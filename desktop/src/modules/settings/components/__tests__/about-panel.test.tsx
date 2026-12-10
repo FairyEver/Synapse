@@ -892,38 +892,13 @@ describe("AboutPanel", () => {
     expect(getTitlePart(1).className).toBe(firstColor)
   })
 
-  it("does not enable repository maintenance from logo clicks alone", async () => {
-    const onAdminModeChange = vi.fn()
-    await renderAboutPanel({ onAdminModeChange })
-
-    clickLogoTimes(CHEAT_CODE_LOGO_CLICK_THRESHOLD)
-
-    expect(onAdminModeChange).not.toHaveBeenCalled()
-  })
-
-  it("enables repository maintenance from the registered title index sequence after arming", async () => {
-    const onAdminModeChange = vi.fn()
-    await renderAboutPanel({ onAdminModeChange })
-
-    clickLogoTimes(CHEAT_CODE_LOGO_CLICK_THRESHOLD)
-    await clickTitleSequence([0, 11, 8, 9])
-
-    expect(onAdminModeChange).toHaveBeenCalledWith(true)
-    expect(rendererLogger.info).toHaveBeenCalledWith("Cheat code activated.", {
-      name: "settings:repository-maintenance:enable",
-    })
-    expect(getTitle().className).toContain("text-lg")
-  })
-
   it("toggles the workflow entry state from the registered title index sequence after arming", async () => {
-    const onAdminModeChange = vi.fn()
-    await renderAboutPanel({ onAdminModeChange })
+    await renderAboutPanel()
 
     clickLogoTimes(CHEAT_CODE_LOGO_CLICK_THRESHOLD)
     await clickTitleSequence(WORKFLOW_ENTRY_TITLE_SEQUENCE)
 
     expect(getCheatCodeBridge().toggleState).toHaveBeenCalledWith(WORKFLOW_ENTRY_CHEAT_CODE_NAME)
-    expect(onAdminModeChange).not.toHaveBeenCalled()
     expect(rendererLogger.info).toHaveBeenCalledWith("Cheat code activated.", {
       active: true,
       name: WORKFLOW_ENTRY_CHEAT_CODE_NAME,
@@ -931,26 +906,15 @@ describe("AboutPanel", () => {
   })
 
   it("ignores title clicks before arming", async () => {
-    const onAdminModeChange = vi.fn()
-    await renderAboutPanel({ onAdminModeChange })
+    await renderAboutPanel()
 
-    await clickTitleSequence([0, 11, 8, 9])
+    await clickTitleSequence(WORKFLOW_ENTRY_TITLE_SEQUENCE)
 
-    expect(onAdminModeChange).not.toHaveBeenCalled()
-  })
-
-  it("treats the first S and second S as different inputs", async () => {
-    const onAdminModeChange = vi.fn()
-    await renderAboutPanel({ onAdminModeChange })
-
-    clickLogoTimes(CHEAT_CODE_LOGO_CLICK_THRESHOLD)
-    await clickTitleSequence([0, 0, 8, 9])
-
-    expect(onAdminModeChange).not.toHaveBeenCalled()
+    expect(getCheatCodeBridge().toggleState).not.toHaveBeenCalled()
   })
 
   it("reverts title color after the shared timeout with no title input", async () => {
-    await renderAboutPanel({ onAdminModeChange: vi.fn() })
+    await renderAboutPanel()
 
     clickLogoTimes(CHEAT_CODE_LOGO_CLICK_THRESHOLD)
     expect(getTitle().className).toContain("text-lg")
@@ -962,21 +926,20 @@ describe("AboutPanel", () => {
   })
 
   it("cancels partial title input after the shared timeout", async () => {
-    const onAdminModeChange = vi.fn()
-    await renderAboutPanel({ onAdminModeChange })
+    await renderAboutPanel()
 
     clickLogoTimes(CHEAT_CODE_LOGO_CLICK_THRESHOLD)
-    await clickTitleSequence([0, 11])
+    await clickTitleSequence(WORKFLOW_ENTRY_TITLE_SEQUENCE.slice(0, 2))
     advanceSharedTimeout()
-    await clickTitleSequence([8, 9])
+    await clickTitleSequence(WORKFLOW_ENTRY_TITLE_SEQUENCE.slice(2))
 
-    expect(onAdminModeChange).not.toHaveBeenCalled()
+    expect(getCheatCodeBridge().toggleState).not.toHaveBeenCalled()
     expect(getTitle().className).toContain("text-lg")
   })
 })
 
-async function renderAboutPanel(props: {
-  readonly onAdminModeChange: (enabled: boolean) => void
+async function renderAboutPanel(_props?: {
+  readonly onAdminModeChange?: (enabled: boolean) => void
 }): Promise<void> {
   const container = document.createElement("div")
   document.body.appendChild(container)
@@ -984,12 +947,7 @@ async function renderAboutPanel(props: {
   roots.push(root)
 
   await act(async () => {
-    root.render(
-      <AboutPanel
-        isAdminMode={false}
-        onAdminModeChange={props.onAdminModeChange}
-      />,
-    )
+    root.render(<AboutPanel />)
     await Promise.resolve()
     await Promise.resolve()
     await Promise.resolve()

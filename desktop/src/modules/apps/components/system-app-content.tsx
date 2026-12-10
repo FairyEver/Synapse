@@ -2,10 +2,6 @@ import { runAppNavigation } from "@/app-shell/navigation-guard"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 import { requestOpenSettingsDock, type OpenAgentSessionPayload } from "@/app-shell/navigation"
-import {
-  subscribeContentOpenRequest,
-  type ContentOpenRequest,
-} from "@/app-shell/content-navigation"
 import { AgentModule } from "@/modules/agent"
 import { AutomationModule } from "@/modules/automation"
 import { DatabaseModule } from "@/modules/database"
@@ -16,7 +12,6 @@ import { MailModule } from "@/modules/mail-internal"
 import { EditorScanModule } from "@/modules/editor-scan"
 import { GitModule } from "@/modules/git"
 import { ModelPriceModule } from "@/modules/model-price"
-import { ResourceRepositoryModule } from "@/modules/resource-repository"
 import { SettingsModule } from "@/modules/settings"
 import { WorkflowModule } from "@/modules/workflow"
 import { getSynapseBridge } from "@/lib/electron-bridge"
@@ -54,9 +49,6 @@ type SystemAppContentProps = {
   readonly appId: SynapseSystemAppId
   readonly launcherResetKey?: number
   readonly workflowEntryVisible?: boolean
-  readonly resourceContentOpenRequest?: ContentOpenRequest | null
-  readonly onResourceContentOpenRequestConsumed?: (requestId: string) => void
-  readonly onContentOpenRequest?: (request: ContentOpenRequest) => void
   readonly pendingAgentSession?: OpenAgentSessionPayload | null
   readonly onPendingAgentSessionConsumed?: () => void
   readonly gitOpenRequest?: SynapseSystemAppGitOpenRequest | null
@@ -79,9 +71,6 @@ function SystemAppContent({
   appId,
   launcherResetKey = 0,
   workflowEntryVisible = false,
-  resourceContentOpenRequest = null,
-  onResourceContentOpenRequestConsumed,
-  onContentOpenRequest,
   pendingAgentSession = null,
   onPendingAgentSessionConsumed,
   gitOpenRequest = null,
@@ -98,11 +87,6 @@ function SystemAppContent({
   onMeetingOpenRequestConsumed,
   onOpenCustomApp,
 }: SystemAppContentProps) {
-  useEffect(() => {
-    if (appId === "resource-repository" || !onContentOpenRequest) return undefined
-    return subscribeContentOpenRequest(onContentOpenRequest)
-  }, [appId, onContentOpenRequest])
-
   if (appId === "agent") {
     return (
       <AgentModule
@@ -121,23 +105,13 @@ function SystemAppContent({
   if (appId === "launcher") {
     return (
       <LauncherContent
-        pendingContentOpenRequest={resourceContentOpenRequest}
-        onPendingContentOpenRequestConsumed={onResourceContentOpenRequestConsumed}
         resetKey={launcherResetKey}
         workflowEntryVisible={workflowEntryVisible}
-          onOpenCustomApp={onOpenCustomApp}
+        onOpenCustomApp={onOpenCustomApp}
       />
     )
   }
   if (appId === "settings") return <SettingsModule workflowEntryVisible={workflowEntryVisible} />
-  if (appId === "resource-repository") {
-    return (
-      <ResourceRepositoryModule
-        initialContentOpenRequest={resourceContentOpenRequest}
-        onInitialContentOpenRequestConsumed={onResourceContentOpenRequestConsumed}
-      />
-    )
-  }
   if (appId === "skill-hub") return <SkillHubModule />
   if (appId === "database") return <DatabaseModule />
   if (appId === "synapse-skill") return <SynapseSkillModule />
@@ -172,14 +146,10 @@ function assertNever(value: never): never {
 }
 
 function LauncherContent({
-  pendingContentOpenRequest = null,
-  onPendingContentOpenRequestConsumed,
   resetKey = 0,
   workflowEntryVisible = false,
   onOpenCustomApp,
 }: {
-  readonly pendingContentOpenRequest?: ContentOpenRequest | null
-  readonly onPendingContentOpenRequestConsumed?: (requestId: string) => void
   readonly resetKey?: number
   readonly workflowEntryVisible?: boolean
   readonly onOpenCustomApp?: (appId: CustomAppId) => void
@@ -187,8 +157,6 @@ function LauncherContent({
   return (
     <CustomAppsProvider>
       <LauncherContentInner
-        pendingContentOpenRequest={pendingContentOpenRequest}
-        onPendingContentOpenRequestConsumed={onPendingContentOpenRequestConsumed}
         resetKey={resetKey}
         workflowEntryVisible={workflowEntryVisible}
         onOpenCustomApp={onOpenCustomApp}
@@ -198,21 +166,15 @@ function LauncherContent({
 }
 
 function LauncherContentInner({
-  pendingContentOpenRequest = null,
-  onPendingContentOpenRequestConsumed,
   resetKey = 0,
   workflowEntryVisible = false,
   onOpenCustomApp,
 }: {
-  readonly pendingContentOpenRequest?: ContentOpenRequest | null
-  readonly onPendingContentOpenRequestConsumed?: (requestId: string) => void
   readonly resetKey?: number
   readonly workflowEntryVisible?: boolean
   readonly onOpenCustomApp?: (appId: CustomAppId) => void
 }) {
   const [activeAppId, setActiveAppId] = useState<SynapseSystemAppId | null>(null)
-  const [resourceContentOpenRequest, setResourceContentOpenRequest] =
-    useState<ContentOpenRequest | null>(null)
   const [launcherFocusAppId, setLauncherFocusAppId] =
     useState<SynapseSystemAppId | null>(null)
   const resetKeyRef = useRef(resetKey)
@@ -222,17 +184,9 @@ function LauncherContentInner({
   const [deleteApp, setDeleteApp] = useState<CustomAppDto | null>(null)
 
   useEffect(() => {
-    if (!pendingContentOpenRequest) return
-    void runAppNavigation(() => {
-      setActiveAppId("resource-repository")
-      setResourceContentOpenRequest(pendingContentOpenRequest)
-    })
-  }, [pendingContentOpenRequest])
-
-  useEffect(() => {
     if (resetKeyRef.current === resetKey) return
     resetKeyRef.current = resetKey
-    void runAppNavigation(() => { setActiveAppId(null); setResourceContentOpenRequest(null) })
+    void runAppNavigation(() => { setActiveAppId(null) })
   }, [resetKey])
 
   useEffect(() => {
@@ -260,23 +214,11 @@ function LauncherContentInner({
       await runAppNavigation(() => {
         setLauncherFocusAppId(appId)
         setActiveAppId(null)
-        setResourceContentOpenRequest(null)
       })
     } catch {
       toast.error("打开应用失败")
     }
   })
-
-  const openResourceRepository = useCallback((request: ContentOpenRequest) => {
-    void runAppNavigation(() => { setActiveAppId("resource-repository"); setResourceContentOpenRequest(request) })
-  }, [])
-
-  const handleResourceContentOpenRequestConsumed = useCallback((requestId: string) => {
-    setResourceContentOpenRequest((current) => current?.requestId === requestId ? null : current)
-    if (pendingContentOpenRequest?.requestId === requestId) {
-      onPendingContentOpenRequestConsumed?.(requestId)
-    }
-  }, [onPendingContentOpenRequestConsumed, pendingContentOpenRequest])
 
   const activeApp = activeAppId ? getSystemAppManifest(activeAppId) : null
   if (activeApp) {
@@ -287,7 +229,6 @@ function LauncherContentInner({
           onBack={() => { void runAppNavigation(() => {
             setLauncherFocusAppId(activeApp.id)
             setActiveAppId(null)
-            setResourceContentOpenRequest(null)
           }) }}
           onOpenWindow={activeApp.window.openable
             ? () => void openAppWindow(activeApp.id)
@@ -296,9 +237,6 @@ function LauncherContentInner({
           <SystemAppContent
             appId={activeApp.id}
             workflowEntryVisible={workflowEntryVisible}
-            resourceContentOpenRequest={resourceContentOpenRequest}
-            onResourceContentOpenRequestConsumed={handleResourceContentOpenRequestConsumed}
-            onContentOpenRequest={openResourceRepository}
           />
         </EmbeddedSystemAppShell>
       </AppSwitchTransition>

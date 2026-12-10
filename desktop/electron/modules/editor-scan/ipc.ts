@@ -9,16 +9,12 @@ import { z } from "zod"
 import type { IpcModule } from "../../runtime/ipc/types"
 import type { AuditSink, PermissionGuard } from "../../runtime/security"
 import type {
-  EditorScanFinalizeQuickPublishRequest,
-  EditorScanQuickPublishRequest,
   EditorScanTrashRequest,
 } from "../../../src/types/editor-scan"
 import {
   scanAll,
   readItemContent,
   listSkillFiles,
-  finalizeQuickPublish,
-  prepareQuickPublishDraft,
   trashScanItem,
 } from "../../services/editor-scan-service"
 
@@ -85,72 +81,6 @@ const editorScanResultSchema = z.object({
 const skillFileInfoSchema = z.object({
   name: z.string(),
   size: z.number(),
-})
-
-const quickPublishRequestSchema = z.object({
-  itemType: z.enum(["skill", "rule"]),
-  itemPath: z.string(),
-  itemName: z.string(),
-  ruleContent: z.string().optional(),
-  metadata: z.record(z.string(), z.string()).optional(),
-  purpose: z.enum(["copy", "publish"]).optional(),
-  synapseContentId: z.string().optional(),
-})
-
-const quickPublishSkillFileSchema = z.object({
-  originalName: z.string(),
-  size: z.number(),
-  bytes: z.instanceof(Uint8Array),
-})
-
-const sourceImportSummarySchema = z.object({
-  controlFilesExcluded: z.array(z.string()),
-  fileCount: z.number().int().nonnegative(),
-  hiddenEntryCount: z.number().int().nonnegative(),
-  runtimeEnvExcluded: z.boolean(),
-  symlinkCount: z.number().int().nonnegative(),
-  totalBytes: z.number().int().nonnegative(),
-})
-
-const quickPublishDraftSchema = z.discriminatedUnion("itemType", [
-  z.object({
-    itemType: z.literal("rule"),
-    itemPath: z.string(),
-    itemName: z.string(),
-    content: z.string(),
-    metadata: z.record(z.string(), z.string()),
-  }),
-  z.object({
-    itemType: z.literal("skill"),
-    itemPath: z.string(),
-    itemName: z.string(),
-    content: z.string(),
-    files: z.array(quickPublishSkillFileSchema),
-    metadata: z.record(z.string(), z.string()),
-    publishFingerprint: z.string().min(1),
-    publishSessionId: z.string().uuid().optional(),
-    sourceFingerprint: z.string().min(1),
-    sourceImportSummary: sourceImportSummarySchema,
-  }),
-])
-
-const finalizeQuickPublishRequestSchema = z.object({
-  contentId: z.string().min(1),
-  mode: z.enum(["new", "overwrite"]),
-  repositoryVersion: z.string().min(1),
-  sessionId: z.string().uuid(),
-}).strict()
-
-const finalizeQuickPublishResultSchema = z.object({
-  message: z.string().min(1),
-  status: z.enum([
-    "content-mismatch",
-    "identity-conflict",
-    "identity-written",
-    "session-expired",
-    "source-changed",
-    "write-failed",
-  ]),
 })
 
 const trashRequestSchema = z.object({
@@ -225,32 +155,6 @@ export const editorScanIpcModule: IpcModule = {
       response: z.array(skillFileInfoSchema),
       handler: async (ctx, request: { dirPath: string }) => {
         return listSkillFiles(request.dirPath, {
-          actor: { kind: "user" },
-          auditSink: ctx.resolve<AuditSink>("core.audit-sink"),
-          permissionGuard: ctx.resolve<PermissionGuard>("core.permission-guard"),
-        })
-      },
-    },
-    prepareQuickPublishDraft: {
-      kind: "invoke",
-      operationId: "app.editor_scan.operation.prepare_quick_publish_draft",
-      request: quickPublishRequestSchema,
-      response: quickPublishDraftSchema,
-      handler: async (ctx, request: EditorScanQuickPublishRequest) => {
-        return prepareQuickPublishDraft(request, {
-          actor: { kind: "user" },
-          auditSink: ctx.resolve<AuditSink>("core.audit-sink"),
-          permissionGuard: ctx.resolve<PermissionGuard>("core.permission-guard"),
-        })
-      },
-    },
-    finalizeQuickPublish: {
-      kind: "invoke",
-      operationId: "app.editor_scan.operation.finalize_quick_publish",
-      request: finalizeQuickPublishRequestSchema,
-      response: finalizeQuickPublishResultSchema,
-      handler: async (ctx, request: EditorScanFinalizeQuickPublishRequest) => {
-        return finalizeQuickPublish(request, {
           actor: { kind: "user" },
           auditSink: ctx.resolve<AuditSink>("core.audit-sink"),
           permissionGuard: ctx.resolve<PermissionGuard>("core.permission-guard"),

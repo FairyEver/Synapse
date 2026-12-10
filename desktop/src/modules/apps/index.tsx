@@ -2,7 +2,6 @@ import { runAppNavigation } from "@/app-shell/navigation-guard"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 import { requestOpenSettingsDock } from "@/app-shell/navigation"
-import type { ContentOpenRequest } from "@/app-shell/content-navigation"
 import { requireSynapseBridge } from "@/lib/electron-bridge"
 import { useDockPreferences } from "@/modules/apps/hooks/use-dock-preferences"
 import { AppLauncherList } from "./components/app-launcher-list"
@@ -22,38 +21,24 @@ function requireAppsBridge(): AppsBridge {
 }
 
 type AppsModuleProps = {
-  readonly pendingContentOpenRequest?: ContentOpenRequest | null
-  readonly onPendingContentOpenRequestConsumed?: (requestId: string) => void
   readonly resetKey?: number
   readonly workflowEntryVisible?: boolean
 }
 
 export function AppsModule({
-  pendingContentOpenRequest = null,
-  onPendingContentOpenRequestConsumed,
   resetKey = 0,
   workflowEntryVisible = false,
 }: AppsModuleProps = {}) {
   const [activeAppId, setActiveAppId] = useState<SynapseSystemAppId | null>(null)
-  const [resourceContentOpenRequest, setResourceContentOpenRequest] =
-    useState<ContentOpenRequest | null>(null)
   const [launcherFocusAppId, setLauncherFocusAppId] =
     useState<SynapseSystemAppId | null>(null)
   const resetKeyRef = useRef(resetKey)
   const dock = useDockPreferences({ workflowEntryVisible })
 
   useEffect(() => {
-    if (!pendingContentOpenRequest) return
-    void runAppNavigation(() => {
-      setActiveAppId("resource-repository")
-      setResourceContentOpenRequest(pendingContentOpenRequest)
-    })
-  }, [pendingContentOpenRequest])
-
-  useEffect(() => {
     if (resetKeyRef.current === resetKey) return
     resetKeyRef.current = resetKey
-    void runAppNavigation(() => { setActiveAppId(null); setResourceContentOpenRequest(null) })
+    void runAppNavigation(() => { setActiveAppId(null) })
   }, [resetKey])
 
   const openApp = useCallback((appId: SynapseSystemAppId) => {
@@ -73,23 +58,11 @@ export function AppsModule({
       await runAppNavigation(() => {
         setLauncherFocusAppId(appId)
         setActiveAppId(null)
-        setResourceContentOpenRequest(null)
       })
     } catch {
       toast.error("打开应用失败")
     }
   })
-
-  const openResourceRepository = useCallback((request: ContentOpenRequest) => {
-    void runAppNavigation(() => { setActiveAppId("resource-repository"); setResourceContentOpenRequest(request) })
-  }, [])
-
-  const handleResourceContentOpenRequestConsumed = useCallback((requestId: string) => {
-    setResourceContentOpenRequest((current) => current?.requestId === requestId ? null : current)
-    if (pendingContentOpenRequest?.requestId === requestId) {
-      onPendingContentOpenRequestConsumed?.(requestId)
-    }
-  }, [onPendingContentOpenRequestConsumed, pendingContentOpenRequest])
 
   const activeApp = activeAppId ? getSystemAppManifest(activeAppId) : null
 
@@ -101,7 +74,6 @@ export function AppsModule({
           onBack={() => { void runAppNavigation(() => {
             setLauncherFocusAppId(activeApp.id)
             setActiveAppId(null)
-            setResourceContentOpenRequest(null)
           }) }}
           onOpenWindow={activeApp.window.openable
             ? () => void openAppWindow(activeApp.id)
@@ -110,9 +82,6 @@ export function AppsModule({
           <SystemAppContent
             appId={activeApp.id}
             workflowEntryVisible={workflowEntryVisible}
-            resourceContentOpenRequest={resourceContentOpenRequest}
-            onResourceContentOpenRequestConsumed={handleResourceContentOpenRequestConsumed}
-            onContentOpenRequest={openResourceRepository}
           />
         </EmbeddedSystemAppShell>
       </AppSwitchTransition>

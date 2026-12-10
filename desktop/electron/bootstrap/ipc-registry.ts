@@ -9,19 +9,13 @@ import type { IpcHandlerContext, IpcModule } from "../runtime/ipc/types"
 import { IpcRegistryImpl } from "../runtime/ipc/registry"
 import { createElectronTransportInstall } from "../runtime/ipc/electron-adapter"
 import { shellIpcModule } from "../modules/shell/ipc"
-import { identityIpcModule } from "../modules/identity/ipc"
-import { userProfileIpcModule } from "../modules/user-profile/ipc"
 import { logIpcModule } from "../modules/log/ipc"
 import { updateIpcModule } from "../modules/update/ipc"
 import { cheatCodeIpcModule } from "../modules/cheat-code/ipc"
 import { editorScanIpcModule } from "../modules/editor-scan/ipc"
 import { editorCopyIpcModule } from "../modules/editor-copy/ipc"
-import { editorInstallStatusIpcModule } from "../modules/editor-install-status/ipc"
-import { installStatusIpcModule } from "../modules/install-status/ipc"
 import { editorIpcModule } from "../modules/editor/ipc"
 import { configIpcModule } from "../modules/config/ipc"
-import { repositoryIpcModule } from "../modules/repository/ipc"
-import { contentIpcModule } from "../modules/content/ipc"
 import { installersIpcModule } from "../modules/installers/ipc"
 import { agentIpcModule } from "../modules/agent/ipc"
 import { opsIpcModule } from "../modules/ops/ipc"
@@ -64,19 +58,13 @@ export function createIpcRegistry(ctx: IpcHandlerContext): IpcRegistryImpl {
 
   // Register migrated IpcModules (Phase 0.3)
   registry.register(shellIpcModule, ctx)
-  registry.register(identityIpcModule, ctx)
-  registry.register(userProfileIpcModule, ctx)
   registry.register(logIpcModule, ctx)
   registry.register(updateIpcModule, ctx)
   registry.register(cheatCodeIpcModule, ctx)
   registry.register(editorScanIpcModule, ctx)
   registry.register(editorCopyIpcModule, ctx)
-  registry.register(editorInstallStatusIpcModule, ctx)
-  registry.register(installStatusIpcModule, ctx)
   registry.register(editorIpcModule, ctx)
   registry.register(configIpcModule, ctx)
-  registry.register(repositoryIpcModule, ctx)
-  registry.register(contentIpcModule, ctx)
   registry.register(installersIpcModule, ctx)
   registry.register(agentIpcModule, ctx)
   registry.register(automationIpcModule, ctx)
@@ -118,19 +106,13 @@ export function createIpcRegistry(ctx: IpcHandlerContext): IpcRegistryImpl {
  */
 export const registeredIpcModules: readonly IpcModule[] = [
   shellIpcModule,
-  identityIpcModule,
-  userProfileIpcModule,
   logIpcModule,
   updateIpcModule,
   cheatCodeIpcModule,
   editorScanIpcModule,
   editorCopyIpcModule,
-  editorInstallStatusIpcModule,
-  installStatusIpcModule,
   editorIpcModule,
   configIpcModule,
-  repositoryIpcModule,
-  contentIpcModule,
   installersIpcModule,
   agentIpcModule,
   automationIpcModule,

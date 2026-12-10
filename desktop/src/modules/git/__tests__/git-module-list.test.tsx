@@ -54,12 +54,8 @@ const bridge = vi.hoisted(() => ({
     pull: vi.fn(),
     push: vi.fn(),
   },
-  settings: {
-    repository: {
-      chooseDirectory: vi.fn(),
-    },
-  },
   shell: {
+    chooseDirectory: vi.fn(),
     openExternal: vi.fn(),
     showItemInFolder: vi.fn(),
   },
@@ -288,7 +284,7 @@ describe("GitModule repository list", () => {
       path: "/Users/writer/.ssh/id_ed25519.pub",
       content: "ssh-ed25519 AAAATEST writer@example.com",
     })
-    bridge.settings.repository.chooseDirectory.mockResolvedValue(null)
+    bridge.shell.chooseDirectory.mockResolvedValue(null)
     bridge.shell.openExternal.mockResolvedValue(undefined)
     bridge.shell.showItemInFolder.mockResolvedValue(undefined)
     projectActions.addProject.mockImplementation(async (input) => ({
@@ -1010,7 +1006,7 @@ describe("GitModule repository list", () => {
   })
 
   it("uses native folder selection for clone target path", async () => {
-    bridge.settings.repository.chooseDirectory.mockResolvedValue("/work")
+    bridge.shell.chooseDirectory.mockResolvedValue("/work")
     bridge.git.cloneRepository.mockResolvedValue({
       status: "registered",
       repository: { id: "repo-1", name: "docs", localPath: "/work/docs", addedAt: "now", lastOpenedAt: null },
@@ -1025,7 +1021,7 @@ describe("GitModule repository list", () => {
     await click(findButton("选择文件夹"))
     await click(findButton("开始克隆"))
 
-    expect(bridge.settings.repository.chooseDirectory).toHaveBeenCalled()
+    expect(bridge.shell.chooseDirectory).toHaveBeenCalled()
     expect(bridge.git.cloneRepository).toHaveBeenCalledWith(expect.objectContaining({
       remoteUrl: "https://git.example.com/team/docs.git",
       parentDirectory: "/work",
@@ -1034,7 +1030,7 @@ describe("GitModule repository list", () => {
   })
 
   it("uses native folder selection and folder name for local repositories", async () => {
-    bridge.settings.repository.chooseDirectory.mockResolvedValue("/work/team-rules")
+    bridge.shell.chooseDirectory.mockResolvedValue("/work/team-rules")
     bridge.git.addLocalRepository.mockResolvedValue({
       id: "repo-1",
       name: "team-rules",
@@ -1050,7 +1046,7 @@ describe("GitModule repository list", () => {
 
     await click(findButton("添加"))
 
-    expect(bridge.settings.repository.chooseDirectory).toHaveBeenCalled()
+    expect(bridge.shell.chooseDirectory).toHaveBeenCalled()
     expect(bridge.git.addLocalRepository).toHaveBeenCalledWith({
       localPath: "/work/team-rules",
       name: "team-rules",

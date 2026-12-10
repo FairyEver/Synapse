@@ -52,6 +52,60 @@ describe("runtime data maintenance engine", () => {
     }
   })
 
+  it("retires removed resource repository tables, legacy identity files, and content-index cache", async () => {
+    const userDataDir = await mkdtemp(path.join(os.tmpdir(), "synapse-repo-retire-"))
+    const dataDir = path.join(userDataDir, "data-v1")
+    await mkdir(dataDir, { recursive: true })
+    const databasePath = path.join(dataDir, "runtime.sqlite")
+    const database = new DatabaseSync(databasePath)
+    try {
+      database.exec(`
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE ns_outbox (id TEXT PRIMARY KEY, value TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE ns_agent_events (id TEXT PRIMARY KEY, value TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE ns_conversations (id TEXT PRIMARY KEY, value TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE ns_telemetry_outbox (id TEXT PRIMARY KEY, value TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE ns_telemetry_event_environments (id TEXT PRIMARY KEY, value TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE ns_repo_pending_pushes (id TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE ns_repo_repositories (id TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE __synapse_meta (namespace TEXT PRIMARY KEY, schema_version INTEGER NOT NULL);
+        INSERT INTO __synapse_meta VALUES ('repo.pending-pushes', 1), ('repo.repositories', 1), ('app.mail.messages', 1);
+        INSERT INTO ns_repo_pending_pushes VALUES ('push-1', '{}'), ('push-2', '{}');
+        INSERT INTO ns_repo_repositories VALUES ('repo-1', '{}');
+      `)
+      database.close()
+      const retiredFiles = [
+        path.join(dataDir, "core.identity.json"),
+        path.join(userDataDir, "user-identity.json"),
+        path.join(userDataDir, "user-identity.json.migrated"),
+      ]
+      for (const filePath of retiredFiles) {
+        await writeFile(filePath, '{"userId":"legacy"}', "utf8")
+      }
+      const contentIndexDir = path.join(userDataDir, "content-index")
+      await mkdir(contentIndexDir, { recursive: true })
+      await writeFile(path.join(contentIndexDir, "index.json"), "{}", "utf8")
+      const keepFile = path.join(dataDir, "core.config.json")
+      await writeFile(keepFile, "{}", "utf8")
+
+      const result = await runDataMaintenance({ databasePath, policy: policy() })
+      expect(result.status).toBe("completed")
+      expect(result.deleted.retiredNamespaceRecords).toBe(3)
+      for (const filePath of retiredFiles) {
+        await expect(readFile(filePath)).rejects.toMatchObject({ code: "ENOENT" })
+      }
+      await expect(readFile(path.join(contentIndexDir, "index.json"))).rejects.toMatchObject({ code: "ENOENT" })
+      expect(await readFile(keepFile, "utf8")).toBe("{}")
+
+      const verifyDb = new DatabaseSync(databasePath)
+      expect(verifyDb.prepare("SELECT name FROM sqlite_master WHERE name IN ('ns_repo_pending_pushes', 'ns_repo_repositories')").all()).toEqual([])
+      expect(verifyDb.prepare("SELECT namespace FROM __synapse_meta ORDER BY namespace").all()).toEqual([{ namespace: "app.mail.messages" }])
+      verifyDb.close()
+    } finally {
+      await rm(userDataDir, { recursive: true, force: true })
+    }
+  })
+
   it("reports failed credential retirement and retries without touching unrelated files", async () => {
     const fixture = await createFixture()
     fixture.database.close()

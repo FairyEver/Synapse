@@ -14,7 +14,6 @@
  *     scanner factories here
  */
 
-import { CONTENT_TYPE_DEFINITIONS } from "../../src/config/content-types"
 import {
   type ExtensionRegistry,
   createExtensionRegistry,
@@ -52,12 +51,12 @@ export function registerCoreExtensions(registry: ExtensionRegistry = createExten
     EXTENSION_POINT_IDS.editorScanProviders,
   )
 
-  // Content types: copy SPEC §15.1 mapping.
-  for (const definition of CONTENT_TYPE_DEFINITIONS) {
-    contentTypePoint.register({
-      id: definition.id,
-      displayName: definition.singularLabel ?? definition.id,
-    })
+  // Skill / Rule editor install types.
+  for (const definition of [
+    { id: "skill", displayName: "Skill" },
+    { id: "rule", displayName: "Rule" },
+  ]) {
+    contentTypePoint.register(definition)
   }
 
   // Editors / editor-scan providers: Phase 0.6 leaves these empty so future

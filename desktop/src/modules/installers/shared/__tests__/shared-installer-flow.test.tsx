@@ -4,10 +4,10 @@
 import { act, type ButtonHTMLAttributes, type ReactNode } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { EditorWriteTargetSelection } from "@/modules/content/components/editor-write-target-selector"
+import type { EditorWriteTargetSelection } from "../editor-write-target-selector"
 import type { SynapseProjectConfig } from "@/types/config"
 import type { SynapseEditorAdapterSummary } from "@/types/editor"
-import type { SynapseInstallerSource, SynapseRuleInstallerSource, SynapseSkillInstallerSource } from "@/types/installers"
+import type { SynapseInstallerSource, SynapseSkillInstallerSource } from "@/types/installers"
 import { SharedInstallerFlow } from "../shared-installer-flow"
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -20,7 +20,6 @@ const mocks = vi.hoisted(() => ({
   },
   installSourceToEditor: vi.fn(),
   inspectSkillEnvSource: vi.fn(),
-  readContent: vi.fn(),
   openSkillDirectory: vi.fn(async () => undefined),
   resolveEditorInstallTarget: vi.fn(),
   readyTargetOverrides: {} as Record<string, unknown>,
@@ -35,14 +34,10 @@ const mocks = vi.hoisted(() => ({
   warning: vi.fn(),
 }))
 
-vi.mock("@/app-shell/content", () => ({
-  readContent: mocks.readContent,
-  resolveEditorInstallTarget: mocks.resolveEditorInstallTarget,
-}))
-
 vi.mock("@/app-shell/installers", () => ({
   installSourceToEditor: mocks.installSourceToEditor,
   inspectSkillEnvSource: mocks.inspectSkillEnvSource,
+  resolveEditorInstallTarget: mocks.resolveEditorInstallTarget,
 }))
 
 vi.mock("@/app-shell/config", () => ({
@@ -113,42 +108,7 @@ vi.mock("@/components/ui/scroll-area", () => ({
   ScrollArea: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }))
 
-vi.mock("@/definitions/generated/renderer-registry", () => ({
-  installFormDefinitionByEditorId: new Map([
-    ["codex", {
-      RuleGlobalInstallForm: ({
-        onConfirm,
-        open,
-      }: {
-        onConfirm: (values: Record<string, unknown>) => void
-        open: boolean
-      }) => open ? (
-        <section>
-          <h2>规则元数据</h2>
-          <button type="button" onClick={() => onConfirm({ description: "from form" })}>
-            确定并安装
-          </button>
-        </section>
-      ) : null,
-      RuleProjectInstallForm: ({
-        onConfirm,
-        open,
-      }: {
-        onConfirm: (values: Record<string, unknown>) => void
-        open: boolean
-      }) => open ? (
-        <section>
-          <h2>规则元数据</h2>
-          <button type="button" onClick={() => onConfirm({ description: "from form" })}>
-            确定并安装
-          </button>
-        </section>
-      ) : null,
-    }],
-  ]),
-}))
-
-vi.mock("@/modules/content/components/editor-write-target-selector", () => ({
+vi.mock("../editor-write-target-selector", () => ({
   EditorWriteTargetSelector: ({
     contentType,
     initialSelection,
@@ -207,23 +167,17 @@ const editor: SynapseEditorAdapterSummary = {
   supportedContentTypes: ["rule", "skill", "prompt"],
 }
 
-const ruleSource: SynapseRuleInstallerSource = {
-  kind: "rule",
-  origin: "inline",
-  sourceIdentity: "inline-rule:abc",
-  inlineSourceId: "source-1",
-  name: "team.rule",
-  body: "# Rule",
-}
-
-const repositorySkillSource: SynapseSkillInstallerSource = {
+const preparedSkillSource: SynapseSkillInstallerSource = {
   kind: "skill",
-  origin: "repository",
-  repositoryContentId: "skill-1",
+  origin: "prepared",
+  preparedSourceId: "prepared-1",
   sourceIdentity: "skill-1",
   name: "demo",
   title: "Demo",
 }
+
+const repositorySkillSource = preparedSkillSource
+const ruleSource = preparedSkillSource
 
 let roots: Root[] = []
 
@@ -419,11 +373,11 @@ describe("SharedInstallerFlow", () => {
       editorId: "codex",
       label: "Codex",
       scope: "global",
-      contentType: "rule",
+      contentType: "skill",
       message: null,
       status: "ready",
-      targetKind: "file",
-      targetPath: "/tmp/rules/team.rule.md",
+      targetKind: "directory",
+      targetPath: "/tmp/skills/demo",
       targetExists: false,
     })
     await renderFlow()
@@ -891,44 +845,11 @@ describe("SharedInstallerFlow", () => {
     expect(mocks.installSourceToEditor).toHaveBeenCalledTimes(1)
   })
 
-  it("passes rule install form values through the shared installer", async () => {
-    const projectEditor = {
-      ...editor,
-      id: "codex" as SynapseEditorAdapterSummary["id"],
-    }
-    mocks.installSourceToEditor.mockResolvedValue({ targetPath: "/tmp/rules/demo.md" })
-    await renderFlow(ruleSource, [{ id: "project-1", name: "Project", path: "/tmp/project" }])
-
-    void projectEditor
-    await act(async () => {
-      clickButton("Codex")
-      await Promise.resolve()
-    })
-    await act(async () => {
-      clickButton("选择目标")
-    })
-    await act(async () => {
-      clickButton("安装")
-    })
-
-    expect(document.body.textContent).toContain("规则元数据")
-
-    await act(async () => {
-      clickButton("确定并安装")
-      await Promise.resolve()
-    })
-
-    expect(mocks.installSourceToEditor).toHaveBeenCalledWith(expect.objectContaining({
-      installFormValues: { description: "from form" },
-    }))
-  })
-
   it("reinstalls into an owned Skill directory without asking for overwrite confirmation", async () => {
     mocks.readyTargetOverrides = {
       ownedTargetExists: true,
       targetExists: true,
     }
-    mocks.readContent.mockResolvedValue({ content: "# Demo" })
     mocks.installSourceToEditor.mockResolvedValue({ targetPath: "/tmp/skills/demo" })
     await renderFlow(repositorySkillSource)
 
@@ -954,7 +875,6 @@ describe("SharedInstallerFlow", () => {
     const onInstalled = vi.fn()
       .mockRejectedValueOnce(new Error("完成记录失败"))
       .mockResolvedValueOnce(undefined)
-    mocks.readContent.mockResolvedValue({ content: "# Demo" })
     mocks.installSourceToEditor.mockResolvedValue({
       targetPath: "/tmp/skills/demo",
       warning: "旧 Skill 备份需要手动检查",

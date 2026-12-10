@@ -3,12 +3,9 @@ import { HUB_INSTALL_SOURCE_PREFIX, HUB_SOURCE_IDENTITY_PREFIX, isHubSourceIdent
 import { app } from "electron"
 import { cp, lstat, mkdir, opendir, rename, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
-import { getContentTypeDefinition } from "../../src/config/content-types"
-import { getActiveRepositoryConfig } from "../../src/lib/config"
 import { applyVariableSubstitutions } from "../../src/lib/variable-substitution"
 import { assertNoRuntimeSkillEnvPath } from "../../src/lib/content-attachments"
-import type { SynapseContentDetail } from "../../src/types/content"
-import type { SynapseRepositoryConfig } from "../../src/types/config"
+import type { SynapseContentDetail, SynapseContentType } from "../../src/types/content"
 import type {
   SynapseContentInstallResult,
   SynapseEditorResolvedTarget,
@@ -23,12 +20,8 @@ import type {
   SynapseInstallSourceToEditorPayload,
   SynapseInstallerSource,
   SynapseInstallSourceMode,
-  SynapseRuleInstallerSource,
   SynapseSkillInstallerSource,
 } from "../../src/types/installers"
-import { attachmentsPoolService } from "./attachments-pool-service"
-import { configStore } from "./config-store"
-import { contentService } from "./content-service"
 import {
   findSkillDirectoryByContentId,
   isSkillDirectoryOwnedByContentId,
@@ -45,7 +38,6 @@ import {
 import { editorInstallStrategyById } from "./definitions/generated/main-registry"
 import { pathExists } from "./fs-utils"
 import { createMainLogger } from "./log-store"
-import { repositoryStore } from "./repository-store"
 import {
   materializeSkillEnv,
   type SkillEnvMaterializationGuard,
@@ -59,6 +51,15 @@ import {
   assertTrustedResolvedRuleTarget,
   isSameEditorPath,
 } from "./editor-install-target-security"
+
+function describeInstallKind(contentType: SynapseContentType): {
+  readonly installKind: "single-file" | "directory-overwrite" | "none"
+  readonly singularLabel: string
+} {
+  if (contentType === "skill") return { installKind: "directory-overwrite", singularLabel: "Skill" }
+  if (contentType === "rule") return { installKind: "single-file", singularLabel: "Rule" }
+  return { installKind: "none", singularLabel: "Prompt" }
+}
 
 const logger = createMainLogger("service.editor-install-core")
 
@@ -96,7 +97,6 @@ export type InstallerInstallSourceProvider = {
     relativePath: string,
     targetPath: string,
   ): Promise<void>
-  readInlineRule(source: SynapseRuleInstallerSource): Promise<string>
   readLocalSkill(source: SynapseSkillInstallerSource): Promise<SynapseContentDetail<"skill">>
 }
 
@@ -315,24 +315,6 @@ async function moveDirectoryAllowingCrossDevice(sourcePath: string, destinationP
   }
 }
 
-async function getActiveRepository(): Promise<SynapseRepositoryConfig> {
-  const config = await configStore.load()
-  const repository = getActiveRepositoryConfig(config)
-
-  if (!repository) {
-    throw new Error("当前还没有选中的本地目录。")
-  }
-
-  return repository
-}
-
-async function getActiveRepositoryRootPath(): Promise<string> {
-  const repository = await getActiveRepository()
-  const repositoryState = await repositoryStore.getRepositoryState(repository)
-
-  return repositoryState.gitRootPath ?? repository.localPath
-}
-
 function formatInstallFailure(error: unknown, targetPath: string): Error {
   const formatted = formatEditorWriteFailure(error, targetPath)
   return formatted.message === "写入失败，请稍后重试。"
@@ -377,9 +359,8 @@ function toInstallToEditorPayload(payload: SynapseInstallSourceToEditorPayload):
     projectPath: payload.projectPath,
     contentType: payload.source.kind,
     contentId: payload.source.sourceIdentity,
-    skillName: payload.source.kind === "skill" ? payload.source.name : undefined,
-    skillTitle: payload.source.kind === "skill" ? payload.source.title : undefined,
-    ruleName: payload.source.kind === "rule" ? payload.source.name : undefined,
+    skillName: payload.source.name,
+    skillTitle: payload.source.title,
     installFormValues: payload.installFormValues,
     overwriteConfirmed: payload.overwriteConfirmed,
     replaceConfirmed: payload.replaceConfirmed,
@@ -495,7 +476,7 @@ export class EditorInstallCore {
       if (source.kind !== "skill" || source.origin !== "skill-hub" || !isHubSourceIdentity(source.sourceIdentity)
         || !source.preparedSourceId?.startsWith(HUB_INSTALL_SOURCE_PREFIX)
         || payload.installFormValues || payload.replacedSourceIdentity
-        || source.localSourceId || source.repositoryContentId || source.mainContent !== undefined) {
+        || source.localSourceId || source.mainContent !== undefined) {
         throw new Error("Skill Hub 安装来源无效，不能覆盖包内资料。")
       }
       const detail = await this.deps.preparedSourceProvider.readPreparedSkill(source.preparedSourceId, source.sourceIdentity)
@@ -530,12 +511,6 @@ export class EditorInstallCore {
   }
 
   private createSourceOverride(source: SynapseInstallerSource): EditorInstallSourceOverride | undefined {
-    if (source.kind === "rule" && source.origin === "inline") {
-      return {
-        readRuleBody: async () => this.requireInstallerSourceProvider().readInlineRule(source),
-      }
-    }
-
     if (source.kind === "skill" && source.origin === "local-directory") {
       return {
         copySkillAttachment: async (relativePath, targetPath) =>
@@ -562,7 +537,7 @@ export class EditorInstallCore {
     resolvedTarget?: SynapseEditorResolvedTarget,
   ): Promise<SynapseContentInstallResult> {
     const target = resolvedTarget ?? await this.deps.resolveEditorInstallTarget(payload)
-    const definition = getContentTypeDefinition(payload.contentType)
+    const { installKind, singularLabel } = describeInstallKind(payload.contentType)
 
     const isConfirmedConflict = target.status === "conflict" && payload.replaceConfirmed
 
@@ -590,19 +565,22 @@ export class EditorInstallCore {
     }
 
     try {
-      switch (definition.install.kind) {
+      switch (installKind) {
         case "none":
-          throw new Error(`${definition.singularLabel} 不支持安装到编辑器。`)
+          throw new Error(`${singularLabel} 不支持安装到编辑器。`)
         case "single-file": {
           if (target.targetKind !== "file") {
-            throw new Error(`当前编辑器没有返回合法的 ${definition.singularLabel} 安装目标。`)
+            throw new Error(`当前编辑器没有返回合法的 ${singularLabel} 安装目标。`)
           }
 
           let ruleBody = sourceOverride?.readRuleBody
             ? await sourceOverride.readRuleBody()
             : payload.preparedSourceId
             ? await this.deps.preparedSourceProvider.readPreparedRule(payload.preparedSourceId, payload.contentId)
-            : (await contentService.getContent(payload.contentType, payload.contentId)).content
+            : null
+          if (ruleBody === null) {
+            throw new Error(`${singularLabel} 安装源不可用。`)
+          }
 
           if (payload.variableSubstitutions && Object.keys(payload.variableSubstitutions).length > 0) {
             ruleBody = applyVariableSubstitutions(ruleBody, payload.variableSubstitutions, { includeCodeBlocks: true })
@@ -627,11 +605,11 @@ export class EditorInstallCore {
         }
         case "directory-overwrite": {
           if (target.targetKind !== "directory") {
-            throw new Error(`当前编辑器没有返回合法的 ${definition.singularLabel} 安装目标。`)
+            throw new Error(`当前编辑器没有返回合法的 ${singularLabel} 安装目标。`)
           }
 
           if (payload.contentType !== "skill") {
-            throw new Error(`当前编辑器没有提供 ${definition.singularLabel} 安装策略。`)
+            throw new Error(`当前编辑器没有提供 ${singularLabel} 安装策略。`)
           }
 
           const cloneSkillDirectory = sourceOverride?.cloneSkillDirectory
@@ -640,7 +618,7 @@ export class EditorInstallCore {
             : editorInstallStrategyById.get(payload.editorId)
 
           if (!cloneSkillDirectory && !installStrategy?.prepareSkillDirectory) {
-            throw new Error(`当前编辑器没有提供 ${definition.singularLabel} 安装策略。`)
+            throw new Error(`当前编辑器没有提供 ${singularLabel} 安装策略。`)
           }
 
           const prepareSkillDirectory = installStrategy?.prepareSkillDirectory
@@ -650,18 +628,15 @@ export class EditorInstallCore {
             ? await sourceOverride.readSkillDetail()
             : payload.preparedSourceId
             ? await this.deps.preparedSourceProvider.readPreparedSkill(payload.preparedSourceId, payload.contentId)
-            : await contentService.getSkillDetail(payload.contentId)
+            : null
+          if (!cloneSkillDirectory && !detail) {
+            throw new Error("Skill 安装源不可用。")
+          }
           if (detail) {
             assertNoRuntimeSkillEnvPath(
               detail.attachments.map((attachment) => attachment.originalName),
             )
           }
-          const repositoryRootPath = cloneSkillDirectory
-            || sourceOverride?.readSkillDetail
-            || payload.preparedSourceId
-            || !detail
-            ? null
-            : await getActiveRepositoryRootPath()
           const parentDirectoryPath = path.dirname(target.targetPath)
           let backupPathForRestore: string | null = null
           const previousSkillDirectoryPath = payload.contentType === "skill" && operation !== "clone"
@@ -757,14 +732,14 @@ export class EditorInstallCore {
                 throw new Error("Skill 安装源不可用。")
               }
               if (!prepareSkillDirectory) {
-                throw new Error(`当前编辑器没有提供 ${definition.singularLabel} 安装策略。`)
+                throw new Error(`当前编辑器没有提供 ${singularLabel} 安装策略。`)
               }
               await prepareSkillDirectory({
                 payload,
                 targetPath: target.targetPath,
                 stagingDirectoryPath,
                 detail: detailWithSubstitutions,
-                repositoryRootPath: repositoryRootPath ?? "",
+                repositoryRootPath: "",
                 writeTextFile: async (filePath, content) => {
                   await writeFile(filePath, hubInstall || content.endsWith("\n") ? content : `${content}\n`, "utf8")
                   logger.info("Staged skill file.", { filePath: path.basename(filePath) })
@@ -780,18 +755,7 @@ export class EditorInstallCore {
                       attachmentTargetPath,
                     )
                   } else {
-                    if (!repositoryRootPath) {
-                      throw new Error("当前还没有选中的本地目录。")
-                    }
-
-                    const copied = await attachmentsPoolService.copyAttachmentToPath(
-                      repositoryRootPath,
-                      attachment,
-                      attachmentTargetPath,
-                    )
-                    if (!copied) {
-                      throw new Error(`Skill 附件复制失败：${attachment.originalName}`)
-                    }
+                    throw new Error(`Skill 附件复制失败：${attachment.originalName}`)
                   }
                   logger.info("Staged skill attachment.", {
                     filePath: path.basename(attachmentTargetPath),
@@ -937,7 +901,7 @@ export class EditorInstallCore {
           break
         }
         default:
-          throw new Error(`不支持 ${definition.singularLabel} 的安装方式。`)
+          throw new Error(`不支持 ${singularLabel} 的安装方式。`)
       }
 
       if (payload.preparedSourceId) {

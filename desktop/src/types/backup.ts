@@ -1,5 +1,4 @@
 import type { SynapseConfig } from "./config"
-import type { SynapseLocalIdentity } from "./identity"
 
 export type SynapseDataRepositoryBackupPayload = {
   readonly format: "synapse-backup-v1"
@@ -16,7 +15,6 @@ export type SynapseConfigBackup = {
   schemaVersion: 1
   exportedAt: string
   config: SynapseConfig
-  identity: SynapseLocalIdentity
   dataRepository?: SynapseDataRepositoryBackupPayload
 }
 

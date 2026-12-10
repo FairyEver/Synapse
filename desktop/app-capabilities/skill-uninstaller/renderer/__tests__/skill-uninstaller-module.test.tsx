@@ -25,7 +25,7 @@ vi.mock("@/lib/electron-bridge", () => ({
         uninstall: vi.fn(),
       }
     }
-    if (domain === "settings") return { repository: { chooseDirectory: mocks.chooseDirectory } }
+    if (domain === "shell") return { chooseDirectory: mocks.chooseDirectory }
     throw new Error(`Unexpected bridge domain: ${domain}`)
   },
 }))

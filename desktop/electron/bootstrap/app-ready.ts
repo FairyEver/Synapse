@@ -13,7 +13,6 @@ import type { AutomationService } from "../services/automation"
 import type { MobileGatewayService } from "../services/mobile-gateway-service"
 import { accountService } from "../services/account-service"
 import { editorInstallService } from "../services/editor-install-service"
-import { installStatusCacheService } from "../services/install-status-cache-service"
 import { liveConnectionService } from "../services/live-connection-service-instance"
 import { createMachineFingerprintReader } from "../services/live-machine-fingerprint"
 import { createControlledProcessRunner } from "../runtime/process"
@@ -104,10 +103,6 @@ async function initializeReadyApp(deps: InitializeReadyAppDeps): Promise<void> {
     resolve: (serviceId) => registry.get(serviceId),
   }
   createIpcRegistry(ipcCtx)
-
-  void installStatusCacheService.buildCache().catch((error) => {
-    logger.warn("Install status cache initialization failed.", { error })
-  })
 
   const result = await registry.startBlocking().catch(async (startErr) => {
     await registry.stopAll(10_000).catch((stopErr) => {

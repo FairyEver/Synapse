@@ -93,33 +93,49 @@ describe("preload bridge", () => {
     expect(bridge.connectors.item).not.toHaveProperty("handleCallback")
   })
 
-  it("subscribes repository listeners to the EventBus domain channel", async () => {
+  it("maps directory chooser and editor adapter IPC channels without retired repository namespaces", async () => {
     const bridge = await loadPreloadBridge()
-    const listener = vi.fn()
-
-    bridge.settings.repository.onProgress(listener)
-
-    expect(electronMock.ipcRenderer.on).toHaveBeenCalledTimes(1)
-    expect(electronMock.ipcRenderer.on.mock.calls[0]?.[0]).toBe("synapse:app:events:operation:repository")
-
-    const wrapped = electronMock.ipcRenderer.on.mock.calls[0]?.[1]
-    expect(typeof wrapped).toBe("function")
-
-    wrapped?.({}, {
-      domain: "repository",
-      type: "repository.updated",
-      payload: { repositoryUuid: "wrong-type" },
-      timestamp: "2026-04-28T00:00:00.000Z",
+    await bridge.shell.chooseDirectory()
+    await bridge.editor.getAdapters()
+    await bridge.installers.resolveEditorInstallTarget({
+      contentId: "skill-1",
+      contentType: "skill",
+      editorId: "codex" as never,
+      scope: "global",
+      skillName: "demo-skill",
     })
-    wrapped?.({}, {
-      domain: "repository",
-      type: "repository.progress",
-      payload: { repositoryUuid: "repo-1" },
-      timestamp: "2026-04-28T00:00:00.000Z",
+    await bridge.installers.readEditorInstallFormValues({
+      editorId: "codex" as never,
+      targetPath: "/tmp/rules.md",
     })
 
-    expect(listener).toHaveBeenCalledTimes(1)
-    expect(listener).toHaveBeenCalledWith({ repositoryUuid: "repo-1" })
+    expect(electronMock.ipcRenderer.invoke).toHaveBeenCalledWith(
+      "synapse:app:shell:directory:choose",
+      undefined,
+    )
+    expect(electronMock.ipcRenderer.invoke).toHaveBeenCalledWith(
+      "synapse:app:editor:operation:get_adapters",
+      undefined,
+    )
+    expect(electronMock.ipcRenderer.invoke).toHaveBeenCalledWith(
+      "synapse:app:installers:operation:resolve_editor_install_target",
+      {
+        contentId: "skill-1",
+        contentType: "skill",
+        editorId: "codex",
+        scope: "global",
+        skillName: "demo-skill",
+      },
+    )
+    expect(electronMock.ipcRenderer.invoke).toHaveBeenCalledWith(
+      "synapse:app:installers:operation:read_editor_install_form_values",
+      {
+        editorId: "codex",
+        targetPath: "/tmp/rules.md",
+      },
+    )
+    expect(bridge).not.toHaveProperty("resourceRepository")
+    expect(bridge).not.toHaveProperty("settings")
   })
 
   it("subscribes database change listeners to the EventBus domain channel", async () => {
@@ -634,17 +650,15 @@ describe("preload bridge", () => {
       sourceFingerprint: "sha256:test",
     })
     await bridge.installers.prepareLocalSkillSource({ sourceDirectoryPath: "/tmp/skill" })
-    await bridge.installers.prepareInlineRuleSource({ name: "team.rule", body: "# Rule" })
     await bridge.installers.installSourceToEditor({
       editorId: "codex" as never,
       scope: "global",
       source: {
-        kind: "rule",
-        origin: "inline",
-        sourceIdentity: "inline-rule:abc",
-        inlineSourceId: "source-1",
-        name: "team.rule",
-        body: "# Rule",
+        kind: "skill",
+        origin: "local-directory",
+        sourceIdentity: "local-skill:abc",
+        localSourceId: "source-1",
+        name: "team-skill",
       },
     })
     await bridge.installers.installSourceToEditorTargets({
@@ -679,21 +693,16 @@ describe("preload bridge", () => {
       { sourceDirectoryPath: "/tmp/skill" },
     )
     expect(electronMock.ipcRenderer.invoke).toHaveBeenCalledWith(
-      "synapse:app:installers:operation:prepare_inline_rule_source",
-      { name: "team.rule", body: "# Rule" },
-    )
-    expect(electronMock.ipcRenderer.invoke).toHaveBeenCalledWith(
       "synapse:app:installers:operation:install_source_to_editor",
       {
         editorId: "codex",
         scope: "global",
         source: {
-          kind: "rule",
-          origin: "inline",
-          sourceIdentity: "inline-rule:abc",
-          inlineSourceId: "source-1",
-          name: "team.rule",
-          body: "# Rule",
+          kind: "skill",
+          origin: "local-directory",
+          sourceIdentity: "local-skill:abc",
+          localSourceId: "source-1",
+          name: "team-skill",
         },
       },
     )
@@ -732,23 +741,6 @@ describe("preload bridge", () => {
     expect(electronMock.ipcRenderer.invoke).toHaveBeenNthCalledWith(
       2,
       "synapse:app:editor_scan:operation:cancel_scan",
-      request,
-    )
-  })
-
-  it("maps checked Skill publish finalization to the narrow IPC channel", async () => {
-    const bridge = await loadPreloadBridge()
-    const request = {
-      contentId: "skill-1",
-      mode: "overwrite" as const,
-      repositoryVersion: "20260713010101",
-      sessionId: "c5e23732-3f58-40c2-9d71-7ce5d0df07be",
-    }
-
-    await bridge.editorScan.finalizeQuickPublish(request)
-
-    expect(electronMock.ipcRenderer.invoke).toHaveBeenCalledWith(
-      "synapse:app:editor_scan:operation:finalize_quick_publish",
       request,
     )
   })
@@ -917,26 +909,6 @@ describe("preload bridge", () => {
     expect(electronMock.ipcRenderer.invoke).toHaveBeenCalledWith("synapse:app:drive_sync:conflicts:resolve", { conflictId: "conflict-1", action: "keep_local" })
     expect(electronMock.ipcRenderer.invoke).toHaveBeenCalledWith("synapse:app:drive_sync:local_path:choose", { kind: "folder" })
     expect(electronMock.ipcRenderer.invoke).toHaveBeenCalledWith("synapse:app:drive_sync:bindings:remove", { id: "binding-1" })
-  })
-
-  it("subscribes content change listeners to the EventBus domain channel", async () => {
-    const bridge = await loadPreloadBridge()
-    const listener = vi.fn()
-
-    bridge.resourceRepository.item.onChanged(listener)
-
-    expect(electronMock.ipcRenderer.on).toHaveBeenCalledTimes(1)
-    expect(electronMock.ipcRenderer.on.mock.calls[0]?.[0]).toBe("synapse:app:events:operation:content")
-
-    const wrapped = electronMock.ipcRenderer.on.mock.calls[0]?.[1]
-    wrapped?.({}, {
-      domain: "content",
-      type: "content.changed",
-      payload: { contentType: "prompt", contentId: "prompt-1", operation: "update" },
-      timestamp: "2026-04-28T00:00:00.000Z",
-    })
-
-    expect(listener).toHaveBeenCalledWith({ contentType: "prompt", contentId: "prompt-1", operation: "update" })
   })
 
   it("maps table description updates to the database IPC channel", async () => {

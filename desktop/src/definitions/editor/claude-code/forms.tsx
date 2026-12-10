@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { LoaderCircle } from "lucide-react"
-import { readEditorInstallFormValues } from "@/app-shell/content"
+import { readEditorInstallFormValues } from "@/app-shell/installers"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,

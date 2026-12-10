@@ -13,7 +13,6 @@ import { terminalAppManifest } from "../../../app-capabilities/terminal/renderer
 import { editorScanAppManifest } from "@/modules/editor-scan/app-manifest"
 import { gitAppManifest } from "@/modules/git/app-manifest"
 import { modelPriceAppManifest } from "@/modules/model-price/app-manifest"
-import { resourceRepositoryAppManifest } from "@/modules/resource-repository/app-manifest"
 import { skillHubAppManifest } from "../../../app-capabilities/skill-hub/renderer/app-manifest"
 import { settingsAppManifest } from "@/modules/settings/app-manifest"
 import { workflowAppManifest } from "@/modules/workflow/app-manifest"
@@ -35,7 +34,6 @@ const systemApps = [
   automationAppManifest,
   launcherAppManifest,
   settingsAppManifest,
-  resourceRepositoryAppManifest,
   skillHubAppManifest,
   gitAppManifest,
   databaseAppManifest,

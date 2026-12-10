@@ -50,6 +50,7 @@ describe("appsIpcModule", () => {
       "skill-installer",
       "skill-uninstaller",
       "rule-installer",
+      "resource-repository",
       "sound-notifier",
       "system-notifier",
       "usage-monitor",
@@ -64,24 +65,6 @@ describe("appsIpcModule", () => {
     await appsIpcModule.methods.openSystemApp.handler(createContext(windowManager), { appId: "database" })
 
     expect(systemAppWindowServiceMock.open).toHaveBeenCalledWith("database", undefined)
-  })
-
-  it("passes optional content open requests through", async () => {
-    const contentOpenRequest = {
-      kind: "detail",
-      requestId: "request-1",
-      contentType: "skill",
-      contentId: "skill-1",
-    }
-
-    await appsIpcModule.methods.openSystemApp.handler(createContext({}), {
-      appId: "resource-repository",
-      options: { contentOpenRequest },
-    })
-
-    expect(systemAppWindowServiceMock.open).toHaveBeenCalledWith("resource-repository", {
-      contentOpenRequest,
-    })
   })
 
   it("accepts Git open requests only for the Git app", async () => {

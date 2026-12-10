@@ -10,7 +10,6 @@ export type DiagnosticBreadcrumb = {
 }
 
 export type DiagnosticContext = {
-  activeRepositoryUuid?: string
   activeAppId?: string
   windowType?: string
 }

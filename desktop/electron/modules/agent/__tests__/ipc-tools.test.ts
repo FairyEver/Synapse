@@ -68,18 +68,13 @@ describe("agent tool IPC methods", () => {
     fsPromisesMock.realpath.mockImplementation(async (value: string) => value)
     electronMock.shell.openPath.mockResolvedValue("")
     vi.mocked(configStore.load).mockResolvedValue({
-      repositories: [{
-        uuid: "project-1",
-        name: "Project One",
-        localPath: "/repo",
-        contentDirs: {},
-      }],
       global: {
         themeMode: "system",
-        projects: [],
-        favorites: { rule: [], skill: [], prompt: [] },
-        recentlyViewed: { rule: [], skill: [], prompt: [] },
-        contentSortOrder: "modified-desc",
+        projects: [{
+          id: "project-1",
+          name: "Project One",
+          path: "/repo",
+        }],
       },
     } as never)
   })

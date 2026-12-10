@@ -47,8 +47,6 @@ function configWithKnowledgeBaseStorage(
   projects = DEFAULT_GLOBAL_CONFIG.projects,
 ): SynapseConfig {
   return {
-    activeRepoUuid: null,
-    repositories: [],
     global: {
       ...DEFAULT_GLOBAL_CONFIG,
       knowledgeBaseStorage: storage,

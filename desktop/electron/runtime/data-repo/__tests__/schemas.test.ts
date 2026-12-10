@@ -18,7 +18,6 @@ import {
   conversationsSchema,
   connectorsStateSchema,
   coreConfigSchema,
-  coreIdentitySchema,
   driveSyncBaselineSchema,
   driveSyncBindingsSchema,
   driveSyncConflictsSchema,
@@ -33,8 +32,6 @@ import {
   quickInputSettingsSchema,
   relayBindingsSchema,
   relayRunsSchema,
-  repoPendingPushesSchema,
-  repoRepositoriesSchema,
   runAsConfigSchema,
   runAsPreflightSchema,
   secretsItemsSchema,
@@ -165,7 +162,6 @@ describe("Phase 0.2 schema registration (T2.8 + T2.9)", () => {
         "cheat-code.states",
         "conversations",
         "core.config",
-        "core.identity",
         "core.update-install-recovery",
         "drive.sync.bindings",
         "drive.sync.baseline",
@@ -179,8 +175,6 @@ describe("Phase 0.2 schema registration (T2.8 + T2.9)", () => {
         "providers",
         "relay.bindings",
         "relay.runs",
-        "repo.pending-pushes",
-        "repo.repositories",
         "run_as.config",
         "run_as.preflight",
         "secrets",
@@ -208,7 +202,6 @@ describe("Phase 0.2 schema registration (T2.8 + T2.9)", () => {
 
   it("backend kind matches SPEC §5 namespace strategy", () => {
     expect(coreConfigSchema.backend).toBe("json")
-    expect(coreIdentitySchema.backend).toBe("json")
     expect(secretsSchema.backend).toBe("encrypted-json")
     expect(secretsItemsSchema.backend).toBe("encrypted-json")
     expect(secretsSettingsSchema.backend).toBe("json")
@@ -217,9 +210,7 @@ describe("Phase 0.2 schema registration (T2.8 + T2.9)", () => {
     expect(conversationsSchema.backend).toBe("sqlite")
     expect(auditSchema.backend).toBe("jsonl")
     expect(outboxSchema.backend).toBe("sqlite")
-    expect(repoPendingPushesSchema.backend).toBe("sqlite")
     expect(gitCloneJournalSchema.backend).toBe("sqlite")
-    expect(repoRepositoriesSchema.backend).toBe("json")
     expect(automationItemsSchema.backend).toBe("json")
     expect(automationRunsSchema.backend).toBe("json")
     expect(runAsConfigSchema.backend).toBe("json")
@@ -447,15 +438,7 @@ describe("Phase 0.2 schema registration (T2.8 + T2.9)", () => {
     expect(
       coreConfigSchema.validate({
         schemaVersion: 1,
-        activeRepoUuid: null,
-        repositories: [],
         global: {},
-      }),
-    ).toBe(true)
-    expect(
-      coreIdentitySchema.validate({
-        schemaVersion: 2,
-        userId: "abc",
       }),
     ).toBe(true)
     expect(
@@ -897,27 +880,6 @@ describe("Phase 0.2 schema registration (T2.8 + T2.9)", () => {
         status: "sent",
         createdAt: "2026-04-25T00:00:00Z",
         updatedAt: "2026-04-25T00:00:00Z",
-      }),
-    ).toBe(true)
-    expect(
-      repoRepositoriesSchema.validate({
-        id: "1",
-        uuid: "abc",
-        schemaVersion: 1,
-      }),
-    ).toBe(true)
-    expect(
-      repoPendingPushesSchema.validate({
-        schemaVersion: 1,
-        id: "p1",
-        repositoryUuid: "abc",
-        action: "push",
-        commitHash: null,
-        targetId: "main",
-        title: null,
-        createdAt: "2026-04-25",
-        retryCount: 0,
-        lastError: null,
       }),
     ).toBe(true)
     expect(

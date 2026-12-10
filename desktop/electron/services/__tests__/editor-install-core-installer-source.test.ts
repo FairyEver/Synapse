@@ -4,7 +4,6 @@ import path from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
-  getContent: vi.fn(),
   getGlobalRulesPath: vi.fn(),
   prepareSkillDirectory: vi.fn(),
   prepareRuleFileContent: vi.fn(),
@@ -23,13 +22,6 @@ vi.mock("../log-store", () => ({
     info: vi.fn(),
     warn: vi.fn(),
   }),
-}))
-
-vi.mock("../content-service", () => ({
-  contentService: {
-    getContent: mocks.getContent,
-    getSkillDetail: vi.fn(),
-  },
 }))
 
 vi.mock("../editor-adapter-service", () => ({
@@ -67,8 +59,6 @@ vi.mock("../definitions/generated/main-registry", () => ({
 vi.mock("../config-store", () => ({
   configStore: {
     load: vi.fn(async () => ({
-      activeRepoUuid: null,
-      repositories: [],
       global: { projects: [] },
     })),
   },
@@ -121,46 +111,6 @@ afterEach(async () => {
 })
 
 describe("EditorInstallCore installer source", () => {
-  it("installs an inline Rule through the existing editor strategy", async () => {
-    const root = await createTempRoot()
-    const targetPath = path.join(root, "rules", "team.rule.md")
-    mocks.getGlobalRulesPath.mockReturnValue(path.join(root, "rules"))
-    mocks.resolveTarget.mockResolvedValue({
-      editorId: "test-editor",
-      label: "Test Editor",
-      scope: "global",
-      contentType: "rule",
-      message: null,
-      status: "ready",
-      targetKind: "file",
-      targetPath,
-      targetExists: false,
-    })
-    mocks.prepareRuleFileContent.mockResolvedValue("# Team Rule\n")
-    const source = await installerSourceService.prepareInlineRuleSource({
-      name: "team.rule",
-      body: "# Team Rule",
-    })
-    const service = new EditorInstallService()
-
-    await service.installSourceToEditor({
-      editorId: "test-editor" as never,
-      scope: "global",
-      source,
-    })
-
-    expect(mocks.getContent).not.toHaveBeenCalled()
-    expect(mocks.prepareRuleFileContent).toHaveBeenCalledWith(expect.objectContaining({
-      payload: expect.objectContaining({
-        contentId: source.sourceIdentity,
-        contentType: "rule",
-        ruleName: "team.rule",
-      }),
-      ruleBody: "# Team Rule",
-    }))
-    await expect(readFile(targetPath, "utf8")).resolves.toBe("# Team Rule\n")
-  })
-
   it("materializes Skill env values without substituting SKILL.md", async () => {
     const root = await createTempRoot()
     const sourcePath = path.join(root, "source")

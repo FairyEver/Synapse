@@ -207,7 +207,7 @@ export function GitCloneDialog({ open, busy, phase, environment, onOpenChange, o
     setError(null)
     setFailure(null)
     try {
-      const selectedPath = await getSynapseBridge()?.settings.repository?.chooseDirectory()
+      const selectedPath = await getSynapseBridge()?.shell?.chooseDirectory()
 
       if (selectedPath) {
         setParentDirectory(selectedPath)
@@ -341,7 +341,7 @@ export function GitAddLocalDialog({ open, busy, onOpenChange, onSubmit }: GitAdd
   const chooseLocalPath = async () => {
     setError(null)
     try {
-      const selectedPath = await getSynapseBridge()?.settings.repository?.chooseDirectory()
+      const selectedPath = await getSynapseBridge()?.shell?.chooseDirectory()
 
       if (selectedPath) {
         setLocalPath(selectedPath)

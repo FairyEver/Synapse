@@ -11,7 +11,6 @@ export const SYSTEM_APP_IDS = [
   "automation",
   "launcher",
   "settings",
-  "resource-repository",
   "skill-hub",
   "git",
   "database",

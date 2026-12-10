@@ -68,8 +68,6 @@ const diagnosticsReportSchema = z.object({
   app: z.record(z.string(), z.unknown()),
   knowledgeBaseStorage: knowledgeBaseStorageDiagnosticsSchema.optional(),
   activeContext: z.object({
-    repositoryUuid: z.string().optional(),
-    repositoryName: z.string().optional(),
     projectId: z.string().optional(),
     projectName: z.string().optional(),
   }),
@@ -403,14 +401,6 @@ export const opsIpcModule: IpcModule = {
 
 async function projectById(projectId: string): Promise<{ readonly id: string; readonly name: string; readonly path: string } | undefined> {
   const config = await configStore.load()
-  const repository = config.repositories.find((item) => item.uuid === projectId)
-  if (repository) {
-    return {
-      id: repository.uuid,
-      name: repository.name,
-      path: repository.localPath,
-    }
-  }
   return config.global.projects.find((item) => item.id === projectId)
 }
 

@@ -3,14 +3,13 @@ import type {
   SynapseConfig,
   SynapseConfigPatch,
   SynapseProjectConfig,
-  SynapseRepositoryConfig,
 } from "@/types/config"
 
-type SettingsCategoryId = "account" | "general" | "dock" | "mcp" | "repositories" | "projects" | "claude-code" | "troubleshooting" | "about" | "admin"
+type SettingsCategoryId = "account" | "general" | "dock" | "mcp" | "projects" | "claude-code" | "troubleshooting" | "about"
 
 type SettingsItemType = "text" | "select" | "toggle" | "number" | "path" | "list"
 
-type SettingsScope = "global" | "repo"
+type SettingsScope = "global"
 
 type SettingsOption = {
   label: string
@@ -19,7 +18,6 @@ type SettingsOption = {
 
 type SettingsContext = {
   config: SynapseConfig
-  activeRepository: SynapseRepositoryConfig | null
 }
 
 type SettingsCategory = {
@@ -45,7 +43,7 @@ type SettingItem = {
   createPatch?: (value: unknown, context: SettingsContext) => SynapseConfigPatch | null
 }
 
-type SettingsListValue = SynapseRepositoryConfig[] | SynapseProjectConfig[]
+type SettingsListValue = SynapseProjectConfig[]
 
 export type {
   SettingItem,

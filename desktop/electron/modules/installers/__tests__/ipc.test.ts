@@ -7,7 +7,6 @@ const mocks = vi.hoisted(() => ({
   installSourceToEditorTargets: vi.fn(),
   inspectGlobalSkillInstallations: vi.fn(),
   inspectSkillEnvSource: vi.fn(),
-  prepareInlineRuleSource: vi.fn(),
   prepareLocalSkillSource: vi.fn(),
   releaseSource: vi.fn(),
   secretGet: vi.fn(),
@@ -24,12 +23,6 @@ vi.mock("../../../services/editor-install-service", () => ({
   },
 }))
 
-vi.mock("../../../services/install-status-cache-service", () => ({
-  installStatusCacheService: {
-    refresh: vi.fn(async () => []),
-  },
-}))
-
 vi.mock("../../../services/log-store", () => ({
   createMainLogger: () => ({
     error: vi.fn(),
@@ -40,7 +33,6 @@ vi.mock("../../../services/log-store", () => ({
 
 vi.mock("../../../services/installer-source-service", () => ({
   installerSourceService: {
-    prepareInlineRuleSource: mocks.prepareInlineRuleSource,
     prepareLocalSkillSource: mocks.prepareLocalSkillSource,
     releaseSource: mocks.releaseSource,
   },
@@ -50,14 +42,6 @@ import { installersIpcModule } from "../ipc"
 
 beforeEach(() => {
   vi.clearAllMocks()
-  mocks.prepareInlineRuleSource.mockResolvedValue({
-    kind: "rule",
-    origin: "inline",
-    sourceIdentity: "inline-rule:abc",
-    inlineSourceId: "source-1",
-    name: "team.rule",
-    body: "# Rule",
-  })
   mocks.prepareLocalSkillSource.mockResolvedValue({
     kind: "skill",
     origin: "local-directory",
@@ -71,10 +55,10 @@ beforeEach(() => {
     editorId: "codex",
     label: "Codex",
     scope: "global",
-    contentType: "rule",
-    contentId: "inline-rule:abc",
-    targetKind: "file",
-    targetPath: "/tmp/rules/team.rule.md",
+    contentType: "skill",
+    contentId: "local-skill:abc",
+    targetKind: "directory",
+    targetPath: "/tmp/skills/team-skill",
   })
   mocks.installSourceToEditorTargets.mockResolvedValue({
     results: [{
@@ -106,21 +90,6 @@ beforeEach(() => {
 })
 
 describe("installersIpcModule", () => {
-  it("prepares inline Rule sources through the service", async () => {
-    const harness = createHarness()
-
-    const result = await harness.invoke("synapse:app:installers:operation:prepare_inline_rule_source", {
-      name: "team.rule",
-      body: "# Rule",
-    })
-
-    expect(result).toMatchObject({ name: "team.rule" })
-    expect(mocks.prepareInlineRuleSource).toHaveBeenCalledWith({
-      name: "team.rule",
-      body: "# Rule",
-    })
-  })
-
   it("prepares local Skill sources through the service", async () => {
     const harness = createHarness()
 
@@ -142,9 +111,9 @@ describe("installersIpcModule", () => {
     const harness = createHarness()
     const source = {
       kind: "skill",
-      origin: "repository",
+      origin: "prepared",
       sourceIdentity: "skill-1",
-      repositoryContentId: "skill-1",
+      preparedSourceId: "prepared-1",
       name: "team-skill",
     }
 
@@ -179,25 +148,18 @@ describe("installersIpcModule", () => {
     await expect(harness.invoke("synapse:app:installers:operation:prepare_local_skill_source", {
       sourceDirectoryPath: "",
     })).rejects.toThrow()
-    await expect(harness.invoke("synapse:app:installers:operation:prepare_inline_rule_source", {
-      name: "team.rule",
-      body: "# Rule",
-      rawPath: "/tmp/secret",
-    })).rejects.toThrow()
 
     expect(mocks.prepareLocalSkillSource).not.toHaveBeenCalled()
-    expect(mocks.prepareInlineRuleSource).not.toHaveBeenCalled()
   })
 
   it("installs prepared installer sources through the content install service", async () => {
     const harness = createHarness()
     const source = {
-      kind: "rule" as const,
-      origin: "inline" as const,
-      sourceIdentity: "inline-rule:abc",
-      inlineSourceId: "source-1",
-      name: "team.rule",
-      body: "# Rule",
+      kind: "skill" as const,
+      origin: "local-directory" as const,
+      sourceIdentity: "local-skill:abc",
+      localSourceId: "source-1",
+      name: "team-skill",
     }
 
     await harness.invoke("synapse:app:installers:operation:install_source_to_editor", {
@@ -211,7 +173,7 @@ describe("installersIpcModule", () => {
       expect.objectContaining({
         editorId: "codex",
         skillEnvValues: { EMPTY_ALLOWED: "" },
-        source: expect.objectContaining({ sourceIdentity: "inline-rule:abc" }),
+        source: expect.objectContaining({ sourceIdentity: "local-skill:abc" }),
       }),
       expect.objectContaining({
         actor: { kind: "user" },
@@ -289,9 +251,9 @@ describe("installersIpcModule", () => {
       scope: "global",
       source: {
         kind: "skill",
-        origin: "repository",
+        origin: "prepared",
         sourceIdentity: "skill-1",
-        repositoryContentId: "skill-1",
+        preparedSourceId: "prepared-1",
         name: "team-skill",
       },
       skillEnvSecretNames: { GITEE_TOKEN: "GITEE_TOKEN" },
@@ -373,12 +335,11 @@ describe("installersIpcModule", () => {
       editorId: "codex",
       scope: "global",
       source: {
-        kind: "rule",
-        origin: "inline",
-        sourceIdentity: "inline-rule:abc",
-        inlineSourceId: "source-1",
-        name: "team.rule",
-        body: "TOKEN=${{ TOKEN }}",
+        kind: "skill",
+        origin: "local-directory",
+        sourceIdentity: "local-skill:abc",
+        localSourceId: "source-1",
+        name: "team-skill",
       },
       variableSecretNames: { TOKEN: "TOKEN" },
     })).rejects.toThrow("denied")

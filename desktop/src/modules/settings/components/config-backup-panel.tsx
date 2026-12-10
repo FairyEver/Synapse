@@ -102,7 +102,7 @@ function ConfigBackupPanel() {
           <AlertDialogHeader>
             <AlertDialogTitle>导入配置</AlertDialogTitle>
             <AlertDialogDescription>
-              导入后会覆盖当前设置和身份，完成后会刷新窗口。
+              导入后会覆盖当前设置，完成后会刷新窗口。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

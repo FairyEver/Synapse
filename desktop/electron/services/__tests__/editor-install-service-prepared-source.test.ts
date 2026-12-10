@@ -4,11 +4,7 @@ import path from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
-  getAttachmentFile: vi.fn(),
-  getContent: vi.fn(),
-  getSkillDetail: vi.fn(),
   getGlobalRulesPath: vi.fn(),
-  getRepositoryState: vi.fn(),
   loadConfig: vi.fn(),
   prepareRuleFileContent: vi.fn(),
   prepareSkillDirectory: vi.fn(),
@@ -27,14 +23,6 @@ vi.mock("../log-store", () => ({
     warn: vi.fn(),
     error: vi.fn(),
   }),
-}))
-
-vi.mock("../content-service", () => ({
-  contentService: {
-    getAttachmentFile: mocks.getAttachmentFile,
-    getContent: mocks.getContent,
-    getSkillDetail: mocks.getSkillDetail,
-  },
 }))
 
 vi.mock("../editor-adapter-service", () => ({
@@ -75,22 +63,13 @@ vi.mock("../config-store", () => ({
   },
 }))
 
-vi.mock("../repository-store", () => ({
-  repositoryStore: {
-    getRepositoryState: mocks.getRepositoryState,
-  },
-}))
-
 function defaultConfig() {
   return {
-      activeRepoUuid: null,
-      repositories: [],
       global: { projects: [] },
     }
 }
 
 import { EditorInstallService } from "../editor-install-service"
-import { SKILL_RUNTIME_ENV_MAX_BYTES } from "../skill-env/file-policy"
 
 const tempRoots: string[] = []
 
@@ -147,7 +126,6 @@ describe("EditorInstallService prepared source", () => {
     })
 
     expect(provider.readPreparedRule).toHaveBeenCalledWith("prepared-1", "content-1")
-    expect(mocks.getContent).not.toHaveBeenCalled()
     expect(mocks.prepareRuleFileContent).toHaveBeenCalledWith(expect.objectContaining({
       payload: expect.objectContaining({
         contentId: "content-1",
@@ -228,7 +206,6 @@ describe("EditorInstallService prepared source", () => {
     })
 
     expect(provider.readPreparedSkill).toHaveBeenCalledWith("prepared-1", "content-1")
-    expect(mocks.getSkillDetail).not.toHaveBeenCalled()
     expect(mocks.prepareSkillDirectory).toHaveBeenCalled()
     expect(provider.copyPreparedSkillAttachment).toHaveBeenCalledWith(
       "prepared-1",
@@ -297,69 +274,6 @@ describe("EditorInstallService prepared source", () => {
     expect(provider.copyPreparedSkillAttachment).not.toHaveBeenCalled()
   })
 
-  it("rejects a repository Skill containing a root runtime .env before adapter preparation", async () => {
-    const root = await createTempRoot()
-    const targetPath = path.join(root, "skills", "unsafe-repository")
-    mocks.loadConfig.mockResolvedValue({
-      activeRepoUuid: "repo-1",
-      repositories: [{
-        uuid: "repo-1",
-        name: "Repo",
-        localPath: root,
-        contentDirs: { skill: "skills" },
-      }],
-      global: { projects: [] },
-    })
-    mocks.getRepositoryState.mockResolvedValue({
-      repositoryUuid: "repo-1",
-      localPath: root,
-      status: "ready",
-      isGitRepository: false,
-      gitRootPath: null,
-    })
-    mocks.getSkillDetail.mockResolvedValue({
-      id: "repository-unsafe",
-      type: "skill",
-      title: "Unsafe Skill",
-      description: "",
-      category: "test",
-      icon: "",
-      iconBg: "",
-      createdBy: "user",
-      createdByDisplayName: "User",
-      createdAt: "1970-01-01T00:00:00.000Z",
-      modifiedBy: "user",
-      modifiedByDisplayName: "User",
-      modifiedAt: "1970-01-01T00:00:00.000Z",
-      deleted: false,
-      latestHistoryDirname: "version-1",
-      attachmentCount: 1,
-      content: "# Unsafe Skill\n",
-      attachments: [{ originalName: ".env", sha256: "b".repeat(64), size: 4 }],
-    })
-    mocks.resolveTarget.mockResolvedValue({
-      editorId: "test-editor",
-      label: "Test Editor",
-      scope: "global",
-      contentType: "skill",
-      message: null,
-      status: "ready",
-      targetKind: "directory",
-      targetPath,
-      targetExists: false,
-    })
-    const service = new EditorInstallService()
-
-    await expect(service.installToEditor({
-      editorId: "test-editor",
-      scope: "global",
-      contentType: "skill",
-      contentId: "repository-unsafe",
-    })).rejects.toThrow("Skill 源目录不能包含 .env，请只提交 .env.example。")
-
-    expect(mocks.prepareSkillDirectory).not.toHaveBeenCalled()
-  })
-
   it("inspects a prepared Skill through the selected provider", async () => {
     const provider = {
       hasPreparedSource: vi.fn().mockReturnValue(true),
@@ -392,54 +306,4 @@ describe("EditorInstallService prepared source", () => {
       .toHaveBeenCalledWith("prepared-1", "content-1", ".env.example")
   })
 
-  it("inspects a repository Skill at its latest history version", async () => {
-    mocks.getSkillDetail.mockResolvedValue({
-      attachments: [{ originalName: ".env.example", sha256: "a".repeat(64), size: 25 }],
-      content: "# Skill\n",
-      latestHistoryDirname: "history-1",
-    })
-    mocks.getAttachmentFile.mockResolvedValue({
-      kind: "text",
-      content: "TOKEN=repository-default\n",
-    })
-    const service = new EditorInstallService()
-    const source = {
-      kind: "skill" as const,
-      origin: "repository" as const,
-      sourceIdentity: "skill-1",
-      repositoryContentId: "skill-1",
-      name: "repository-skill",
-    }
-
-    await expect(service.inspectSkillEnvSource(source)).resolves.toEqual({
-      declarations: [{ name: "TOKEN", defaultValue: "repository-default" }],
-      legacyPlaceholders: [],
-    })
-    expect(mocks.getAttachmentFile)
-      .toHaveBeenCalledWith("skill", "skill-1", "history-1", ".env.example")
-  })
-
-  it("rejects an oversized repository .env.example before reading attachment content", async () => {
-    mocks.getSkillDetail.mockResolvedValue({
-      attachments: [{
-        originalName: ".env.example",
-        sha256: "a".repeat(64),
-        size: Number(SKILL_RUNTIME_ENV_MAX_BYTES) + 1,
-      }],
-      content: "# Skill\n",
-      latestHistoryDirname: "history-1",
-    })
-    const service = new EditorInstallService()
-    const source = {
-      kind: "skill" as const,
-      origin: "repository" as const,
-      sourceIdentity: "skill-1",
-      repositoryContentId: "skill-1",
-      name: "repository-skill",
-    }
-
-    await expect(service.inspectSkillEnvSource(source))
-      .rejects.toThrow("Skill .env 不能超过 1 MiB。")
-    expect(mocks.getAttachmentFile).not.toHaveBeenCalled()
-  })
 })

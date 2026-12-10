@@ -134,21 +134,15 @@ describe("opsIpcModule diagnostics", () => {
     ])
   })
 
-  it("opens repository-backed projects for compression state", async () => {
+  it("opens configured projects for compression state", async () => {
     vi.mocked(configStore.load).mockResolvedValue({
-      activeRepoUuid: "repo-1",
-      repositories: [{
-        uuid: "repo-1",
-        name: "Repo One",
-        localPath: "/repo-one",
-        contentDirs: {},
-      }],
       global: {
         themeMode: "system",
-        projects: [],
-        favorites: { rule: [], skill: [], prompt: [] },
-        recentlyViewed: { rule: [], skill: [], prompt: [] },
-        contentSortOrder: "modified-desc",
+        projects: [{
+          id: "project-1",
+          name: "Project One",
+          path: "/project-one",
+        }],
       },
     } as never)
     const agent = {
@@ -156,7 +150,7 @@ describe("opsIpcModule diagnostics", () => {
     }
     const projectContainers: Pick<ProjectContainerRegistry, "open"> = {
       open: vi.fn(async () => ({
-        projectId: "repo-1",
+        projectId: "project-1",
         get: <T,>() => agent as T,
         inspect: () => [],
         dispose: vi.fn(async () => undefined),
@@ -168,12 +162,12 @@ describe("opsIpcModule diagnostics", () => {
     }, { projectContainers })
 
     const result = await harness.invoke("synapse:app:ops:compress:get", {
-      projectId: "repo-1",
+      projectId: "project-1",
     })
 
-    expect(projectContainers.open).toHaveBeenCalledWith("repo-1", {
-      name: "Repo One",
-      workspacePath: "/repo-one",
+    expect(projectContainers.open).toHaveBeenCalledWith("project-1", {
+      name: "Project One",
+      workspacePath: "/project-one",
     })
     expect(agent.getCompressionState).toHaveBeenCalled()
     expect(result).toEqual({ enabled: true })
@@ -181,19 +175,13 @@ describe("opsIpcModule diagnostics", () => {
 
   it("logs compression state failures with project context and without error text", async () => {
     vi.mocked(configStore.load).mockResolvedValue({
-      activeRepoUuid: "repo-1",
-      repositories: [{
-        uuid: "repo-1",
-        name: "Repo One",
-        localPath: "/repo-one",
-        contentDirs: {},
-      }],
       global: {
         themeMode: "system",
-        projects: [],
-        favorites: { rule: [], skill: [], prompt: [] },
-        recentlyViewed: { rule: [], skill: [], prompt: [] },
-        contentSortOrder: "modified-desc",
+        projects: [{
+          id: "project-1",
+          name: "Project One",
+          path: "/project-one",
+        }],
       },
     } as never)
     const agent = {
@@ -203,7 +191,7 @@ describe("opsIpcModule diagnostics", () => {
     }
     const projectContainers: Pick<ProjectContainerRegistry, "open"> = {
       open: vi.fn(async () => ({
-        projectId: "repo-1",
+        projectId: "project-1",
         get: <T,>() => agent as T,
         inspect: () => [],
         dispose: vi.fn(async () => undefined),
@@ -215,7 +203,7 @@ describe("opsIpcModule diagnostics", () => {
     }, { projectContainers })
 
     await expect(harness.invoke("synapse:app:ops:compress:get", {
-      projectId: "repo-1",
+      projectId: "project-1",
     })).rejects.toThrow("SDK failed for secret compression prompt")
 
     expect(logMocks.mainLogger.warn).toHaveBeenCalledWith(
@@ -226,7 +214,7 @@ describe("opsIpcModule diagnostics", () => {
         boundary: "agent-runtime.compression",
         errorLength: "SDK failed for secret compression prompt".length,
         errorName: "Error",
-        projectId: "repo-1",
+        projectId: "project-1",
       }),
     )
     expect(JSON.stringify(logMocks.mainLogger.warn.mock.calls)).not.toContain("secret compression prompt")

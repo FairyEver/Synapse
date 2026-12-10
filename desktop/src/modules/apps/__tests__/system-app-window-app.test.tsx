@@ -4,7 +4,6 @@
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { requestOpenContentDetail } from "@/app-shell/content-navigation"
 import { SystemAppWindowApp } from "../system-app-window-app"
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -22,10 +21,6 @@ vi.mock("@/modules/agent", () => ({
 
 vi.mock("@/modules/automation", () => ({
   AutomationModule: () => <div>自动化窗口</div>,
-}))
-
-vi.mock("@/modules/resource-repository", () => ({
-  ResourceRepositoryModule: () => <div>资源仓库窗口</div>,
 }))
 
 vi.mock("@/modules/database", () => ({
@@ -85,7 +80,6 @@ vi.mock("../../../../app-capabilities/quick-input/renderer", () => ({
 vi.mock("@/lib/electron-bridge", () => ({
   getSynapseBridge: () => ({
     apps: {
-      onContentOpenRequest: () => () => undefined,
       onMailInternalOpenRequest: () => () => undefined,
       onTodoOpenRequest: (listener: (request: { requestId: string; id: string }) => void) => { mocks.todoOpenRequestListener = listener; return () => { mocks.todoOpenRequestListener = null } },
       onGitOpenRequest: (listener: (request: { requestId: string; repositoryId: string }) => void) => {
@@ -220,28 +214,6 @@ describe("SystemAppWindowApp", () => {
     window.history.replaceState({}, "", "/?window=system-app&appId=missing")
     await renderSystemAppWindow(roots)
     expect(document.body.textContent).toContain("无法打开应用")
-  })
-
-  it("forwards content open requests from non-resource app windows", async () => {
-    window.history.replaceState({}, "", "/?window=system-app&appId=editor-scan")
-    await renderSystemAppWindow(roots)
-
-    requestOpenContentDetail({
-      kind: "detail",
-      requestId: "request-1",
-      contentType: "skill",
-      contentId: "skill-1",
-    })
-
-    expect(mocks.navigateMain).toHaveBeenCalledWith({
-      appId: "resource-repository",
-      target: {
-        kind: "detail",
-        requestId: "request-1",
-        contentType: "skill",
-        contentId: "skill-1",
-      },
-    })
   })
 })
 

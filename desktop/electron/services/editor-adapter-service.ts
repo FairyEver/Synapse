@@ -5,10 +5,15 @@ import type {
   SynapseEditorResolvedTarget,
   SynapseResolveEditorTargetPayload,
 } from "../../src/types/editor"
-import { getContentTypeDefinition } from "../../src/config/content-types"
 import type { SynapseContentType } from "../../src/types/content"
 import { editorAdapterById, editorAdapters } from "./editor-adapters"
 import { createUnavailableTarget, createUnsupportedTarget } from "./editor-adapters/utils"
+
+const CONTENT_TYPE_PLURAL_LABELS: Record<SynapseContentType, string> = {
+  rule: "Rules",
+  skill: "Skills",
+  prompt: "Prompts",
+}
 
 /**
  * The user-facing name of what an adapter does support, for the message that says so.
@@ -19,7 +24,7 @@ import { createUnavailableTarget, createUnsupportedTarget } from "./editor-adapt
  */
 function supportedContentTypeLabels(adapter: { readonly supportedContentTypes: readonly SynapseContentType[] }): string {
   return adapter.supportedContentTypes
-    .map((contentType) => getContentTypeDefinition(contentType).pluralLabel)
+    .map((contentType) => CONTENT_TYPE_PLURAL_LABELS[contentType] ?? contentType)
     .join("、")
 }
 

@@ -1,5 +1,7 @@
 # 能力注册清单
 
+2026-12-10 资源仓库退役：移除 `resource-repository` System App、`content`（16 项）与 `repository`（1 项）两个 MCP domain、对应全部桌面 IPC 与事件（`content`、`repository`、`identity`、`user-profile`、`install-status`、`editor-install-status`）、本地身份 `core.identity` 与按仓库署名、规则安装器 `rule-installer`、IDE 管理快捷发布/回看/重装入口、旧仓库工作流自动找回（取代 ADR 0017），以及内置 `synapse-skill` 的 `content/` 与 `repository/` 指南。System App 由 22 降至 21；全局 capability 由 403 降至 386，MCP 索引由 399 降至 382；公开路由工具仍仅 `search` / `invoke` 2 项；默认 Dock（9 项）、SkillHub、Skill Installer、Skill Uninstaller、IDE 管理浏览/复制/删除、Git 应用、Workflow、Automation 与 Deep Link 数量不变。历史 `core.config.json` 与旧配置备份中的 `repositories`/`activeRepoUuid`/`favorites`/`recentlyViewed`/`contentSortOrder`/`identity` 读取时静默兼容忽略，不修改用户本地 Git 仓库目录；`userData/` 内残留索引与身份记录由后台维护清理。
+
 2026-12-07 云盘批注短编号与链接定位：为每条评论增加文档内唯一 4 位短编号（`shortCode`），评论栏点击编号复制带 `#discussion=annotation&code=ABCD` 定位的完整链接；分享页和控制台均支持。通知跳转改用短编号，旧 `threadId`/`commentId` fragment 保留过渡兼容。新增 7 项 `app.drive.annotation.*` capability / `app_drive_annotation_*` MCP 索引（自有 Markdown 文档的线程列表、新建、回复、编辑、删除、改状态、删除线程），复用服务端既有 owner 批注接口；新建线程通过 `/api/drive/browser/owner/items/:itemId/annotations/by-quote` 解析文字/图片目标。`drive` 域由 76 增至 83 项，全局 capability 由 396 增至 403 项，MCP 索引由 392 增至 399 项；公开路由工具仍仅 `search` / `invoke` 2 项，System App、默认 Dock、Workflow、Automation、桌面 IPC 与 Deep Link 数量不变。同步更新系统 Skill（`drive/index.md`、`drive/api-reference.md`）与 MCP 描述。
 
 2026-11-26 云盘文档变更历史 MCP 开放与性能升级：新增只读 `app.drive.file_change_diff.get` capability / `app_drive_file_change_diff_get` MCP 索引（支持自有文件与 `/share/...` 分享链接的单次修改、任意版本范围、时段累计与 `recentCount` 多版本概览结构化 unified diff、Markdown `sectionHeading` 章节上下文、摘要模式与 hunk 分页）；扩展既有 `app.drive.file_version.list` 支持 `target: owned | share` 与 `source` / `createdAfter` / `createdBefore` 服务端筛选（返回可选 `precedingVersion` 与 `changesUrl`）；扩展既有 `app.drive.link.read_text` 与 `app.drive.link.download_file` 支持可选 `versionId` 读取/下载分享文档指定历史版本。桌面 MCP 通过服务端 `/api/drive/change-history-intake/{versions,diff}` 与既有 `network.connect` 权限/审计调用；服务端增加不可变历史版本文本有界 LRU 缓存与私有 `immutable` 缓存头；网页变更历史升级为共享线性空间 Myers diff、分块渐进渲染、大折叠块分段展开与按次总览懒加载。`drive` 域由 75 增至 76 项，全局 capability 由 395 增至 396 项，MCP 索引由 391 增至 392 项；公开路由工具仍仅 `search` / `invoke` 2 项，System App、默认 Dock、Workflow Node、Automation Action、桌面 IPC 与 Deep Link 数量不变。同步更新系统 Skill（`drive/index.md`、`drive/api-reference.md`）与检索词表。
@@ -148,7 +150,6 @@ Portal Link 与 Portal Link Test 分别保留正式和测试环境授权、本�
 | Node.js Run | 否 | 否 | 1 | — | — | — |
 | Problem Feedback | 否 | 否 | — | — | 1 | — |
 | Quick Input | 是 | 否 | — | — | — | — |
-| Rule Installer | 否 | 否 | — | — | — | — |
 | Secrets | 是 | 否 | — | — | 6 | — |
 | SkillHub | 是（团队技能浏览和安装，可独立开窗） | 否（可手动固定） | — | — | 10 | 1（Skill 安装） |
 | 云端数据表 | 否 | 否 | — | — | 21 | — |
@@ -262,8 +263,7 @@ Portal Link 与 Portal Link Test 分别保留正式和测试环境授权、本�
 | Drive | 是 | 是 | `drive` |
 | Automation（独立详情、同页节点配置） | 是 | 是 | `automation` |
 | Launcher | 自身即应用页 | 是且不可移除 | — |
-| Settings（含设备命名） | 是 | 是 | `repository` |
-| Resource Repository | 是 | 否 | `content` |
+| Settings（含设备命名） | 是 | 是 | — |
 | Git | 是 | 否 | — |
 | Database | 是 | 否 | `database` |
 | Editor Scan | 是 | 否 | — |
@@ -281,7 +281,7 @@ Settings 已移除空置的“实验功能”分类及占位内容。此调整�
 
 桌面主窗口的 Dock 位于左侧。固定应用按现有配置从上到下排列，空间不足时仅应用列表纵向滚动，通知和账号固定在栏底；沉浸模式隐藏整条栏。Dock 默认数量、应用注册和 MCP、Workflow、Automation、Deep Link 入口不变。
 
-应用中心按用途分组，支持按应用名称搜索和按 Dock 固定状态筛选。应用中心、Dock 与 Dock 设置页共用同一套 Lucide 图标映射，站内信与邮箱分别使用收件托盘和信封。当前共有 22 个 System App 和 9 个默认 Dock 项，Workflow 按既有条件显示。SkillHub 使用现有 Dock 偏好，云同步服务须包含更新后的共享 System App ID 才能保留固定项。
+应用中心按用途分组，支持按应用名称搜索和按 Dock 固定状态筛选。应用中心、Dock 与 Dock 设置页共用同一套 Lucide 图标映射，站内信与邮箱分别使用收件托盘和信封。当前共有 21 个 System App 和 9 个默认 Dock 项，Workflow 按既有条件显示。SkillHub 使用现有 Dock 偏好，云同步服务须包含更新后的共享 System App ID 才能保留固定项。
 
 Dock 升级迁移按 `DOCK_MIGRATIONS` 的稳定 ID 顺序执行，完成记录保存在 `global.dockMigrationIds`，与 `global.dockAppIds` 一次原子写入。历史 `dock.mail-introduction.v1` 中的 `mail` 仍表示站内信；改名迁移先将其归入 `mail-internal`。新增 `dock.mail-apps-introduction.v1`，将末尾一次性排为 `mail-internal` → `mail` → `launcher`（「应用」），已有图标只移动且不重复，其它应用相对顺序不变，即使此前移除过站内信也会执行这次独立迁移。新安装默认包含两款邮件应用并预先记录当前迁移；用户之后移除任一邮件图标、排序或恢复默认不会重跑已完成迁移。备份同时携带布局和完成记录；缺少记录的历史备份视为待迁移配置。System App、MCP、Workflow、Automation 与 Deep Link 的注册数量均不变。
 
@@ -300,10 +300,8 @@ Meeting 是普通 System App（界面上的名字是「录音」），不新增 
 | `app` | 98 | 94 |
 | `database` | 30 | 30 |
 | `model_price` | 10 | 10 |
-| `repository` | 1 | 1 |
 | `automation` | 15 | 15 |
 | `workflow` | 19 | 19 |
-| `content` | 16 | 16 |
 | `drive` | 83 | 83 |
 | `mail_internal` | 18 | 18 |
 | `mail` | 50 | 50 |
@@ -312,11 +310,11 @@ Meeting 是普通 System App（界面上的名字是「录音」），不新增 
 | `cloud_tables` | 21 | 21 |
 | `channels` | 12 | 12 |
 | `state_sync` | 14 | 14 |
-| 合计 | 403 | 399 |
+| 合计 | 386 | 382 |
 
 `synapse-tool-router` 的 `search`、`invoke` 是所有 MCP 客户端的**唯一**公开工具表面：`/mcp` 的 `tools/list` 只返回这两个工具，`initialize` 返回说明两段式调用流程的 instructions。内置 Agent 会话通过 SDK 注入进程内 server（名字前缀 `synapse-tool-router`），外部客户端通过 `/mcp` 看到的是 `synapse-mcp` 的 `search`、`invoke`，两者共用同一实现、同一 instructions 与同一 action router。
 
-上表 399 个工具仍注册在 capability catalog 与 `MCP_TOOL_ACTIONS` 中，作为 `search` 的索引和 `invoke` 的 action 映射，但不再出现在 `tools/list` 里。它们计入 MCP Tool 数，不计入公开工具数——公开工具数恒为 2。
+上表 382 个工具仍注册在 capability catalog 与 `MCP_TOOL_ACTIONS` 中，作为 `search` 的索引和 `invoke` 的 action 映射，但不再出现在 `tools/list` 里。它们计入 MCP Tool 数，不计入公开工具数——公开工具数恒为 2。
 
 `app` domain 中不映射 MCP tool 的四个 capability 固定为：
 

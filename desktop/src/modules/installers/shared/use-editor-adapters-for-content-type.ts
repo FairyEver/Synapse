@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { getEditorAdapters } from "@/app-shell/content"
+import { getEditorAdapters } from "@/app-shell/installers"
 import { createRendererLogger } from "@/app-shell/logging"
 import type { SynapseContentType } from "@/types/content"
 import type { SynapseEditorAdapterSummary } from "@/types/editor"

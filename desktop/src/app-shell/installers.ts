@@ -1,13 +1,18 @@
 import { createMissingBridgeError, getSynapseBridge } from "@/lib/electron-bridge"
-import type { SynapseContentInstallResult } from "@/types/editor"
+import type {
+  SynapseContentInstallResult,
+  SynapseEditorAdapterSummary,
+  SynapseEditorResolvedTarget,
+  SynapseReadEditorInstallFormValuesPayload,
+  SynapseReadEditorInstallFormValuesResult,
+  SynapseResolveEditorTargetPayload,
+} from "@/types/editor"
 import type { SynapseEditorInstallStatusResult } from "@/types/editor-install-status"
 import type {
   SynapseInstallSourceToEditorPayload,
   SynapseInstallSourceToEditorTargetsPayload,
   SynapseInstallSourceToEditorTargetsResult,
-  SynapsePrepareInlineRuleSourcePayload,
   SynapsePrepareLocalSkillSourcePayload,
-  SynapseRuleInstallerSource,
   SynapseSkillEnvInspectionResult,
   SynapseSkillInstallerSource,
 } from "@/types/installers"
@@ -31,10 +36,24 @@ async function prepareLocalSkillSource(
   return requireInstallersBridge().prepareLocalSkillSource(payload)
 }
 
-async function prepareInlineRuleSource(
-  payload: SynapsePrepareInlineRuleSourcePayload,
-): Promise<SynapseRuleInstallerSource> {
-  return requireInstallersBridge().prepareInlineRuleSource(payload)
+async function getEditorAdapters(): Promise<SynapseEditorAdapterSummary[]> {
+  const bridge = getSynapseBridge()?.editor
+  if (!bridge) {
+    throw createMissingBridgeError(DEFAULT_INSTALLERS_BRIDGE_ERROR_MESSAGE)
+  }
+  return bridge.getAdapters()
+}
+
+async function resolveEditorInstallTarget(
+  payload: SynapseResolveEditorTargetPayload,
+): Promise<SynapseEditorResolvedTarget> {
+  return requireInstallersBridge().resolveEditorInstallTarget(payload)
+}
+
+async function readEditorInstallFormValues(
+  payload: SynapseReadEditorInstallFormValuesPayload,
+): Promise<SynapseReadEditorInstallFormValuesResult> {
+  return requireInstallersBridge().readEditorInstallFormValues(payload)
 }
 
 async function inspectSkillEnvSource(
@@ -62,10 +81,12 @@ async function installSourceToEditorTargets(
 }
 
 export {
+  getEditorAdapters,
   inspectGlobalSkillInstallations,
   inspectSkillEnvSource,
   installSourceToEditorTargets,
   installSourceToEditor,
-  prepareInlineRuleSource,
   prepareLocalSkillSource,
+  readEditorInstallFormValues,
+  resolveEditorInstallTarget,
 }

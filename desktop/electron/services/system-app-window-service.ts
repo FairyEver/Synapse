@@ -21,7 +21,6 @@ import {
 } from "./detached-view-window-service"
 import { createMainLogger } from "./log-store"
 
-const SYSTEM_APP_CONTENT_OPEN_REQUEST_CHANNEL = "synapse:app:apps:operation:content_open_request"
 const SYSTEM_APP_GIT_OPEN_REQUEST_CHANNEL = "synapse:app:apps:operation:git_open_request"
 const SYSTEM_APP_TERMINAL_OPEN_REQUEST_CHANNEL = "synapse:app:apps:operation:terminal_open_request"
 const SYSTEM_APP_TODO_OPEN_REQUEST_CHANNEL = "synapse:app:apps:operation:todo_open_request"
@@ -217,20 +216,6 @@ export function createSystemAppWindowService(deps: SystemAppWindowServiceDeps) {
       if (existing) {
         focusDetachedViewWindow(existing)
         if (compose) return
-        if (options.contentOpenRequest) {
-          const sent = sendToSystemAppWindow(
-            deps.windowManager,
-            existing,
-            SYSTEM_APP_CONTENT_OPEN_REQUEST_CHANNEL,
-            options.contentOpenRequest,
-          )
-          if (sent === 0) {
-            logger.warn("Skipped content open request for unmanaged system app window.", {
-              appId,
-              appType: definition.type,
-            })
-          }
-        }
         if (options.gitOpenRequest) {
           const sent = sendToSystemAppWindow(
             deps.windowManager,
@@ -277,9 +262,6 @@ export function createSystemAppWindowService(deps: SystemAppWindowServiceDeps) {
       const baseUrl = deps.baseUrl()
       const params = new URLSearchParams({ window: "system-app", appId })
       if (compose) params.set("mailCompose", "1")
-      if (options.contentOpenRequest) {
-        params.set("contentOpenRequest", JSON.stringify(options.contentOpenRequest))
-      }
       if (options.gitOpenRequest) {
         params.set("gitOpenRequest", JSON.stringify(options.gitOpenRequest))
       }

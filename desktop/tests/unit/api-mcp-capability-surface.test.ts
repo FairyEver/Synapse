@@ -24,10 +24,8 @@ const repoRoot = new URL("../../", import.meta.url)
 const RETIRED_MCP_PREFIXES = [
   ["app_database_", "database_"],
   ["app_model_price_", "model_price_"],
-  ["app_settings_repository_", "repository_"],
   ["app_automation_", "automation_"],
   ["app_workflow_", "workflow_"],
-  ["app_resource_repository_", "content_"],
   ["app_drive_", "drive_"],
 ] as const
 const CURRENT_ONLY_MCP_TOOL_NAMES = new Set([
@@ -121,10 +119,10 @@ describe("API and MCP capability surface", () => {
     expect(toolNames).toEqual(mappedToolNames)
     expect(toolNames).toEqual(expect.arrayContaining(expectedToolNames))
     expect(mappedActionIds).toEqual(actionIds)
-    expect(allCapabilityIds()).toHaveLength(403)
+    expect(allCapabilityIds()).toHaveLength(386)
     expect(APP_DOMAIN.capabilities).toHaveLength(98)
     expect(buildAppTools()).toHaveLength(94)
-    expect(toolNames).toHaveLength(399)
+    expect(toolNames).toHaveLength(382)
     expect(toolNames.filter((toolName) => !toolName.startsWith("app_"))).toEqual([])
     expect(toolNames.filter((toolName) => retiredToolNames.has(toolName))).toEqual([])
   })
@@ -136,8 +134,8 @@ describe("API and MCP capability surface", () => {
     expect(published.some((tool) => tool.name.startsWith("app_"))).toBe(false)
     // The catalog is still the backing index for search/invoke; only the eager
     // tools/list payload shrank. Re-adding it here turns this assertion red.
-    expect(buildAllMcpTools()).toHaveLength(399)
-    expect(Object.keys(MCP_TOOL_ACTIONS)).toHaveLength(399)
+    expect(buildAllMcpTools()).toHaveLength(382)
+    expect(Object.keys(MCP_TOOL_ACTIONS)).toHaveLength(382)
   })
 
   it("documents model price rule IDs as opaque rule IDs", () => {
@@ -174,14 +172,13 @@ describe("API and MCP capability surface", () => {
       .map((match) => [match[1], match[2]] as const)
 
     expect(documentedPairs).toEqual(retiredMcpToolNamePairs())
-    expect(documentedPairs).toHaveLength(154)
+    expect(documentedPairs).toHaveLength(137)
   })
 
   it("routes every registered capability to its owning domain dispatcher", async () => {
     const dispatchers = {
       app: vi.fn(async () => ({ ok: true as const })),
       automation: vi.fn(async () => ({ ok: true as const })),
-      content: vi.fn(async () => ({ ok: true as const })),
       database: vi.fn(async () => ({ ok: true as const })),
       drive: vi.fn(async () => ({ ok: true as const })),
       mail: vi.fn(async () => ({ ok: true as const })),
@@ -192,13 +189,11 @@ describe("API and MCP capability surface", () => {
       channels: vi.fn(async () => ({ ok: true as const })),
       state_sync: vi.fn(async () => ({ ok: true as const })),
       model_price: vi.fn(async () => ({ ok: true as const })),
-      repository: vi.fn(async () => ({ ok: true as const })),
       workflow: vi.fn(async () => ({ ok: true as const })),
     }
     const router = createSynapseActionRouter({
       appDispatch: dispatchers.app,
       automationDispatch: dispatchers.automation,
-      contentDispatch: dispatchers.content,
       databaseDispatch: dispatchers.database,
       driveDispatch: dispatchers.drive,
       mailInternalDispatch: dispatchers.mail_internal,
@@ -209,7 +204,6 @@ describe("API and MCP capability surface", () => {
       channelsDispatch: dispatchers.channels,
       stateSyncDispatch: dispatchers.state_sync,
       modelPriceDispatch: dispatchers.model_price,
-      repositoryDispatch: dispatchers.repository,
       workflowDispatch: dispatchers.workflow,
     })
 
@@ -220,7 +214,12 @@ describe("API and MCP capability surface", () => {
       expect(dispatchers[domain as keyof typeof dispatchers])
         .toHaveBeenLastCalledWith(action, {}, { source: "api" })
     }
-    for (const action of ["app.wecom.connection.get", "app.wecom.cli.run"]) {
+    for (const action of [
+      "app.wecom.connection.get",
+      "app.wecom.cli.run",
+      "app.resource_repository.skill.list",
+      "app.settings.repository.item.list",
+    ]) {
       await expect(router.dispatch(action, {}, { source: "api" })).rejects.toThrow(`Unknown action: ${action}`)
     }
   })
@@ -269,7 +268,7 @@ describe("API and MCP capability surface", () => {
       && !file.path.startsWith("skill-authoring/")
     ))
 
-    expect(routingDocs).toHaveLength(34)
+    expect(routingDocs).toHaveLength(30)
     for (const doc of routingDocs) {
       expect(doc.content, doc.path).toContain("Reaching Synapse tools")
       expect(doc.content, doc.path).toContain("publishes only two tools")
@@ -370,10 +369,16 @@ describe("API and MCP capability surface", () => {
 })
 
 
-describe("retired cloud Skill repositories", () => {
-  it("removes the domain and every cloud repository capability/tool", () => {
+describe("retired resource repository and cloud Skill repositories", () => {
+  it("removes the retired repository, content, and cloud skill_repository domains", () => {
     expect(CAPABILITY_DOMAINS.some((domain) => domain.id === "skill_repository")).toBe(false)
+    expect(CAPABILITY_DOMAINS.some((domain) => domain.id === "content")).toBe(false)
+    expect(CAPABILITY_DOMAINS.some((domain) => domain.id === "repository")).toBe(false)
     expect(allCapabilityIds().some((id) => id.startsWith("app.skill_repository."))).toBe(false)
+    expect(allCapabilityIds().some((id) => id.startsWith("app.resource_repository."))).toBe(false)
+    expect(allCapabilityIds().some((id) => id.startsWith("app.settings.repository."))).toBe(false)
     expect(buildAllMcpTools().some((tool) => tool.name.startsWith("app_skill_repository_"))).toBe(false)
+    expect(buildAllMcpTools().some((tool) => tool.name.startsWith("app_resource_repository_"))).toBe(false)
+    expect(buildAllMcpTools().some((tool) => tool.name.startsWith("app_settings_repository_"))).toBe(false)
   })
 })

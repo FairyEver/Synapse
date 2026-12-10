@@ -86,21 +86,21 @@ describe("useCheatCodeTitleSequence", () => {
   })
 
   it("ignores title clicks before arming", async () => {
-    const enableRepositoryMaintenance = vi.fn()
+    const onAction = vi.fn()
 
-    renderProbe({ context: { enableRepositoryMaintenance } })
+    renderProbe({ cheatCodes: [createRegistration("settings:test:action", [0, 11, 8, 9], onAction)] })
 
     await clickTitleSequence([0, 11, 8, 9])
 
-    expect(enableRepositoryMaintenance).not.toHaveBeenCalled()
+    expect(onAction).not.toHaveBeenCalled()
   })
 
   it("runs a matched cheat code and exits armed mode", async () => {
-    const enableRepositoryMaintenance = vi.fn()
+    const onAction = vi.fn()
     const onTriggered = vi.fn()
 
     renderProbe({
-      context: { enableRepositoryMaintenance },
+      cheatCodes: [createRegistration("settings:test:action", [0, 11, 8, 9], onAction)],
       onTriggered,
     })
 
@@ -110,9 +110,9 @@ describe("useCheatCodeTitleSequence", () => {
     expect(onTriggered).toHaveBeenCalledWith({
       changed: true,
       kind: "action",
-      name: "settings:repository-maintenance:enable",
+      name: "settings:test:action",
     })
-    expect(enableRepositoryMaintenance).toHaveBeenCalledTimes(1)
+    expect(onAction).toHaveBeenCalledTimes(1)
     expect(latestApi?.isArmed).toBe(false)
   })
 
@@ -140,28 +140,28 @@ describe("useCheatCodeTitleSequence", () => {
   })
 
   it("does not collapse repeated characters with different indexes", async () => {
-    const enableRepositoryMaintenance = vi.fn()
+    const onAction = vi.fn()
 
-    renderProbe({ context: { enableRepositoryMaintenance } })
+    renderProbe({ cheatCodes: [createRegistration("settings:test:action", [0, 11, 8, 9], onAction)] })
 
     clickLogoTimes(CHEAT_CODE_LOGO_CLICK_THRESHOLD)
     await clickTitleSequence([0, 0, 8, 9])
 
-    expect(enableRepositoryMaintenance).not.toHaveBeenCalled()
+    expect(onAction).not.toHaveBeenCalled()
     expect(latestApi?.isArmed).toBe(true)
   })
 
   it("clears partial input and exits armed mode after the shared timeout", async () => {
-    const enableRepositoryMaintenance = vi.fn()
+    const onAction = vi.fn()
 
-    renderProbe({ context: { enableRepositoryMaintenance } })
+    renderProbe({ cheatCodes: [createRegistration("settings:test:action", [0, 11, 8, 9], onAction)] })
 
     clickLogoTimes(CHEAT_CODE_LOGO_CLICK_THRESHOLD)
     await clickTitleSequence([0, 11])
     advanceSharedTimeout()
     await clickTitleSequence([8, 9])
 
-    expect(enableRepositoryMaintenance).not.toHaveBeenCalled()
+    expect(onAction).not.toHaveBeenCalled()
     expect(latestApi?.isArmed).toBe(false)
   })
 })
@@ -181,9 +181,9 @@ function renderProbe(props: {
     root.render(
       <Probe
         cheatCodes={props.cheatCodes ?? [
-          createRegistration("settings:repository-maintenance:enable", [0, 11, 8, 9]),
+          createRegistration("settings:test:action", [0, 11, 8, 9]),
         ]}
-        context={props.context ?? { enableRepositoryMaintenance: vi.fn() }}
+        context={props.context ?? {}}
         onTriggered={props.onTriggered}
         stateStore={props.stateStore}
       />,
@@ -226,13 +226,17 @@ function advanceSharedTimeout(): void {
   })
 }
 
-function createRegistration(name: string, settingsTitleSequence: readonly number[]): CheatCodeRegistration {
+function createRegistration(
+  name: string,
+  settingsTitleSequence: readonly number[],
+  onAction: () => void = vi.fn(),
+): CheatCodeRegistration {
   return {
     definition: {
       name,
       kind: "action",
-      run: ({ enableRepositoryMaintenance }) => {
-        enableRepositoryMaintenance()
+      run: () => {
+        onAction()
       },
     },
     binding: {

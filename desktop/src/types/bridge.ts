@@ -192,9 +192,7 @@ import type {
   SynapseInstallSourceToEditorPayload,
   SynapseInstallSourceToEditorTargetsPayload,
   SynapseInstallSourceToEditorTargetsResult,
-  SynapsePrepareInlineRuleSourcePayload,
   SynapsePrepareLocalSkillSourcePayload,
-  SynapseRuleInstallerSource,
   SynapseSkillEnvInspectionResult,
   SynapseSkillInstallerSource,
 } from "./installers"
@@ -388,29 +386,6 @@ import type {
   WorkflowShareDeletePlan,
 } from "./workflow-package"
 import type {
-  SynapseContentDownloadResult,
-  SynapseContentChangedEvent,
-  SynapseContentDetail,
-  SynapseContentFile,
-  SynapseContentMeta,
-  SynapseCreateContentRequest,
-  SynapseDeleteContentPayload,
-  SynapseContentMutationResult,
-  SynapseOpenContentCreateWindowPayload,
-  SynapseOpenContentEditWindowPayload,
-  SynapseOpenContentWindowPayload,
-  SynapseContentType,
-  SynapsePurgeContentPayload,
-  SynapseRestoreContentPayload,
-  SynapseTextContentFile,
-  SynapseUpdateContentRequest,
-} from "./content"
-import type {
-  SynapseLocalIdentityState,
-  SynapseRepoProfileState,
-  SynapseUserProfile,
-} from "./identity"
-import type {
   SynapseCheatCodeStateChangedEvent,
   SynapseCheatCodeStateMap,
   SynapseCheatCodeStateResult,
@@ -420,7 +395,6 @@ import type {
   SynapseContentInstallResult,
   SynapseEditorGlobalDirectory,
   SynapseEditorResolvedTarget,
-  SynapseInstallToEditorPayload,
   SynapseReadEditorInstallFormValuesPayload,
   SynapseReadEditorInstallFormValuesResult,
   SynapseResolveEditorTargetPayload,
@@ -432,21 +406,15 @@ import type {
 } from "./editor-copy"
 import type {
   SynapseEditorInstallStatusResult,
-  SynapseResolveEditorInstallStatusPayload,
 } from "./editor-install-status"
 import type {
   EditorScanCancelResult,
-  EditorScanQuickPublishDraft,
-  EditorScanQuickPublishRequest,
-  EditorScanFinalizeQuickPublishRequest,
-  EditorScanFinalizeQuickPublishResult,
   EditorScanResult,
   EditorScanRequest,
   EditorScanSkillFileEntry,
   EditorScanTrashRequest,
   EditorScanTrashResult,
 } from "./editor-scan"
-import type { InstallStatusChangedEvent, InstallStatusMap, InstallStatusUninstallResult } from "./install-status"
 import type {
   SynapseLogClearResult,
   SynapseLogExportResult,
@@ -487,22 +455,6 @@ import type {
   SynapseKnowledgeBaseUploadRawItemsPayload,
   SynapseKnowledgeBaseUploadSourcesResult,
 } from "./knowledge-base"
-import type {
-  SynapseCreateLocalRepositoryPayload,
-  SynapseCreateLocalRepositoryResult,
-  SynapseRepositoryInitializationOptions,
-  SynapseRepositoryInitializationPreview,
-  SynapseRepositoryInitializationResult,
-  SynapseRepositoryLocalState,
-  SynapseRepositoryOperationResult,
-  SynapsePendingPushState,
-  SynapsePendingPushUpdatedEvent,
-  SynapseRepositoryProgressEvent,
-  SynapseRepositorySyncSnapshot,
-  SynapseRepositorySyncSnapshotUpdatedEvent,
-  SynapseRepositoryUpdatedEvent,
-  SynapseRepositoryValidationResult,
-} from "./repository"
 import type {
   SynapseGitAccessState,
   SynapseGitBranch,
@@ -554,7 +506,6 @@ import type {
   WorkflowRunStatus,
 } from "./workflow"
 import type {
-  SynapseSystemAppContentOpenRequest,
   SynapseSystemAppGitOpenRequest,
   SynapseSystemAppMailInternalOpenRequest,
   TodoOpenRequest,
@@ -877,9 +828,6 @@ export type SynapseBridge = {
       appId: SynapseSystemAppId,
       options?: SynapseSystemAppOpenOptions,
     ) => Promise<void>
-    onContentOpenRequest: (
-      listener: (request: SynapseSystemAppContentOpenRequest) => void,
-    ) => () => void
     onGitOpenRequest: (
       listener: (request: SynapseSystemAppGitOpenRequest) => void,
     ) => () => void
@@ -1411,34 +1359,6 @@ export type SynapseBridge = {
     retry: () => Promise<SynapseLiveState>
     onStateChanged: (listener: (event: SynapseLiveStateChangedEvent) => void) => () => void
   }
-  resourceRepository: {
-    item: {
-      list: <T extends SynapseContentType>(args: { contentType: T }) => Promise<SynapseContentMeta<T>[]>
-      create: (request: SynapseCreateContentRequest) => Promise<SynapseContentMutationResult>
-      update: (request: SynapseUpdateContentRequest) => Promise<SynapseContentMutationResult>
-      restore: (payload: SynapseRestoreContentPayload) => Promise<SynapseContentMutationResult>
-      purge: (payload: SynapsePurgeContentPayload) => Promise<SynapseContentMutationResult>
-      download: (args: { contentType: SynapseContentType; id: string }) => Promise<SynapseContentDownloadResult>
-      onChanged: (listener: (payload: SynapseContentChangedEvent) => void) => () => void
-    }
-    operation: {
-      getContent: (args: { contentType: SynapseContentType; id: string }) => Promise<SynapseTextContentFile>
-      getDetail: (args: { contentType: SynapseContentType; id: string }) => Promise<SynapseContentDetail>
-      getAttachmentFile: (args: { contentType: SynapseContentType; historyDirname: string; id: string; originalName: string }) => Promise<SynapseContentFile | null>
-      deleteContent: (payload: SynapseDeleteContentPayload) => Promise<SynapseContentMutationResult>
-      listDeleted: <T extends SynapseContentType>(args: { contentType: T }) => Promise<SynapseContentMeta<T>[]>
-      openDetailWindow: (payload: SynapseOpenContentWindowPayload) => Promise<void>
-      openCreateWindow: (payload: SynapseOpenContentCreateWindowPayload) => Promise<void>
-      openEditWindow: (payload: SynapseOpenContentEditWindowPayload) => Promise<void>
-      readEditorInitPayload: (payload: { requestId: string }) => Promise<SynapseOpenContentCreateWindowPayload | SynapseOpenContentEditWindowPayload | null>
-      getEditorAdapters: () => Promise<SynapseEditorAdapterSummary[]>
-      installToEditor: (payload: SynapseInstallToEditorPayload) => Promise<SynapseContentInstallResult>
-      readEditorInstallFormValues: (payload: SynapseReadEditorInstallFormValuesPayload) => Promise<SynapseReadEditorInstallFormValuesResult>
-      getIconPromptTemplate: (args: { contentType: SynapseContentType; id: string }) => Promise<string | null>
-      readIconImage: (args: { contentType: SynapseContentType; id: string }) => Promise<string | null>
-      resolveEditorInstallTarget: (payload: SynapseResolveEditorTargetPayload) => Promise<SynapseEditorResolvedTarget>
-    }
-  }
   installers: {
     inspectGlobalSkillInstallations: (
       source: SynapseSkillInstallerSource,
@@ -1455,9 +1375,12 @@ export type SynapseBridge = {
     prepareLocalSkillSource: (
       payload: SynapsePrepareLocalSkillSourcePayload,
     ) => Promise<SynapseSkillInstallerSource>
-    prepareInlineRuleSource: (
-      payload: SynapsePrepareInlineRuleSourcePayload,
-    ) => Promise<SynapseRuleInstallerSource>
+    resolveEditorInstallTarget: (
+      payload: SynapseResolveEditorTargetPayload,
+    ) => Promise<SynapseEditorResolvedTarget>
+    readEditorInstallFormValues: (
+      payload: SynapseReadEditorInstallFormValuesPayload,
+    ) => Promise<SynapseReadEditorInstallFormValuesResult>
   }
   synapseSkill: {
     prepareInstallSource: () => Promise<SynapseSkillInstallerSource>
@@ -1471,16 +1394,6 @@ export type SynapseBridge = {
     resetApp: () => Promise<void>
     update: (patch: SynapseConfigPatch) => Promise<SynapseConfig>
   }
-  identity: {
-    adoptExistingUserId: (userId: string, repoId: string) => Promise<SynapseLocalIdentityState>
-    generateNewId: () => Promise<SynapseLocalIdentityState>
-    getLocalState: () => Promise<SynapseLocalIdentityState>
-  }
-  userProfile: {
-    getRepoState: (repoId: string) => Promise<SynapseRepoProfileState>
-    listRepoProfiles: (repoId: string) => Promise<ReadonlyMap<string, SynapseUserProfile>>
-    updateDisplayName: (repoId: string, displayName: string) => Promise<SynapseUserProfile>
-  }
   log: {
     clear: () => Promise<SynapseLogClearResult>
     export: () => Promise<SynapseLogExportResult>
@@ -1490,6 +1403,7 @@ export type SynapseBridge = {
     write: (payload: SynapseRendererLogPayload) => Promise<void>
   }
   editor: {
+    getAdapters: () => Promise<SynapseEditorAdapterSummary[]>
     getGlobalDirectories: () => Promise<SynapseEditorGlobalDirectory[]>
     createDirectory: (dirPath: string) => Promise<void>
   }
@@ -1498,12 +1412,6 @@ export type SynapseBridge = {
     cancelScan: (request: EditorScanRequest) => Promise<EditorScanCancelResult>
     readItemContent: (filePath: string) => Promise<string>
     listSkillFiles: (dirPath: string) => Promise<EditorScanSkillFileEntry[]>
-    prepareQuickPublishDraft: (
-      request: EditorScanQuickPublishRequest,
-    ) => Promise<EditorScanQuickPublishDraft>
-    finalizeQuickPublish: (
-      request: EditorScanFinalizeQuickPublishRequest,
-    ) => Promise<EditorScanFinalizeQuickPublishResult>
     trashItem: (request: EditorScanTrashRequest) => Promise<EditorScanTrashResult>
   }
   editorCopy: {
@@ -1511,16 +1419,6 @@ export type SynapseBridge = {
     resolveTarget: (
       payload: SynapseResolveEditorCopyTargetPayload,
     ) => Promise<SynapseEditorResolvedTarget>
-  }
-  editorInstallStatus: {
-    resolveForContent: (
-      payload: SynapseResolveEditorInstallStatusPayload,
-    ) => Promise<SynapseEditorInstallStatusResult>
-  }
-  installStatus: {
-    getAll: () => Promise<InstallStatusMap>
-    uninstall: (payload: { contentId: string; editorId: string }) => Promise<InstallStatusUninstallResult>
-    onChanged: (listener: (payload: InstallStatusChangedEvent) => void) => () => void
   }
   knowledgeBase: {
     createManaged: (
@@ -1588,38 +1486,11 @@ export type SynapseBridge = {
     filePathForDroppedFile: (file: File) => string | null
   }
   shell: {
+    chooseDirectory: () => Promise<string | null>
     openSkillDirectory: (directoryPath: string) => Promise<void>
     openExternal: (url: string) => Promise<void>
     showItemInFolder: (filePath: string) => Promise<void>
     filePathForDroppedFile: (file: File) => string | null
-  }
-  settings: {
-    repository: {
-      checkInitializationPreview: (
-        repositoryUuid: string,
-      ) => Promise<SynapseRepositoryInitializationPreview>
-      createLocalRepository: (
-        payload: SynapseCreateLocalRepositoryPayload,
-      ) => Promise<SynapseCreateLocalRepositoryResult>
-      chooseDirectory: () => Promise<string | null>
-      flushPendingPushes: (repositoryUuid: string) => Promise<SynapseRepositoryOperationResult>
-      getPendingPushes: (repositoryUuid: string) => Promise<SynapsePendingPushState>
-      getSyncSnapshots: () => Promise<SynapseRepositorySyncSnapshot[]>
-      getStates: () => Promise<SynapseRepositoryLocalState[]>
-      initializeStructure: (
-        repositoryUuid: string,
-        options?: SynapseRepositoryInitializationOptions,
-      ) => Promise<SynapseRepositoryInitializationResult>
-      onPendingPushesUpdated: (listener: (payload: SynapsePendingPushUpdatedEvent) => void) => () => void
-      onSyncSnapshotUpdated: (
-        listener: (payload: SynapseRepositorySyncSnapshotUpdatedEvent) => void,
-      ) => () => void
-      runMaintenance: (repositoryUuid: string) => Promise<SynapseRepositoryOperationResult>
-      sync: (repositoryUuid: string) => Promise<SynapseRepositoryOperationResult>
-      onProgress: (listener: (payload: SynapseRepositoryProgressEvent) => void) => () => void
-      onUpdated: (listener: (payload: SynapseRepositoryUpdatedEvent) => void) => () => void
-      validateDirectory: (targetPath: string) => Promise<SynapseRepositoryValidationResult>
-    }
   }
   updater: {
     acknowledgeOpenRequest: (id: number) => Promise<void>

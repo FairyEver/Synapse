@@ -7,16 +7,6 @@ import {
   buildModelPriceTools,
 } from "../../synapse-capabilities/shared/model-price-domain"
 import {
-  REPOSITORY_DOMAIN,
-  REPOSITORY_MCP_TOOL_ACTIONS,
-  buildRepositoryTools,
-} from "../../synapse-capabilities/shared/repository-domain"
-import {
-  CONTENT_DOMAIN,
-  CONTENT_MCP_TOOL_ACTIONS,
-  buildContentTools,
-} from "../../synapse-capabilities/shared/content-domain"
-import {
   APP_DOMAIN,
   APP_MCP_TOOL_ACTIONS,
   buildAppTools,
@@ -189,26 +179,6 @@ describe("Model price capability domain", () => {
   })
 })
 
-describe("Repository capability domain", () => {
-  it("registers read-only repository discovery", () => {
-    expect(REPOSITORY_DOMAIN.id).toBe("repository")
-    expect(REPOSITORY_DOMAIN.capabilities.map((capability) => capability.id)).toEqual([
-      "app.settings.repository.item.list",
-    ])
-    expect(REPOSITORY_DOMAIN.capabilities.every((capability) => capability.mutates === false)).toBe(true)
-  })
-
-  it("maps repository MCP tools to canonical actions", () => {
-    expect(REPOSITORY_MCP_TOOL_ACTIONS.app_settings_repository_item_list).toBe("app.settings.repository.item.list")
-    const tools = buildRepositoryTools()
-    expect(tools.map((tool) => tool.name)).toEqual(["app_settings_repository_item_list"])
-    const tool = tools[0]
-    expect(tool?.description).toContain("uuid, name, local path, and active state")
-    expect(tool?.description).not.toContain("variable count")
-    expect(REPOSITORY_MCP_TOOL_ACTIONS).not.toHaveProperty("repository_item_list")
-  })
-})
-
 describe("Secrets app capability surface", () => {
   it("registers user-scoped secret CRUD actions in the App domain", () => {
     expect(APP_DOMAIN.capabilities.map((capability) => capability.id)).toEqual(expect.arrayContaining([
@@ -267,17 +237,18 @@ describe("Secrets app capability surface", () => {
   })
 })
 
-describe("Repository and Secrets combined MCP tools", () => {
-  it("combines Repository and Secrets tools with all MCP tools", () => {
+describe("Secrets combined MCP tools", () => {
+  it("combines Secrets tools with all MCP tools without retired repository or content tools", () => {
     const toolNames = buildAllMcpTools().map((tool) => tool.name)
-    expect(toolNames).toContain("app_settings_repository_item_list")
+    expect(toolNames).not.toContain("app_settings_repository_item_list")
+    expect(toolNames).not.toContain("app_resource_repository_skill_list")
     expect(toolNames).toContain("app_secrets_item_list")
     expect(toolNames).toContain("app_secrets_item_upsert")
     expect(toolNames).not.toContain(["variable", "item", "list"].join("_"))
     expect(toolNames).not.toContain(["app", "settings", "variable", "item", "list"].join("_"))
-    expect(MCP_TOOL_ACTIONS.app_settings_repository_item_list).toBe("app.settings.repository.item.list")
     expect(MCP_TOOL_ACTIONS.app_secrets_item_delete).toBe("app.secrets.item.delete")
-    expect(getActionDomainId("app.settings.repository.item.list")).toBe("repository")
+    expect(getActionDomainId("app.settings.repository.item.list")).toBeNull()
+    expect(getActionDomainId("app.resource_repository.skill.list")).toBeNull()
     expect(getActionDomainId("app.secrets.item.upsert")).toBe("app")
     expect(getActionDomainId(["app", "settings", "variable", "item", "upsert"].join("."))).toBeNull()
   })
@@ -317,81 +288,5 @@ describe("Workflow MCP tool schemas", () => {
     expect(tool("app_workflow_run_get").description).toContain("durationMs")
     expect(tool("app_workflow_run_get").description).toContain("timeoutMs")
     expect(tool("app_workflow_run_get").description).toContain("retryable")
-  })
-})
-
-describe("Content capability domain", () => {
-  it("registers content actions separately from other domains", () => {
-    expect(CONTENT_DOMAIN.id).toBe("content")
-    expect(CONTENT_DOMAIN.capabilities.map((capability) => capability.id)).toEqual([
-      "app.resource_repository.type.describe",
-      "app.resource_repository.rule.list",
-      "app.resource_repository.rule.get",
-      "app.resource_repository.rule.create",
-      "app.resource_repository.rule.update",
-      "app.resource_repository.rule.delete",
-      "app.resource_repository.skill.list",
-      "app.resource_repository.skill.get",
-      "app.resource_repository.skill.create",
-      "app.resource_repository.skill.update",
-      "app.resource_repository.skill.delete",
-      "app.resource_repository.prompt.list",
-      "app.resource_repository.prompt.get",
-      "app.resource_repository.prompt.create",
-      "app.resource_repository.prompt.update",
-      "app.resource_repository.prompt.delete",
-    ])
-  })
-
-  it("maps content MCP tool names to canonical actions", () => {
-    expect(CONTENT_MCP_TOOL_ACTIONS.app_resource_repository_type_describe).toBe("app.resource_repository.type.describe")
-    expect(CONTENT_MCP_TOOL_ACTIONS.app_resource_repository_rule_create).toBe("app.resource_repository.rule.create")
-    expect(CONTENT_MCP_TOOL_ACTIONS.app_resource_repository_skill_update).toBe("app.resource_repository.skill.update")
-    expect(CONTENT_MCP_TOOL_ACTIONS.app_resource_repository_prompt_delete).toBe("app.resource_repository.prompt.delete")
-  })
-
-  it("combines content tools with all MCP tools", () => {
-    const toolNames = buildAllMcpTools().map((tool) => tool.name)
-    expect(toolNames).toContain("app_resource_repository_type_describe")
-    expect(toolNames).toContain("app_resource_repository_rule_create")
-    expect(toolNames).toContain("app_resource_repository_skill_create")
-    expect(toolNames).toContain("app_resource_repository_prompt_create")
-    expect(MCP_TOOL_ACTIONS.app_resource_repository_skill_delete).toBe("app.resource_repository.skill.delete")
-    expect(getActionDomainId("app.resource_repository.prompt.update")).toBe("content")
-  })
-
-  it("documents list/get/create/update/delete tool schemas for each content type", () => {
-    const tools = buildContentTools()
-    for (const type of ["rule", "skill", "prompt"] as const) {
-      expect(tools.find((tool) => tool.name === `app_resource_repository_${type}_list`)).toBeDefined()
-      expect(tools.find((tool) => tool.name === `app_resource_repository_${type}_get`)?.inputSchema.required).toEqual(["id"])
-      expect(tools.find((tool) => tool.name === `app_resource_repository_${type}_create`)).toBeDefined()
-      expect(tools.find((tool) => tool.name === `app_resource_repository_${type}_update`)?.inputSchema.required).toContain("baseHistoryDirname")
-      expect(tools.find((tool) => tool.name === `app_resource_repository_${type}_delete`)?.inputSchema.required).toEqual(["id", "baseHistoryDirname"])
-    }
-  })
-
-  it("keeps Skill create and update schemas compatible with strict MCP clients", () => {
-    const tools = buildContentTools()
-    const create = tools.find((tool) => tool.name === "app_resource_repository_skill_create")
-    const update = tools.find((tool) => tool.name === "app_resource_repository_skill_update")
-
-    expect(create?.inputSchema.required).toBeUndefined()
-    expect(create?.inputSchema).not.toHaveProperty("anyOf")
-    expect(create?.inputSchema).not.toHaveProperty("oneOf")
-    expect(create?.inputSchema).not.toHaveProperty("allOf")
-    expect(create?.description).toContain("inline")
-    expect(create?.description).toContain("name/title/description/category/content")
-    expect(create?.description).toContain("sourceDirectoryPath")
-    expect(create?.description).toContain("files and sourceDirectoryPath are mutually exclusive")
-    expect(update?.inputSchema.required).toEqual(["id", "baseHistoryDirname"])
-    expect(update?.inputSchema).not.toHaveProperty("anyOf")
-    expect(update?.inputSchema).not.toHaveProperty("oneOf")
-    expect(update?.inputSchema).not.toHaveProperty("allOf")
-    expect(update?.description).toContain("app_resource_repository_skill_get")
-    expect(update?.description).toContain("current icon/image appearance is preserved")
-    expect(update?.description).toContain("name/title/description/category/content")
-    expect(update?.description).toContain("sourceDirectoryPath")
-    expect(update?.description).toContain("files and sourceDirectoryPath are mutually exclusive")
   })
 })

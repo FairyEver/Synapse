@@ -436,10 +436,6 @@ async function resolveAgentProjectConfig(
   if (isDefaultAgentWorkspaceProjectId(projectId)) {
     return resolveDefaultAgentWorkspaceProject()
   }
-  const repository = config.repositories.find((item) => item.uuid === projectId)
-  if (repository) {
-    return repository
-  }
   const project = config.global.projects.find((item) => item.id === projectId)
   if (!project) {
     return null

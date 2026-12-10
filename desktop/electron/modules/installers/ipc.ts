@@ -2,13 +2,15 @@ import { z } from "zod"
 import { SKILL_ENV_MAX_VARIABLES } from "../../../config"
 import type { IpcModule } from "../../runtime/ipc/types"
 import type {
+  SynapseReadEditorInstallFormValuesPayload,
+  SynapseResolveEditorTargetPayload,
+} from "../../../src/types/editor"
+import type {
   SynapseInstallSourceToEditorPayload,
   SynapseInstallSourceToEditorTargetsPayload,
-  SynapsePrepareInlineRuleSourcePayload,
   SynapsePrepareLocalSkillSourcePayload,
   SynapseSkillInstallerSource,
 } from "../../../src/types/installers"
-import type { EventBus } from "../../runtime/event-bus"
 import type { AuditSink, PermissionGuard } from "../../runtime/security"
 import { createSecretsCapabilityDispatcher } from "../../../app-capabilities/secrets/main/dispatcher"
 import type { SecretsService } from "../../../app-capabilities/secrets/main/service"
@@ -16,19 +18,27 @@ import { SECRETS_ITEM_GET_CAPABILITY_ID } from "../../../app-capabilities/secret
 import { secretValueViewSchema } from "../../../app-capabilities/secrets/shared/schema"
 import { editorInstallService } from "../../services/editor-install-service"
 import { installerSourceService } from "../../services/installer-source-service"
-import { createMainLogger } from "../../services/log-store"
-import { notifyInstallStatusChanged } from "../install-status-events"
-
-const logger = createMainLogger("ipc.installers")
 
 const prepareLocalSkillSourceSchema = z.object({
   sourceDirectoryPath: z.string().min(1),
 }).strict()
 
-const prepareInlineRuleSourceSchema = z.object({
-  body: z.string(),
-  name: z.string(),
-}).strict()
+const resolveEditorTargetPayloadSchema = z.object({
+  contentId: z.string(),
+  contentType: z.enum(["rule", "skill", "prompt"]),
+  editorId: z.string(),
+  preparedSourceId: z.string().optional(),
+  projectPath: z.string().optional(),
+  ruleName: z.string().optional(),
+  scope: z.enum(["global", "project"]),
+  skillName: z.string().optional(),
+  skillTitle: z.string().optional(),
+})
+
+const readEditorInstallFormValuesPayloadSchema = z.object({
+  editorId: z.string(),
+  targetPath: z.string(),
+})
 
 const installerSourceBaseSchema = z.object({
   description: z.string().optional(),
@@ -42,26 +52,13 @@ const skillInstallerSourceSchema = installerSourceBaseSchema.extend({
   kind: z.literal("skill"),
   localSourceId: z.string().optional(),
   mainContent: z.string().optional(),
-  origin: z.enum(["repository", "prepared", "local-directory", "inline", "skill-hub"]),
+  origin: z.enum(["prepared", "local-directory", "skill-hub"]),
   repositoryVersion: z.string().optional(),
   hubVersionNumber: z.number().int().positive().optional(),
   preparedSourceId: z.string().optional(),
-  repositoryContentId: z.string().optional(),
 }).strict()
 
-const ruleInstallerSourceSchema = installerSourceBaseSchema.extend({
-  body: z.string().optional(),
-  inlineSourceId: z.string().optional(),
-  kind: z.literal("rule"),
-  origin: z.enum(["repository", "prepared", "local-directory", "inline"]),
-  preparedSourceId: z.string().optional(),
-  repositoryContentId: z.string().optional(),
-}).strict()
-
-const installerSourceSchema = z.discriminatedUnion("kind", [
-  skillInstallerSourceSchema,
-  ruleInstallerSourceSchema,
-])
+const installerSourceSchema = skillInstallerSourceSchema
 
 const installSourceToEditorSchema = z.object({
   editorId: z.string().min(1),
@@ -221,13 +218,27 @@ export const installersIpcModule: IpcModule = {
           permissionGuard: ctx.resolve<PermissionGuard>("core.permission-guard"),
         }),
     },
-    prepareInlineRuleSource: {
+    resolveEditorInstallTarget: {
       kind: "invoke",
-      operationId: "app.installers.operation.prepare_inline_rule_source",
-      request: prepareInlineRuleSourceSchema,
-      response: ruleInstallerSourceSchema,
-      handler: (_ctx, payload: SynapsePrepareInlineRuleSourcePayload) =>
-        installerSourceService.prepareInlineRuleSource(payload),
+      operationId: "app.installers.operation.resolve_editor_install_target",
+      request: resolveEditorTargetPayloadSchema,
+      response: z.record(z.string(), z.unknown()),
+      handler: async (_ctx, payload: SynapseResolveEditorTargetPayload) => {
+        return editorInstallService.resolveEditorInstallTarget(payload)
+      },
+    },
+    readEditorInstallFormValues: {
+      kind: "invoke",
+      operationId: "app.installers.operation.read_editor_install_form_values",
+      request: readEditorInstallFormValuesPayloadSchema,
+      response: z.record(z.string(), z.unknown()),
+      handler: async (ctx, payload: SynapseReadEditorInstallFormValuesPayload) => {
+        return editorInstallService.readEditorInstallFormValues(payload, {
+          actor: { kind: "user" },
+          auditSink: ctx.resolve<AuditSink>("core.audit-sink"),
+          permissionGuard: ctx.resolve<PermissionGuard>("core.permission-guard"),
+        })
+      },
     },
     installSourceToEditor: {
       kind: "invoke",
@@ -247,21 +258,6 @@ export const installersIpcModule: IpcModule = {
           permissionGuard,
         })
         installerSourceService.releaseSource(payload.source)
-
-        if (payload.source.origin === "repository" && payload.source.repositoryContentId) {
-          const eventBus = ctx.resolve<EventBus>("core.event-bus")
-          await notifyInstallStatusChanged(eventBus, payload.source.repositoryContentId, {
-            logger,
-            warningMessage: "Failed to refresh install status after installer install.",
-          })
-          if (payload.replacedSourceIdentity && payload.replacedSourceIdentity !== payload.source.repositoryContentId) {
-            await notifyInstallStatusChanged(eventBus, payload.replacedSourceIdentity, {
-              logger,
-              warningMessage: "Failed to refresh install status after installer install.",
-            })
-          }
-        }
-
         return result
       },
     },
@@ -285,16 +281,6 @@ export const installersIpcModule: IpcModule = {
         if (result.results.every((item) => item.status === "installed")) {
           installerSourceService.releaseSource(payload.source)
         }
-
-        const contentId = payload.source.origin === "repository" && payload.source.repositoryContentId
-          ? payload.source.repositoryContentId
-          : payload.source.sourceIdentity
-        const eventBus = ctx.resolve<EventBus>("core.event-bus")
-        await notifyInstallStatusChanged(eventBus, contentId, {
-          logger,
-          warningMessage: "Failed to refresh install status after batch installer install.",
-        })
-
         return result
       },
     },

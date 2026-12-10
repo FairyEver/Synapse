@@ -4,7 +4,7 @@
 
 - 旧名称不再兼容，调用会返回 `Unknown tool`。
 - 名称只更换前缀，后半部分保持不变。
-- 共移除 154 个旧别名；当前 Synapse MCP 注册 399 个唯一工具。
+- 共移除 137 个旧别名；当前 Synapse MCP 注册 382 个唯一工具。
 
 ## 前缀汇总
 
@@ -12,10 +12,8 @@
 | --- | --- | ---: |
 | `database_*` | `app_database_*` | 30 |
 | `model_price_*` | `app_model_price_*` | 10 |
-| `repository_*` | `app_settings_repository_*` | 1 |
 | `automation_*` | `app_automation_*` | 14 |
 | `workflow_*` | `app_workflow_*` | 19 |
-| `content_*` | `app_resource_repository_*` | 16 |
 | `drive_*` | `app_drive_*` | 55 |
 
 ## Database（30）
@@ -68,12 +66,6 @@
 | `model_price_rule_enable` | `app_model_price_rule_enable` |
 | `model_price_rule_disable` | `app_model_price_rule_disable` |
 
-## Repository（1）
-
-| 旧名称（已移除） | 新名称（当前可用） |
-| --- | --- |
-| `repository_item_list` | `app_settings_repository_item_list` |
-
 ## Automation（15）
 
 | 旧名称（已移除） | 新名称（当前可用） |
@@ -117,27 +109,6 @@
 | `workflow_edge_delete` | `app_workflow_edge_delete` |
 | `workflow_param_update` | `app_workflow_param_update` |
 | `workflow_layout_update` | `app_workflow_layout_update` |
-
-## Resource Repository（16）
-
-| 旧名称（已移除） | 新名称（当前可用） |
-| --- | --- |
-| `content_type_describe` | `app_resource_repository_type_describe` |
-| `content_rule_list` | `app_resource_repository_rule_list` |
-| `content_rule_get` | `app_resource_repository_rule_get` |
-| `content_rule_create` | `app_resource_repository_rule_create` |
-| `content_rule_update` | `app_resource_repository_rule_update` |
-| `content_rule_delete` | `app_resource_repository_rule_delete` |
-| `content_skill_list` | `app_resource_repository_skill_list` |
-| `content_skill_get` | `app_resource_repository_skill_get` |
-| `content_skill_create` | `app_resource_repository_skill_create` |
-| `content_skill_update` | `app_resource_repository_skill_update` |
-| `content_skill_delete` | `app_resource_repository_skill_delete` |
-| `content_prompt_list` | `app_resource_repository_prompt_list` |
-| `content_prompt_get` | `app_resource_repository_prompt_get` |
-| `content_prompt_create` | `app_resource_repository_prompt_create` |
-| `content_prompt_update` | `app_resource_repository_prompt_update` |
-| `content_prompt_delete` | `app_resource_repository_prompt_delete` |
 
 ## Drive（47）
 

@@ -45,11 +45,8 @@ export function workflowCallTargetIds(def: Pick<WorkflowDefinition, "nodes">): s
 
 const TEMPLATE_VARIABLE_RE = /\{\{\s*\$?([\p{L}\p{N}_.-]+)\s*\}\}/gu
 
-export function configuredWorkflowProjectIdsFromConfig(config: Pick<SynapseConfig, "repositories" | "global">): string[] {
+export function configuredWorkflowProjectIdsFromConfig(config: Pick<SynapseConfig, "global">): string[] {
   const ids = new Set<string>()
-  for (const repository of config.repositories) {
-    if (repository.uuid) ids.add(repository.uuid)
-  }
   for (const project of config.global.projects) {
     if (project.id) ids.add(project.id)
   }

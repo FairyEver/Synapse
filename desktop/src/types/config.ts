@@ -1,17 +1,7 @@
 import type { TerminalThemeId } from "../../app-capabilities/terminal/shared/terminal-themes"
-import type { SynapseContentType } from "./content"
 import type { SynapseAgentPermissionMode } from "./agent"
 import type { ModelTier } from "./provider-model"
 import type { SynapseSystemAppId } from "../modules/apps/types"
-
-export const SYNAPSE_CONTENT_SORT_OPTIONS = [
-  "modified-desc",
-  "created-desc",
-  "name-asc",
-  "name-desc",
-] as const
-
-export type SynapseContentSortOrder = (typeof SYNAPSE_CONTENT_SORT_OPTIONS)[number]
 
 export const SYNAPSE_THEME_MODE_OPTIONS = ["light", "dark", "system"] as const
 
@@ -42,31 +32,10 @@ export type SynapseQuickInput = {
   directSend: boolean
 }
 
-export type SynapseFavorites = {
-  rule: string[]
-  skill: string[]
-  prompt: string[]
-}
-
-export type SynapseRecentlyViewed = {
-  rule: string[]
-  skill: string[]
-  prompt: string[]
-}
-
 export type SynapseVariable = {
   name: string
   value: string
   description?: string
-}
-
-export type SynapseRepositoryConfig = {
-  uuid: string
-  name: string
-  localPath: string
-  contentDirs: Partial<Record<SynapseContentType, string>>
-  rulesDir?: string
-  skillsDir?: string
 }
 
 export type SynapseKnowledgeBaseStorageConfig =
@@ -79,9 +48,6 @@ export type SynapseGlobalConfig = {
   projects: SynapseProjectConfig[]
   quickInputs: SynapseQuickInput[]
   defaultQuickInputsSeededVersion: string | null
-  favorites: SynapseFavorites
-  recentlyViewed: SynapseRecentlyViewed
-  contentSortOrder: SynapseContentSortOrder
   variables: SynapseVariable[]
   knowledgeBaseStorage: SynapseKnowledgeBaseStorageConfig
   dockAppIds: SynapseSystemAppId[]
@@ -103,15 +69,11 @@ export type SynapseAgentGlobalConfig = {
 }
 
 export type SynapseConfig = {
-  activeRepoUuid: string | null
-  repositories: SynapseRepositoryConfig[]
   global: SynapseGlobalConfig
   agent: SynapseAgentGlobalConfig
 }
 
 export type SynapseConfigPatch = {
-  activeRepoUuid?: SynapseConfig["activeRepoUuid"]
-  repositories?: SynapseRepositoryConfig[]
   global?: SynapseGlobalConfigPatch
   agent?: Partial<SynapseAgentGlobalConfig>
 }

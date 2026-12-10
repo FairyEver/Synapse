@@ -44,7 +44,7 @@ function ProjectAddDialog({
   const isSubmittingRef = useRef(false)
   const nameInputRef = useRef<HTMLInputElement>(null)
   const pathInputRef = useRef<HTMLInputElement>(null)
-  const hasDirectoryPicker = Boolean(window.synapse?.settings.repository)
+  const hasDirectoryPicker = Boolean(window.synapse?.shell?.chooseDirectory)
 
   useEffect(() => {
     if (!open) return
@@ -68,11 +68,11 @@ function ProjectAddDialog({
   }
 
   const handleChooseProjectPath = async () => {
-    const bridge = window.synapse?.settings.repository
-    if (!bridge) return
+    const chooseDirectory = window.synapse?.shell?.chooseDirectory
+    if (!chooseDirectory) return
 
     try {
-      const selectedPath = await bridge.chooseDirectory()
+      const selectedPath = await chooseDirectory()
       if (!selectedPath) return
 
       setDraftPath(selectedPath)

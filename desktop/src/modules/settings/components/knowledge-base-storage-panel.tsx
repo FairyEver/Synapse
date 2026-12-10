@@ -55,7 +55,7 @@ function KnowledgeBaseStoragePanel() {
   }, [])
 
   const handleChangeLocation = useCallback(async () => {
-    const selectedPath = await requireBridgeDomain("settings").repository.chooseDirectory()
+    const selectedPath = await requireBridgeDomain("shell").chooseDirectory()
     if (!selectedPath) return
     setPendingTarget({ mode: "custom", rootPath: selectedPath })
   }, [])

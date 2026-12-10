@@ -54,9 +54,7 @@ vi.mock("electron", () => ({
 vi.mock("../../services/config-store", () => ({
   configStore: {
     load: vi.fn(async () => ({
-      activeRepoUuid: "repo-1",
-      repositories: [{ uuid: "repo-1", name: "Test", localPath: "/test" }],
-      global: { projects: [] },
+      global: { projects: [{ id: "project-1", name: "Test", path: "/test" }] },
     })),
   },
 }))
@@ -125,7 +123,7 @@ describe("createRunWorkflowAndWait", () => {
       expect.any(String),
       expect.any(Function),
       expect.any(AbortSignal),
-      "repo-1",
+      "project-1",
       "automation",
       actor,
       undefined,

@@ -5,7 +5,6 @@ import { registerNavigationGuard } from "@/app-shell/navigation-guard"
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { ContentOpenRequest } from "@/app-shell/content-navigation"
 import type { SynapseSystemAppId } from "../types"
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 import { AppsModule } from "../index"
@@ -45,10 +44,8 @@ vi.mock("../components/system-app-content", async () => {
   return {
     SystemAppContent: ({
       appId,
-      onContentOpenRequest,
     }: {
       appId: SynapseSystemAppId
-      onContentOpenRequest?: (request: ContentOpenRequest) => void
     }) => {
       const { setSlot } = useSystemAppHeaderSlot()
 
@@ -70,17 +67,6 @@ vi.mock("../components/system-app-content", async () => {
       return (
         <div>
           <span data-testid="system-app-content">{appId} 内容</span>
-          <button
-            type="button"
-            onClick={() => onContentOpenRequest?.({
-              kind: "detail",
-              requestId: "request-1",
-              contentType: "skill",
-              contentId: "skill-1",
-            })}
-          >
-            触发内容请求
-          </button>
         </div>
       )
     },
@@ -114,7 +100,7 @@ describe("AppsModule", () => {
     expect(findButton("自动化")).toBeTruthy()
     expect(Array.from(document.querySelectorAll("button")).some((button) => button.textContent === "应用")).toBe(false)
     expect(findButton("设置")).toBeTruthy()
-    expect(findButton("资源仓库")).toBeTruthy()
+    expect(Array.from(document.querySelectorAll("button")).some((button) => button.textContent?.trim() === "资源仓库")).toBe(false)
     expect(findButton("Git")).toBeTruthy()
     expect(findButton("本地数据库")).toBeTruthy()
     expect(findButton("终端")).toBeTruthy()
@@ -285,7 +271,7 @@ describe("AppsModule", () => {
     })
 
     expect(mocks.openSystemApp).toHaveBeenCalledWith("model-price")
-    expect(document.body.textContent).toContain("资源仓库")
+    expect(document.body.textContent).toContain("本地数据库")
     expect(document.body.textContent).not.toContain("model-price 内容")
   })
 
@@ -320,28 +306,12 @@ describe("AppsModule", () => {
       await Promise.resolve()
     })
 
-    expect(document.body.textContent).toContain("资源仓库")
+    expect(document.body.textContent).toContain("本地数据库")
     expect(document.body.textContent).not.toContain("model-price 内容")
     expect(document.querySelector("[data-embedded-system-app-tabs]")).toBeNull()
     expect(document.body.textContent).not.toContain("App 操作")
   })
 
-  it("switches embedded non-resource apps to the resource repository for content requests", async () => {
-    await renderAppsModule(roots)
-
-    await act(async () => {
-      findButton("本地数据库").click()
-      await Promise.resolve()
-    })
-
-    await act(async () => {
-      findButton("触发内容请求").click()
-      await Promise.resolve()
-    })
-
-    expect(document.body.textContent).toContain("资源仓库")
-    expect(document.body.textContent).toContain("resource-repository 内容")
-  })
   it("keeps an embedded editor mounted when leaving is blocked", async () => {
     await renderAppsModule(roots)
     await act(async () => { findButton("价格管理").click() })

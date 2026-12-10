@@ -13,10 +13,6 @@ const mocks = vi.hoisted(() => ({
     rm: vi.fn(),
     unlink: vi.fn(),
   },
-  repositoryStore: {
-    reconcileRepositories: vi.fn(),
-    unwatchAll: vi.fn(),
-  },
   logger: {
     debug: vi.fn(),
     error: vi.fn(),
@@ -63,10 +59,6 @@ vi.mock("../../../services/log-store", () => ({
   logStore: mocks.logStore,
 }))
 
-vi.mock("../../../services/repository-store", () => ({
-  repositoryStore: mocks.repositoryStore,
-}))
-
 vi.mock("../../../database", () => ({
   shutdownDatabase: vi.fn(),
 }))
@@ -111,19 +103,6 @@ describe("configIpcModule", () => {
     })
 
     expect(result).toEqual(configFixture({ defaultPermissionMode: "default", defaultProviderModel: null }))
-  })
-
-  it("reconciles repository watchers after repository list updates", async () => {
-    const nextConfig = configFixture({ defaultPermissionMode: "default", defaultProviderModel: null })
-    nextConfig.repositories = [repositoryFixture({ uuid: "repo-1", localPath: "/new-repo" })]
-    vi.mocked(configStore.update).mockResolvedValue(nextConfig)
-    const harness = createHarness()
-
-    await harness.invoke("synapse:app:config:operation:update", {
-      repositories: nextConfig.repositories,
-    })
-
-    expect(mocks.repositoryStore.reconcileRepositories).toHaveBeenCalledWith(nextConfig.repositories)
   })
 
   it("preserves defaultProviderModel through IPC round-trip", async () => {
@@ -209,32 +188,7 @@ describe("configIpcModule", () => {
     expect(JSON.stringify(auditSink.record.mock.calls)).not.toContain("phone-secret")
   })
 
-  it("broadcasts repository variable refresh after settings variable patches", async () => {
-    const previousConfig = configFixture({ defaultPermissionMode: "default", defaultProviderModel: null })
-    previousConfig.global.variables = [{ name: "TOKEN", value: "old-secret" }]
-    const nextConfig = configFixture({ defaultPermissionMode: "default", defaultProviderModel: null })
-    nextConfig.global.variables = [{ name: "TOKEN", value: "new-secret" }]
-    vi.mocked(configStore.load).mockResolvedValue(previousConfig)
-    vi.mocked(configStore.update).mockResolvedValue(nextConfig)
-    const eventBus = { emit: vi.fn() }
-    const harness = createHarness({ eventBus })
-
-    await harness.invoke("synapse:app:config:operation:update", {
-      global: { variables: nextConfig.global.variables },
-    })
-
-    expect(eventBus.emit).toHaveBeenCalledWith(expect.objectContaining({
-      domain: "repository",
-      type: "repository.updated",
-      payload: expect.objectContaining({
-        operation: "variables",
-        message: "变量已更新",
-      }),
-    }))
-    expect(JSON.stringify(eventBus.emit.mock.calls)).not.toContain("new-secret")
-  })
-
-  it("does not broadcast repository variable refresh for unrelated config patches", async () => {
+  it("does not emit events for unrelated config patches", async () => {
     vi.mocked(configStore.update).mockResolvedValue(configFixture({ defaultPermissionMode: "plan", defaultProviderModel: null }))
     const eventBus = { emit: vi.fn() }
     const harness = createHarness({ eventBus })
@@ -408,7 +362,7 @@ describe("configIpcModule", () => {
     expect(auditSink.record).not.toHaveBeenCalledWith(expect.objectContaining({
       action: "fs.write",
       outcome: "allowed",
-      resource: "config+identity",
+      resource: "config",
     }))
     expect(JSON.stringify(auditSink.record.mock.calls)).not.toContain("backup-secret")
   })
@@ -457,12 +411,12 @@ describe("configIpcModule", () => {
     expect(auditSink.record).toHaveBeenCalledWith(expect.objectContaining({
       action: "fs.write",
       outcome: "failed",
-      resource: "config+identity",
+      resource: "config",
     }))
     expect(auditSink.record).not.toHaveBeenCalledWith(expect.objectContaining({
       action: "fs.write",
       outcome: "allowed",
-      resource: "config+identity",
+      resource: "config",
     }))
   })
 
@@ -577,16 +531,11 @@ function createHarness(options: {
 
 function configFixture(agent: Partial<SynapseConfig["agent"]>): SynapseConfig {
   return {
-    activeRepoUuid: null,
-    repositories: [],
     global: {
       themeMode: "light",
       projects: [],
       quickInputs: [],
       defaultQuickInputsSeededVersion: null,
-      favorites: { rule: [], skill: [], prompt: [] },
-      recentlyViewed: { rule: [], skill: [], prompt: [] },
-      contentSortOrder: "modified-desc",
       variables: [],
       knowledgeBaseStorage: { mode: "default" },
       dockAppIds: [...DEFAULT_DOCK_APP_IDS],
@@ -611,24 +560,7 @@ function importPlanFixture(overrides: {
   const nextConfig = overrides.nextConfig ?? configFixture({ defaultPermissionMode: "default", defaultProviderModel: null })
   return {
     filePath: "/tmp/synapse-backup.json",
-    identity: {
-      schemaVersion: 2 as const,
-      userId: "user-1",
-      generatedAt: "2026-06-21T00:00:00.000Z",
-    },
     previousConfig,
     nextConfig,
-  }
-}
-
-function repositoryFixture(
-  overrides: Partial<SynapseConfig["repositories"][number]> = {},
-): SynapseConfig["repositories"][number] {
-  return {
-    uuid: "repo-1",
-    name: "Repo",
-    localPath: "/repo",
-    contentDirs: {},
-    ...overrides,
   }
 }

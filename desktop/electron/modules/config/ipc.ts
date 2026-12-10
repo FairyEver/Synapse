@@ -21,7 +21,6 @@ import { checkCapabilityPermission } from "../../capabilities/permission-audit"
 import { configBackupService } from "../../services/config-backup-service"
 import { configStore } from "../../services/config-store"
 import { createMainLogger, logStore } from "../../services/log-store"
-import { repositoryStore } from "../../services/repository-store"
 import { syncTerminalProjectGroupsSafely } from "../../services/terminal-project-group-sync"
 import { shutdownDatabase } from "../../database"
 
@@ -51,8 +50,6 @@ const providerModelSchema = z.object({
 }).nullable()
 
 const configSchema = z.object({
-  activeRepoUuid: z.union([z.string(), z.null()]),
-  repositories: z.array(z.any()),
   global: z.any(),
   agent: z.object({
     defaultPermissionMode: permissionModeSchema,
@@ -97,7 +94,7 @@ export const configIpcModule: IpcModule = {
         const config = await configStore.load()
 
         logger.debug(
-          `Config loaded for renderer. activeRepoUuid: ${config.activeRepoUuid}, repositoryCount: ${config.repositories.length}`
+          `Config loaded for renderer. projectCount: ${config.global.projects.length}`
         )
 
         return config
@@ -114,9 +111,6 @@ export const configIpcModule: IpcModule = {
         try {
           const previousProjects = patch.global?.projects !== undefined ? (await configStore.load()).global.projects : []
           const config = await configStore.update(patch)
-          if (patch.repositories !== undefined) {
-            repositoryStore.reconcileRepositories(config.repositories)
-          }
           // The terminal's groups are the projects' to decide, so a saved project list
           // is followed here rather than left to the terminal to notice.
           if (patch.global?.projects !== undefined) {
@@ -132,7 +126,6 @@ export const configIpcModule: IpcModule = {
           }
 
           recordVariableAudits(ctx, variableAudits, "allowed")
-          emitVariablesUpdated(ctx, variableAudits)
           if (patch.global?.terminalTheme !== undefined) {
             ctx.resolve<EventBus>("core.event-bus").emit({
               domain: "system",
@@ -143,7 +136,7 @@ export const configIpcModule: IpcModule = {
           }
 
           logger.info(
-            `Config updated. activeRepoUuid: ${config.activeRepoUuid}, repositoryCount: ${config.repositories.length}`
+            `Config updated. projectCount: ${config.global.projects.length}`
           )
 
           return config
@@ -277,7 +270,7 @@ export const configIpcModule: IpcModule = {
             auditSink.record({
               action: "fs.write",
               actor,
-              resource: "config+identity",
+              resource: "config",
               outcome: "failed",
               metadata: {
                 operation: "config.import",
@@ -302,7 +295,7 @@ export const configIpcModule: IpcModule = {
             auditSink.record({
               action: "fs.write",
               actor,
-              resource: "config+identity",
+              resource: "config",
               outcome: "allowed",
               metadata: { operation: "config.import", source: "config.importBackup" },
             })
@@ -311,7 +304,7 @@ export const configIpcModule: IpcModule = {
             auditSink.record({
               action: "fs.write",
               actor,
-              resource: "config+identity",
+              resource: "config",
               outcome: "failed",
               metadata: {
                 operation: "config.import",
@@ -358,7 +351,6 @@ export const configIpcModule: IpcModule = {
           source: "config.resetApp",
         })
 
-        repositoryStore.unwatchAll()
         await shutdownDatabase()
         await logStore.dispose()
 
@@ -588,24 +580,6 @@ function recordVariableAudits(
       metadata: metadata ? { ...audit.metadata, ...metadata } : audit.metadata,
     })
   }
-}
-
-function emitVariablesUpdated(ctx: IpcHandlerContext, audits: readonly VariableAuditEntry[]): void {
-  if (audits.length === 0) {
-    return
-  }
-  const timestamp = new Date().toISOString()
-  const eventBus = ctx.resolve<EventBus>("core.event-bus")
-  eventBus.emit({
-    domain: "repository",
-    type: "repository.updated",
-    payload: {
-      operation: "variables",
-      completedAt: timestamp,
-      message: "变量已更新",
-    },
-    timestamp,
-  })
 }
 
 async function flushAuditSink(auditSink: AuditSink): Promise<void> {

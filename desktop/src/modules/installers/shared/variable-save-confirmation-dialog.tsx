@@ -3,7 +3,7 @@ import { Dialog } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
 import { Separator } from "@/components/ui/separator"
 import { FormDialog } from "@/components/form-dialog"
-import type { UserSecretChangeSet } from "@/modules/content/lib/repository-variables"
+import type { UserSecretChangeSet } from "./skill-secret-changes"
 import type { SecretUpsertInput } from "../../../../app-capabilities/secrets/shared/schema"
 
 type VariableSaveConfirmationDialogProps = {

@@ -305,8 +305,7 @@ describe("SynapseSkillService", () => {
     expect(skillRoot).toContain("开发 Skill")
     expect(skillRoot).toContain("修改现有 Skill")
     expect(skillRoot).toContain("`skill-authoring/index.md`")
-    expect(skillRoot).toContain("not local Skill file authoring")
-    expect(skillRoot).toContain("For team Skill Hub publication, use `skill-hub/index.md`; resource-repository publication uses `content/index.md`.")
+    expect(skillRoot).toContain("For local Skill file authoring, read `skill-authoring/index.md`. For team Skill Hub publication, use `skill-hub/index.md`.")
     expect(authoringGuide).toContain("Inspect and edit the actual files")
     expect(authoringGuide).toContain("Limit YAML frontmatter to `name` and `description`")
     expect(authoringGuide).toContain("Use progressive disclosure")
@@ -324,8 +323,6 @@ describe("SynapseSkillService", () => {
       driveApiText,
       automationIndex,
       automationApiText,
-      contentIndex,
-      contentApiText,
       modelPriceIndex,
       modelPriceApiText,
     ] = await Promise.all([
@@ -333,8 +330,6 @@ describe("SynapseSkillService", () => {
       readPackageText("drive/api-reference.md"),
       readPackageText("automation/index.md"),
       readPackageText("automation/api-reference.md"),
-      readPackageText("content/index.md"),
-      readPackageText("content/api-reference.md"),
       readPackageText("model-price/index.md"),
       readPackageText("model-price/api-reference.md"),
     ])
@@ -369,12 +364,6 @@ describe("SynapseSkillService", () => {
     expect(automationApiText).toContain("defaultConfig")
     expect(automationApiText).toContain('"type": "builtin.agent"')
     expect(automationApiText).not.toContain("\"shell\": \"posix\"")
-    expect(contentIndex).toContain("prefer `sourceDirectoryPath`")
-    expect(contentIndex).toContain("claim a remote push only after its status is verified")
-    expect(contentApiText).toContain("remote synchronization is still pending")
-    expect(contentApiText).toContain("exact lowercase root filename `.env.example`")
-    expect(contentApiText).toContain("case variants such as `.ENV.EXAMPLE`, are never read")
-    expect(`${contentIndex}\n${contentApiText}`).not.toContain("High-confidence secrets")
     expect(modelPriceIndex).not.toContain("app_model_price_used_model_list")
     expect(modelPriceIndex).toContain("ruleId")
     expect(modelPriceIndex).toContain("RMB per 1M tokens")
@@ -481,7 +470,6 @@ describe("SynapseSkillService", () => {
     const [
       skillRoot,
       automationIndex,
-      contentIndex,
       databaseIndex,
       terminalIndex,
       terminalExamples,
@@ -489,13 +477,12 @@ describe("SynapseSkillService", () => {
     ] = await Promise.all([
       readFile(path.join(systemPackageRoot, "SKILL.md"), "utf8"),
       readFile(path.join(systemPackageRoot, "automation/index.md"), "utf8"),
-      readFile(path.join(systemPackageRoot, "content/index.md"), "utf8"),
       readFile(path.join(systemPackageRoot, "database/index.md"), "utf8"),
       readFile(path.join(systemPackageRoot, "terminal/index.md"), "utf8"),
       readFile(path.join(systemPackageRoot, "terminal/examples.md"), "utf8"),
       readFile(path.join(systemPackageRoot, "workflow/index.md"), "utf8"),
     ])
-    const domainGuides = [automationIndex, contentIndex, databaseIndex, terminalIndex, workflowIndex].join("\n")
+    const domainGuides = [automationIndex, databaseIndex, terminalIndex, workflowIndex].join("\n")
 
     expect(skillRoot).toContain("Terminal")
     expect(skillRoot).toContain("System Notifier")
@@ -615,28 +602,24 @@ describe("SynapseSkillService", () => {
     }
   })
 
-  it("documents current Workflow and Resource Repository contracts", async () => {
-    const [workflowIndex, workflowApiText, contentIndex, contentApiText] = await Promise.all([
+  it("documents current Workflow contracts without retired Resource Repository tools", async () => {
+    const [workflowIndex, workflowApiText] = await Promise.all([
       readFile(path.join(systemPackageRoot, "workflow/index.md"), "utf8"),
       readFile(path.join(systemPackageRoot, "workflow/api-reference.md"), "utf8"),
-      readFile(path.join(systemPackageRoot, "content/index.md"), "utf8"),
-      readFile(path.join(systemPackageRoot, "content/api-reference.md"), "utf8"),
     ])
     const workflowDocs = `${workflowIndex}\n${workflowApiText}`
-    const contentDocs = `${contentIndex}\n${contentApiText}`
 
     expect(workflowDocs).toContain("document_template_docx_generate")
     expect(workflowIndex).toContain("`completed`, `failed`, or `cancelled`")
-    expect(contentDocs).toContain("`usage`")
 
     const canonicalTools = buildAllMcpTools()
-    for (const toolName of [
+    for (const retiredToolName of [
       "app_resource_repository_rule_create",
       "app_resource_repository_skill_create",
       "app_resource_repository_prompt_create",
+      "app_settings_repository_item_list",
     ]) {
-      expect(canonicalTools.find((tool) => tool.name === toolName)?.inputSchema.properties)
-        .toHaveProperty("usage")
+      expect(canonicalTools.find((tool) => tool.name === retiredToolName)).toBeUndefined()
     }
   })
 

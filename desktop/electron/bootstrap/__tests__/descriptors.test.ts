@@ -472,12 +472,13 @@ describe("bootstrap descriptors (T1.5)", () => {
     vi.doMock("../../services/config-store", () => ({
       configStore: {
         load: vi.fn(async () => ({
-          activeRepoUuid: "repo-1",
-          repositories: [{
-            uuid: "repo-1",
-            name: "Repo",
-            localPath: "/repo",
-          }],
+          global: {
+            projects: [{
+              id: "repo-1",
+              name: "Repo",
+              path: "/repo",
+            }],
+          },
         })),
       },
     }))
@@ -796,37 +797,6 @@ describe("bootstrap descriptors (T1.5)", () => {
       error: "知识库存储迁移正在进行，请稍后再试。",
     })
     expect(containers.open).not.toHaveBeenCalled()
-  })
-
-  it("coreWorkflowEngineDescriptor resolves repository workspace paths for Codex nodes", async () => {
-    vi.doMock("../../services/config-store", () => ({
-      configStore: {
-        load: vi.fn(async () => ({
-          activeRepoUuid: "repo-1",
-          repositories: [{ uuid: "repo-1", name: "Repo", localPath: "/repo-path" }],
-          global: { projects: [] },
-        })),
-      },
-    }))
-
-    const { coreWorkflowEngineDescriptor } = await importBootstrap()
-    const engine = coreWorkflowEngineDescriptor.create({
-      ...makeFakeContext(),
-      registry: {
-        get: vi.fn((id: string) => {
-          if (id === "core.project-containers") return { open: vi.fn() }
-          if (id === "core.permission-guard") return { check: vi.fn() }
-          if (id === "core.audit-sink") return { record: vi.fn() }
-          throw new Error(`unexpected service ${id}`)
-        }),
-      },
-    } as never) as unknown as {
-      runtimeDeps: {
-        resolveProjectWorkspacePath?: (projectId: string) => Promise<string | null>
-      }
-    }
-
-    await expect(engine.runtimeDeps.resolveProjectWorkspacePath?.("repo-1")).resolves.toBe("/repo-path")
   })
 
   it("coreWorkflowEngineDescriptor resolves global project workspace paths for Codex nodes", async () => {
@@ -1390,9 +1360,9 @@ describe("bootstrap descriptors (T1.5)", () => {
     vi.doMock("../../services/config-store", () => ({
       configStore: {
         load: vi.fn(async () => ({
-          activeRepoUuid: "repo-1",
-          repositories: [{ uuid: "repo-1", name: "Repo", localPath: "/repo" }],
-          global: { projects: [] },
+          global: {
+            projects: [{ id: "repo-1", name: "Repo", path: "/repo" }],
+          },
         })),
       },
     }))
@@ -1516,9 +1486,9 @@ describe("bootstrap descriptors (T1.5)", () => {
     vi.doMock("../../services/config-store", () => ({
       configStore: {
         load: vi.fn(async () => ({
-          activeRepoUuid: "repo-1",
-          repositories: [{ uuid: "repo-1", name: "Repo", localPath: "/repo" }],
-          global: { projects: [] },
+          global: {
+            projects: [{ id: "repo-1", name: "Repo", path: "/repo" }],
+          },
         })),
       },
     }))
@@ -2066,8 +2036,9 @@ describe("bootstrap descriptors (T1.5)", () => {
     vi.doMock("../../services/config-store", () => ({
       configStore: {
         load: vi.fn().mockResolvedValue({
-          repositories: [{ uuid: "repo-1", localPath: "/tmp/repo" }],
-          activeRepoUuid: "repo-1",
+          global: {
+            projects: [{ id: "repo-1", name: "Repo", path: "/tmp/repo" }],
+          },
         }),
       },
     }))
@@ -2360,23 +2331,6 @@ describe("bootstrap descriptors (T1.5)", () => {
     expect(service.stopLocalWatcher).toHaveBeenCalledTimes(1)
   })
 
-  it("repoWatchDescriptor depends on core.config and exposes stop", async () => {
-    const { repoWatchDescriptor } = await importBootstrap()
-    expect(repoWatchDescriptor.id).toBe("repo.watch")
-    expect(repoWatchDescriptor.criticality).toBe("degraded")
-    expect(repoWatchDescriptor.startupPhase).toBe("background")
-    expect(repoWatchDescriptor.dependsOn).toEqual(["core.config", "core.event-bus"])
-    expect(repoWatchDescriptor.stop).toBeTypeOf("function")
-  })
-
-  it("repoMaintenanceDescriptor depends on repo.watch and pending pushes", async () => {
-    const { repoMaintenanceDescriptor } = await importBootstrap()
-    expect(repoMaintenanceDescriptor.id).toBe("repo.maintenance")
-    expect(repoMaintenanceDescriptor.criticality).toBe("degraded")
-    expect(repoMaintenanceDescriptor.startupPhase).toBe("background")
-    expect(repoMaintenanceDescriptor.dependsOn).toEqual(["repo.watch", "repo.pending-pushes"])
-  })
-
   it("coreDataMaintenanceDescriptor starts only background Worker scheduling", async () => {
     const { coreDataMaintenanceDescriptor } = await importBootstrap()
     expect(coreDataMaintenanceDescriptor.id).toBe("core.data-maintenance")
@@ -2387,13 +2341,6 @@ describe("bootstrap descriptors (T1.5)", () => {
       "core.permission-guard",
       "core.audit-sink",
     ])
-  })
-
-  it("repoPendingPushesDescriptor depends on core.database", async () => {
-    const { repoPendingPushesDescriptor } = await importBootstrap()
-    expect(repoPendingPushesDescriptor.id).toBe("repo.pending-pushes")
-    expect(repoPendingPushesDescriptor.criticality).toBe("degraded")
-    expect(repoPendingPushesDescriptor.dependsOn).toEqual(["core.database"])
   })
 
   it("coreSideChannelDescriptor is degraded and depends on network/project foundations", async () => {

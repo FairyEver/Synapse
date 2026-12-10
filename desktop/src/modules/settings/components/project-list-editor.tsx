@@ -173,7 +173,7 @@ function ProjectListEditor({ projects, onSave, onAddProject, onRefresh }: Projec
   const isKnowledgeBaseCreateInFlightRef = useRef(false)
   const editTriggerRef = useRef<HTMLButtonElement | null>(null)
   const deleteTriggerRef = useRef<HTMLButtonElement | null>(null)
-  const hasDirectoryPicker = Boolean(window.synapse?.settings.repository)
+  const hasDirectoryPicker = Boolean(window.synapse?.shell?.chooseDirectory)
 
   useEffect(() => {
     const bridge = window.synapse?.knowledgeBase
@@ -370,15 +370,15 @@ function ProjectListEditor({ projects, onSave, onAddProject, onRefresh }: Projec
   }
 
   const handleChooseEditPath = async () => {
-    const bridge = window.synapse?.settings.repository
+    const chooseDirectory = window.synapse?.shell?.chooseDirectory
 
-    if (!bridge) {
+    if (!chooseDirectory) {
       return
     }
 
     try {
       logger.info("Opening native directory picker for editing project.")
-      const selectedPath = await bridge.chooseDirectory()
+      const selectedPath = await chooseDirectory()
 
       if (!selectedPath) {
         logger.info("Project edit directory picker was dismissed.")

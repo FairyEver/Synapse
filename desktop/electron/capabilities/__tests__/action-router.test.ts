@@ -6,13 +6,11 @@ function createRouterDeps(overrides: Partial<Parameters<typeof createSynapseActi
   return {
     appDispatch: vi.fn(),
     automationDispatch: vi.fn(),
-    contentDispatch: vi.fn(),
     databaseDispatch: vi.fn(),
     driveDispatch: vi.fn(),
     mailDispatch: vi.fn(async () => ({ ok: true as const })),
     mailInternalDispatch: vi.fn(),
     modelPriceDispatch: vi.fn(),
-    repositoryDispatch: vi.fn(),
     workflowDispatch: vi.fn(),
     ...overrides,
   }
@@ -53,8 +51,6 @@ describe("createSynapseActionRouter", () => {
     })
     expect(databaseDispatch).toHaveBeenCalledWith("app.database.table.list", {}, { source: "api" })
     expect(deps.automationDispatch).not.toHaveBeenCalled()
-    expect(deps.contentDispatch).not.toHaveBeenCalled()
-    expect(deps.repositoryDispatch).not.toHaveBeenCalled()
     expect(deps.workflowDispatch).not.toHaveBeenCalled()
   })
 
@@ -71,26 +67,6 @@ describe("createSynapseActionRouter", () => {
     })
     expect(modelPriceDispatch).toHaveBeenCalledWith("app.model_price.rule.list", {}, { source: "api" })
     expect(deps.automationDispatch).not.toHaveBeenCalled()
-    expect(deps.contentDispatch).not.toHaveBeenCalled()
-    expect(deps.databaseDispatch).not.toHaveBeenCalled()
-    expect(deps.repositoryDispatch).not.toHaveBeenCalled()
-    expect(deps.workflowDispatch).not.toHaveBeenCalled()
-  })
-
-  it("routes Repository actions to the Repository dispatcher", async () => {
-    const repositoryDispatch = vi.fn(async () => ({ ok: true as const, data: [] }))
-    const deps = createRouterDeps({
-      repositoryDispatch,
-    })
-    const router = createSynapseActionRouter(deps)
-
-    await expect(router.dispatch("app.settings.repository.item.list", {}, { source: "api" })).resolves.toEqual({
-      ok: true,
-      data: [],
-    })
-    expect(repositoryDispatch).toHaveBeenCalledWith("app.settings.repository.item.list", {}, { source: "api" })
-    expect(deps.automationDispatch).not.toHaveBeenCalled()
-    expect(deps.contentDispatch).not.toHaveBeenCalled()
     expect(deps.databaseDispatch).not.toHaveBeenCalled()
     expect(deps.workflowDispatch).not.toHaveBeenCalled()
   })
@@ -105,9 +81,7 @@ describe("createSynapseActionRouter", () => {
       data: [],
     })
     expect(automationDispatch).toHaveBeenCalledWith("app.automation.item.list", {}, { source: "api" })
-    expect(deps.contentDispatch).not.toHaveBeenCalled()
     expect(deps.databaseDispatch).not.toHaveBeenCalled()
-    expect(deps.repositoryDispatch).not.toHaveBeenCalled()
     expect(deps.workflowDispatch).not.toHaveBeenCalled()
   })
 
@@ -122,9 +96,7 @@ describe("createSynapseActionRouter", () => {
     })
     expect(appDispatch).toHaveBeenCalledWith("app.secrets.item.list", {}, { source: "api" })
     expect(deps.automationDispatch).not.toHaveBeenCalled()
-    expect(deps.contentDispatch).not.toHaveBeenCalled()
     expect(deps.databaseDispatch).not.toHaveBeenCalled()
-    expect(deps.repositoryDispatch).not.toHaveBeenCalled()
     expect(deps.workflowDispatch).not.toHaveBeenCalled()
   })
 
@@ -141,27 +113,7 @@ describe("createSynapseActionRouter", () => {
     })
     expect(workflowDispatch).toHaveBeenCalledWith("app.workflow.definition.list", {}, { source: "api" })
     expect(deps.automationDispatch).not.toHaveBeenCalled()
-    expect(deps.contentDispatch).not.toHaveBeenCalled()
     expect(deps.databaseDispatch).not.toHaveBeenCalled()
-    expect(deps.repositoryDispatch).not.toHaveBeenCalled()
-  })
-
-  it("routes Content actions to the Content dispatcher", async () => {
-    const contentDispatch = vi.fn(async () => ({ ok: true as const, data: [] }))
-    const deps = createRouterDeps({
-      contentDispatch,
-    })
-    const router = createSynapseActionRouter(deps)
-
-    await expect(router.dispatch("app.resource_repository.skill.list", {}, { source: "api" })).resolves.toEqual({
-      ok: true,
-      data: [],
-    })
-    expect(contentDispatch).toHaveBeenCalledWith("app.resource_repository.skill.list", {}, { source: "api" })
-    expect(deps.automationDispatch).not.toHaveBeenCalled()
-    expect(deps.databaseDispatch).not.toHaveBeenCalled()
-    expect(deps.repositoryDispatch).not.toHaveBeenCalled()
-    expect(deps.workflowDispatch).not.toHaveBeenCalled()
   })
 
   it("routes Drive actions to the Drive dispatcher", async () => {
@@ -177,14 +129,12 @@ describe("createSynapseActionRouter", () => {
     })
     expect(driveDispatch).toHaveBeenCalledWith("app.drive.item.list", {}, { source: "api" })
     expect(deps.automationDispatch).not.toHaveBeenCalled()
-    expect(deps.contentDispatch).not.toHaveBeenCalled()
     expect(deps.databaseDispatch).not.toHaveBeenCalled()
     expect(deps.modelPriceDispatch).not.toHaveBeenCalled()
-    expect(deps.repositoryDispatch).not.toHaveBeenCalled()
     expect(deps.workflowDispatch).not.toHaveBeenCalled()
   })
 
-  it("rejects all retired API action prefixes", async () => {
+  it("rejects all retired API action prefixes and retired resource repository actions", async () => {
     const deps = createRouterDeps()
     const router = createSynapseActionRouter(deps)
     const retiredActions = [
@@ -195,6 +145,8 @@ describe("createSynapseActionRouter", () => {
       "model_price.rule.list",
       "repository.item.list",
       "workflow.definition.list",
+      "app.resource_repository.skill.list",
+      "app.settings.repository.item.list",
     ]
 
     for (const action of retiredActions) {

@@ -117,7 +117,6 @@ function createTextSettingItem(): SettingItem {
 function createSettingsContext(): SettingsContext {
   return {
     config: createDefaultConfig(),
-    activeRepository: null,
   }
 }
 

@@ -19,9 +19,9 @@ describe("IPC fixture smoke test (T6.13)", () => {
   it("event emitted by one component reaches another via the shared EventBus", () => {
     const { eventBus } = createRuntimeFixture()
     const seen: string[] = []
-    eventBus.on("repository", (e) => seen.push(e.type))
+    eventBus.on("git", (e) => seen.push(e.type))
     eventBus.emit({
-      domain: "repository",
+      domain: "git",
       type: "updated",
       payload: {},
       timestamp: new Date().toISOString(),

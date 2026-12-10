@@ -27,8 +27,8 @@ import {
   EditorWriteTargetSelector,
   type EditorWriteTargetSelection,
   type ResolveEditorTargetInput,
-} from "@/modules/content/components/editor-write-target-selector"
-import { useEditorAdaptersForContentType } from "@/modules/content/hooks/use-editor-adapters-for-content-type"
+} from "@/modules/installers/shared/editor-write-target-selector"
+import { useEditorAdaptersForContentType } from "@/modules/installers/shared/use-editor-adapters-for-content-type"
 import { installFormDefinitionByEditorId } from "@/definitions/generated/renderer-registry"
 import { createCopySource } from "@/modules/editor-scan/lib/editor-copy-source"
 import type { SynapseEditorAdapterSummary, SynapseEditorInstallFormValues } from "@/types/editor"

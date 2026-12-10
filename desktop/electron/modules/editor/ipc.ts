@@ -127,6 +127,15 @@ const globalDirectorySchema = z.object({
 export const editorIpcModule: IpcModule = {
   id: "editor",
   methods: {
+    getAdapters: {
+      kind: "invoke",
+      operationId: "app.editor.operation.get_adapters",
+      request: z.void(),
+      response: z.array(z.record(z.string(), z.unknown())),
+      handler: async (_ctx) => {
+        return editorAdapterService.listAdapters()
+      },
+    },
     getGlobalDirectories: {
       kind: "invoke",
       operationId: "app.editor.operation.get_global_directories",

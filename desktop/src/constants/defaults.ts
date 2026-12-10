@@ -1,26 +1,13 @@
 import type {
   SynapseAgentGlobalConfig,
   SynapseConfig,
-  SynapseContentSortOrder,
-  SynapseFavorites,
   SynapseGlobalConfig,
   SynapseKnowledgeBaseStorageConfig,
   SynapseQuickInput,
-  SynapseRecentlyViewed,
   SynapseThemeMode,
 } from "../types/config"
-import type { SynapseContentType } from "../types/content"
-import { CONTENT_TYPE_DEFINITIONS } from "../config/content-types"
 import { SYNAPSE_APP_VERSION } from "../lib/app-version"
 import { DEFAULT_DOCK_APP_IDS, DEFAULT_DOCK_MIGRATION_IDS } from "../modules/apps/dock"
-
-export const DEFAULT_REPOSITORY_CONTENT_DIRECTORIES: Record<SynapseContentType, string> =
-  Object.fromEntries(
-    CONTENT_TYPE_DEFINITIONS.map((definition) => [
-      definition.id,
-      definition.repositoryDir.defaultDirectoryName,
-    ]),
-  ) as Record<SynapseContentType, string>
 
 export const DEFAULT_WINDOW_BOUNDS = {
   width: 1200,
@@ -64,20 +51,6 @@ export const DEFAULT_QUICK_INPUTS = [
   },
 ] as const satisfies SynapseQuickInput[]
 
-export const DEFAULT_FAVORITES = {
-  rule: [],
-  skill: [],
-  prompt: [],
-} as const satisfies SynapseFavorites
-
-export const DEFAULT_RECENTLY_VIEWED = {
-  rule: [],
-  skill: [],
-  prompt: [],
-} as const satisfies SynapseRecentlyViewed
-
-export const DEFAULT_CONTENT_SORT_ORDER: SynapseContentSortOrder = "modified-desc"
-
 export const DEFAULT_KNOWLEDGE_BASE_STORAGE = {
   mode: "default",
 } as const satisfies SynapseKnowledgeBaseStorageConfig
@@ -87,9 +60,6 @@ export const DEFAULT_GLOBAL_CONFIG: SynapseGlobalConfig = {
   projects: [],
   quickInputs: DEFAULT_QUICK_INPUTS,
   defaultQuickInputsSeededVersion: SYNAPSE_APP_VERSION,
-  favorites: DEFAULT_FAVORITES,
-  recentlyViewed: DEFAULT_RECENTLY_VIEWED,
-  contentSortOrder: DEFAULT_CONTENT_SORT_ORDER,
   variables: [],
   knowledgeBaseStorage: DEFAULT_KNOWLEDGE_BASE_STORAGE,
   dockAppIds: [...DEFAULT_DOCK_APP_IDS],
@@ -105,8 +75,6 @@ export const DEFAULT_AGENT_GLOBAL_CONFIG: SynapseAgentGlobalConfig = {
 }
 
 export const DEFAULT_CONFIG: SynapseConfig = {
-  activeRepoUuid: null,
-  repositories: [],
   global: DEFAULT_GLOBAL_CONFIG,
   agent: DEFAULT_AGENT_GLOBAL_CONFIG,
 }

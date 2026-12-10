@@ -744,8 +744,6 @@ function withFirstLetterCaseToggled(value: string): string {
 
 function createConfig(storage: SynapseKnowledgeBaseStorageConfig): SynapseConfig {
   return {
-    activeRepoUuid: null,
-    repositories: [],
     global: {
       ...DEFAULT_GLOBAL_CONFIG,
       knowledgeBaseStorage: storage,

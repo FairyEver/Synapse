@@ -17,7 +17,6 @@ export type SynapseSystemAppNamespace =
   | "automation"
   | "launcher"
   | "settings"
-  | "resource_repository"
   | "skill_hub"
   | "git"
   | "database"
@@ -29,9 +28,7 @@ export type SynapseSystemAppNamespace =
   | "model_price"
   | "connectors"
   | "meeting"
-export type ResourceRepositoryViewId = "skill" | "rule" | "prompt"
 export type DatabaseAppViewId = "tables" | "status" | "management"
-export type SynapseSystemAppDefaultView = ResourceRepositoryViewId
 export type SynapseSystemAppDockVisibility = "always" | "workflow-entry-enabled"
 
 export type SynapseSystemAppDockMetadata = {
@@ -50,7 +47,6 @@ export type SynapseSystemAppDefinition = {
   readonly type: "system"
   readonly name: string
   readonly windowTitle: string
-  readonly defaultView?: SynapseSystemAppDefaultView
   readonly visibility?: SynapseSystemAppDockVisibility
   readonly dock: SynapseSystemAppDockMetadata
   readonly window: SynapseSystemAppWindowMetadata
@@ -61,14 +57,6 @@ export type SynapseSystemAppDefinition = {
 
 export type SynapseSystemAppManifest = SynapseSystemAppDefinition & {
   readonly icon: string
-}
-
-export type SynapseSystemAppContentOpenRequest = {
-  readonly kind: "create" | "detail" | "edit-overwrite"
-  readonly requestId: string
-  readonly contentType: "rule" | "skill"
-  readonly contentId?: string
-  readonly [key: string]: unknown
 }
 
 export type SynapseSystemAppGitOpenRequest = {
@@ -92,7 +80,6 @@ export type AppViewOpenRequest={readonly requestId:string;readonly path:string}
 export type SynapseSystemAppOpenOptions = {
   readonly viewOpenRequest?:AppViewOpenRequest|null
   readonly todoOpenRequest?: TodoOpenRequest | null
-  readonly contentOpenRequest?: SynapseSystemAppContentOpenRequest | null
   readonly gitOpenRequest?: SynapseSystemAppGitOpenRequest | null
   readonly terminalOpenRequest?: SynapseSystemAppTerminalOpenRequest | null
   readonly mailOpenRequest?: import("../../../app-capabilities/mail/shared/private-schema").MailOpenRequest | null

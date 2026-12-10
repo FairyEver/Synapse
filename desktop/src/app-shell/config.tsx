@@ -78,8 +78,7 @@ function AppConfigProvider({ children }: { children: ReactNode }) {
     setIsReady(true)
 
     logger.info("App config loaded.", {
-      activeRepoUuid: nextConfig.activeRepoUuid,
-      repositoryCount: nextConfig.repositories.length,
+      projectCount: nextConfig.global.projects.length,
     })
 
     return nextConfig
@@ -99,8 +98,7 @@ function AppConfigProvider({ children }: { children: ReactNode }) {
       }
 
       logger.info("App config update applied in renderer.", {
-        activeRepoUuid: nextConfig.activeRepoUuid,
-        repositoryCount: nextConfig.repositories.length,
+        projectCount: nextConfig.global.projects.length,
       })
 
       return nextConfig
@@ -132,21 +130,6 @@ function AppConfigProvider({ children }: { children: ReactNode }) {
 
     void loadInitialConfig()
   }, [loadInitialConfig])
-
-  useEffect(() => {
-    const unsubscribe = getSynapseBridge()?.settings.repository?.onUpdated?.((event) => {
-      if (event.operation !== "variables") {
-        return
-      }
-      void refreshConfig().catch((refreshError) => {
-        logger.error("Failed to refresh app config after variable update.", refreshError)
-      })
-    })
-
-    return () => {
-      unsubscribe?.()
-    }
-  }, [refreshConfig])
 
   useEffect(() => {
     const unsubscribe = getSynapseBridge()?.config?.onTerminalThemeChanged?.(({ theme }) => {

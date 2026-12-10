@@ -16,20 +16,10 @@ import {
   buildModelPriceTools,
 } from "./model-price-domain"
 import {
-  REPOSITORY_DOMAIN,
-  REPOSITORY_MCP_TOOL_ACTIONS,
-  buildRepositoryTools,
-} from "./repository-domain"
-import {
   WORKFLOW_DOMAIN,
   WORKFLOW_MCP_TOOL_ACTIONS,
   buildWorkflowTools,
 } from "./workflow-domain"
-import {
-  CONTENT_DOMAIN,
-  CONTENT_MCP_TOOL_ACTIONS,
-  buildContentTools,
-} from "./content-domain"
 import {
   DRIVE_DOMAIN,
   DRIVE_MCP_TOOL_ACTIONS,
@@ -49,10 +39,8 @@ export const CAPABILITY_DOMAINS: readonly CapabilityDomainDefinition[] = [
   APP_DOMAIN,
   DATABASE_DOMAIN,
   MODEL_PRICE_DOMAIN,
-  REPOSITORY_DOMAIN,
   AUTOMATION_DOMAIN,
   WORKFLOW_DOMAIN,
-  CONTENT_DOMAIN,
   DRIVE_DOMAIN,
   MAIL_INTERNAL_DOMAIN,
   MAIL_DOMAIN,
@@ -73,10 +61,8 @@ export const MCP_TOOL_ACTIONS: Record<string, string> = {
   ...APP_MCP_TOOL_ACTIONS,
   ...buildDatabaseMcpToolActions(),
   ...MODEL_PRICE_MCP_TOOL_ACTIONS,
-  ...REPOSITORY_MCP_TOOL_ACTIONS,
   ...AUTOMATION_MCP_TOOL_ACTIONS,
   ...WORKFLOW_MCP_TOOL_ACTIONS,
-  ...CONTENT_MCP_TOOL_ACTIONS,
   ...DRIVE_MCP_TOOL_ACTIONS,
   ...MAIL_INTERNAL_MCP_TOOL_ACTIONS,
   ...MAIL_MCP_TOOL_ACTIONS,
@@ -92,10 +78,8 @@ export function buildAllMcpTools(): McpToolDefinition[] {
     ...buildAppTools(),
     ...buildDatabaseTools(),
     ...buildModelPriceTools(),
-    ...buildRepositoryTools(),
     ...buildAutomationTools(),
     ...buildWorkflowTools(),
-    ...buildContentTools(),
     ...buildDriveTools(),
     ...buildMailInternalTools(),
     ...buildMailTools(),

@@ -108,30 +108,21 @@ async function bootstrapRenderer(): Promise<void> {
   } else if (windowType === "system-app") {
     const { AppErrorBoundary } = await import("@/components/app-error-boundary")
     const { AppConfigProvider } = await import("@/app-shell/config")
-    const { RepositoryManagerProvider } = await import("@/app-shell/repository")
-    const { IdentityProvider } = await import("@/app-shell/identity-context")
     const { AppNotificationsProvider } = await import("@/app-shell/notifications")
     const { AccountProvider } = await import("@/app-shell/account")
-    const { ActiveRepositorySwitchProvider } = await import("@/app-shell/active-repository-switch")
     const { CustomAppsProvider } = await import("@/modules/custom-apps/context")
     const { SystemAppWindowApp } = await import("@/modules/apps/system-app-window-app")
     createRoot(document.getElementById("root")!).render(
       <StrictMode>
         <AppErrorBoundary>
           <AppConfigProvider>
-            <RepositoryManagerProvider>
-              <IdentityProvider>
-                <AppNotificationsProvider>
-                  <AccountProvider>
-                    <ActiveRepositorySwitchProvider>
-                      <CustomAppsProvider>
-                        <SystemAppWindowApp />
-                      </CustomAppsProvider>
-                    </ActiveRepositorySwitchProvider>
-                  </AccountProvider>
-                </AppNotificationsProvider>
-              </IdentityProvider>
-            </RepositoryManagerProvider>
+            <AppNotificationsProvider>
+              <AccountProvider>
+                <CustomAppsProvider>
+                  <SystemAppWindowApp />
+                </CustomAppsProvider>
+              </AccountProvider>
+            </AppNotificationsProvider>
           </AppConfigProvider>
         </AppErrorBoundary>
       </StrictMode>,
@@ -139,11 +130,8 @@ async function bootstrapRenderer(): Promise<void> {
   } else if (windowType === "custom-app") {
     const { AppErrorBoundary } = await import("@/components/app-error-boundary")
     const { AppConfigProvider } = await import("@/app-shell/config")
-    const { RepositoryManagerProvider } = await import("@/app-shell/repository")
-    const { IdentityProvider } = await import("@/app-shell/identity-context")
     const { AppNotificationsProvider } = await import("@/app-shell/notifications")
     const { AccountProvider } = await import("@/app-shell/account")
-    const { ActiveRepositorySwitchProvider } = await import("@/app-shell/active-repository-switch")
     const { CustomAppsProvider } = await import("@/modules/custom-apps/context")
     const { NativeSurfaceOcclusionProvider } = await import("@/modules/custom-apps/native-surface-occlusion")
     const { CustomAppWindowApp } = await import("@/modules/custom-apps/custom-app-window-app")
@@ -151,21 +139,15 @@ async function bootstrapRenderer(): Promise<void> {
       <StrictMode>
         <AppErrorBoundary>
           <AppConfigProvider>
-            <RepositoryManagerProvider>
-              <IdentityProvider>
-                <AppNotificationsProvider>
-                  <AccountProvider>
-                    <ActiveRepositorySwitchProvider>
-                      <NativeSurfaceOcclusionProvider enabled={false}>
-                        <CustomAppsProvider>
-                          <CustomAppWindowApp />
-                        </CustomAppsProvider>
-                      </NativeSurfaceOcclusionProvider>
-                    </ActiveRepositorySwitchProvider>
-                  </AccountProvider>
-                </AppNotificationsProvider>
-              </IdentityProvider>
-            </RepositoryManagerProvider>
+            <AppNotificationsProvider>
+              <AccountProvider>
+                <NativeSurfaceOcclusionProvider enabled={false}>
+                  <CustomAppsProvider>
+                    <CustomAppWindowApp />
+                  </CustomAppsProvider>
+                </NativeSurfaceOcclusionProvider>
+              </AccountProvider>
+            </AppNotificationsProvider>
           </AppConfigProvider>
         </AppErrorBoundary>
       </StrictMode>,
@@ -174,26 +156,17 @@ async function bootstrapRenderer(): Promise<void> {
     const { default: App } = await import("@/App")
     const { AppErrorBoundary } = await import("@/components/app-error-boundary")
     const { AppConfigProvider } = await import("@/app-shell/config")
-    const { RepositoryManagerProvider } = await import("@/app-shell/repository")
-    const { IdentityProvider } = await import("@/app-shell/identity-context")
     const { AppNotificationsProvider } = await import("@/app-shell/notifications")
     const { AccountProvider } = await import("@/app-shell/account")
-    const { ActiveRepositorySwitchProvider } = await import("@/app-shell/active-repository-switch")
     createRoot(document.getElementById("root")!).render(
       <StrictMode>
         <AppErrorBoundary>
           <AppConfigProvider>
-            <RepositoryManagerProvider>
-              <IdentityProvider>
-                <AppNotificationsProvider>
-                  <AccountProvider>
-                    <ActiveRepositorySwitchProvider>
-                      <App />
-                    </ActiveRepositorySwitchProvider>
-                  </AccountProvider>
-                </AppNotificationsProvider>
-              </IdentityProvider>
-            </RepositoryManagerProvider>
+            <AppNotificationsProvider>
+              <AccountProvider>
+                <App />
+              </AccountProvider>
+            </AppNotificationsProvider>
           </AppConfigProvider>
         </AppErrorBoundary>
       </StrictMode>,

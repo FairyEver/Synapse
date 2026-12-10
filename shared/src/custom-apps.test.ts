@@ -31,7 +31,7 @@ function customAppDtoFixture() {
 
 describe("custom app contracts", () => {
   it("keeps the canonical system app and default Dock catalogs stable", () => {
-    expect(SYSTEM_APP_IDS).toHaveLength(22)
+    expect(SYSTEM_APP_IDS).toHaveLength(21)
     expect(DEFAULT_DOCK_APP_IDS).toEqual([
       "agent",
       "drive",
@@ -45,12 +45,17 @@ describe("custom app contracts", () => {
     ])
   })
 
-  it("drops retired tunnel pins and cannot pin the retired app again", () => {
-    expect(normalizeCustomAppDockIds(["agent", "tunnel", appId, "launcher"], new Set([appId])))
+  it("drops retired system app pins and cannot pin retired apps again", () => {
+    expect(normalizeCustomAppDockIds(["agent", "tunnel", "resource-repository", appId, "launcher"], new Set([appId])))
       .toEqual(["agent", appId, "launcher"])
     expect(applyCustomAppDockAction(
       ["agent", "launcher"],
       { type: "pin", appId: "tunnel" },
+      new Set([appId]),
+    )).toEqual(["agent", "launcher"])
+    expect(applyCustomAppDockAction(
+      ["agent", "launcher"],
+      { type: "pin", appId: "resource-repository" },
       new Set([appId]),
     )).toEqual(["agent", "launcher"])
   })

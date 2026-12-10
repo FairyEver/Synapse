@@ -15,10 +15,8 @@ const bridge = vi.hoisted(() => ({
     cloneRepository: vi.fn(),
     addLocalRepository: vi.fn(),
   },
-  settings: {
-    repository: {
-      chooseDirectory: vi.fn(),
-    },
+  shell: {
+    chooseDirectory: vi.fn(),
   },
 }))
 
@@ -106,7 +104,7 @@ describe("GitModule dialogs", () => {
   })
 
   it("shows add-local submit failures inside the open dialog", async () => {
-    bridge.settings.repository.chooseDirectory.mockResolvedValue("/work/docs")
+    bridge.shell.chooseDirectory.mockResolvedValue("/work/docs")
 
     await renderGitModule(roots)
 

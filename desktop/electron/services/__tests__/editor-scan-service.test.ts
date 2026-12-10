@@ -45,20 +45,13 @@ vi.mock("../log-store", () => ({
 
 import { scanCodexRules, scanCursorRules } from "../../../src/definitions/editor/shared-rule-scanners"
 import { createDefaultConfig } from "../../../src/lib/config"
-import {
-  buildRuleQuickPublishPayload,
-  buildSkillQuickPublishPayload,
-} from "../../../src/modules/editor-scan/lib/quick-publish"
 import { configStore } from "../config-store"
-import { contentHistoryService } from "../content-history-service"
 import * as editorScanRoots from "../editor-scan-roots"
 import {
   EditorScanCancelledError,
   EDITOR_SCAN_SKILL_FILE_LIST_LIMITS,
   EDITOR_SCAN_SKILL_PREVIEW_LIMITS,
-  finalizeQuickPublish,
   listSkillFiles,
-  prepareQuickPublishDraft,
   readItemContent,
   scanAll,
   scanGlobalEditorById,
@@ -161,151 +154,7 @@ afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
-describe("editor scan quick publish", () => {
-  it("links a saved Skill only when the checked snapshot still matches", async () => {
-    const root = await createTempDir()
-    const skillDir = path.join(root, "release-helper")
-    await mkdir(skillDir)
-    await writeFile(path.join(skillDir, "SKILL.md"), [
-      "---",
-      "name: release-helper",
-      "description: Release helper.",
-      "---",
-      "# Release Helper",
-    ].join("\n"))
-    vi.spyOn(editorScanRoots, "listTrustedSkillRoots").mockResolvedValue([{
-      editors: [{ id: "codex", label: "Codex" }],
-      scope: "global",
-      path: root,
-    }])
-    const config = createDefaultConfig()
-    config.activeRepoUuid = "repo-1"
-    config.repositories = [{
-      uuid: "repo-1",
-      name: "Repo",
-      localPath: root,
-      contentDirs: { skill: "skills" },
-    }]
-    vi.spyOn(configStore, "load").mockResolvedValue(config)
-    vi.spyOn(contentHistoryService, "readCurrentDetail").mockResolvedValue({
-      attachmentCount: 0,
-      attachments: [],
-      category: "development",
-      content: "# Release Helper",
-      createdAt: "2026-07-13T00:00:00.000Z",
-      createdBy: "user-1",
-      createdByDisplayName: "User",
-      deleted: false,
-      description: "Release helper.",
-      icon: "wrench",
-      iconBg: "default",
-      id: "skill-1",
-      latestHistoryDirname: "20260713010101",
-      modifiedAt: "2026-07-13T00:00:00.000Z",
-      modifiedBy: "user-1",
-      modifiedByDisplayName: "User",
-      name: "release-helper",
-      title: "Release Helper",
-      type: "skill",
-    })
-    const { auditEvents, security } = createAllowingSecurity()
-
-    const draft = await prepareQuickPublishDraft({
-      itemType: "skill",
-      itemPath: skillDir,
-      itemName: "release-helper",
-      purpose: "publish",
-    }, security)
-    expect(draft.itemType).toBe("skill")
-    if (draft.itemType !== "skill" || !draft.publishSessionId) return
-
-    await expect(finalizeQuickPublish({
-      contentId: "skill-1",
-      mode: "new",
-      repositoryVersion: "20260713010101",
-      sessionId: draft.publishSessionId,
-    }, security)).resolves.toMatchObject({ status: "identity-written" })
-    await expect(readFile(path.join(skillDir, ".synapse.json"), "utf8")).resolves.toContain('"id": "skill-1"')
-    expect(auditEvents.filter((event) => (
-      event.metadata?.operation === "read-skill-source-directory"
-      && event.outcome === "allowed"
-    ))).toHaveLength(2)
-  })
-
-  it("keeps a saved resource but skips linking when the local source changed", async () => {
-    const root = await createTempDir()
-    const skillDir = path.join(root, "release-helper")
-    await mkdir(skillDir)
-    await writeFile(path.join(skillDir, "SKILL.md"), "# Release Helper\n")
-    vi.spyOn(editorScanRoots, "listTrustedSkillRoots").mockResolvedValue([{
-      editors: [{ id: "codex", label: "Codex" }],
-      scope: "global",
-      path: root,
-    }])
-    const { security } = createAllowingSecurity()
-    const draft = await prepareQuickPublishDraft({
-      itemType: "skill",
-      itemPath: skillDir,
-      itemName: "release-helper",
-      purpose: "publish",
-    }, security)
-    expect(draft.itemType).toBe("skill")
-    if (draft.itemType !== "skill" || !draft.publishSessionId) return
-    await writeFile(path.join(skillDir, "SKILL.md"), "# Changed\n")
-
-    await expect(finalizeQuickPublish({
-      contentId: "skill-1",
-      mode: "new",
-      repositoryVersion: "20260713010101",
-      sessionId: draft.publishSessionId,
-    }, security)).resolves.toMatchObject({ status: "source-changed" })
-    await expect(readFile(path.join(skillDir, ".synapse.json"), "utf8"))
-      .rejects.toMatchObject({ code: "ENOENT" })
-  })
-
-  it("skips linking when only Skill frontmatter changed after the publish check", async () => {
-    const root = await createTempDir()
-    const skillDir = path.join(root, "release-helper")
-    await mkdir(skillDir)
-    await writeFile(path.join(skillDir, "SKILL.md"), [
-      "---",
-      "name: release-helper",
-      "category: development",
-      "---",
-      "# Release Helper",
-    ].join("\n"))
-    vi.spyOn(editorScanRoots, "listTrustedSkillRoots").mockResolvedValue([{
-      editors: [{ id: "codex", label: "Codex" }],
-      scope: "global",
-      path: root,
-    }])
-    const { security } = createAllowingSecurity()
-    const draft = await prepareQuickPublishDraft({
-      itemType: "skill",
-      itemPath: skillDir,
-      itemName: "release-helper",
-      purpose: "publish",
-    }, security)
-    expect(draft.itemType).toBe("skill")
-    if (draft.itemType !== "skill" || !draft.publishSessionId) return
-    await writeFile(path.join(skillDir, "SKILL.md"), [
-      "---",
-      "name: release-helper",
-      "category: operations",
-      "---",
-      "# Release Helper",
-    ].join("\n"))
-
-    await expect(finalizeQuickPublish({
-      contentId: "skill-1",
-      mode: "new",
-      repositoryVersion: "20260713010101",
-      sessionId: draft.publishSessionId,
-    }, security)).resolves.toMatchObject({ status: "source-changed" })
-    await expect(readFile(path.join(skillDir, ".synapse.json"), "utf8"))
-      .rejects.toMatchObject({ code: "ENOENT" })
-  })
-
+describe("editor scan service", () => {
   it("checks read permission before returning scanned item content and attachments", async () => {
     const root = await createTempDir()
     const rulePath = path.join(root, "AGENTS.md")
@@ -317,17 +166,10 @@ describe("editor scan quick publish", () => {
 
     await expect(readItemContent(rulePath, security)).rejects.toThrow("denied by deny-read")
     await expect(listSkillFiles(skillDir, security)).rejects.toThrow("denied by deny-read")
-    await expect(prepareQuickPublishDraft({
-      itemType: "skill",
-      itemPath: skillDir,
-      itemName: "release-helper",
-      metadata: {},
-    }, security)).rejects.toThrow("denied by deny-read")
 
-    expect(security.permissionGuard.check).toHaveBeenCalledTimes(3)
+    expect(security.permissionGuard.check).toHaveBeenCalledTimes(2)
     expect(auditEvents).toEqual([
       expect.objectContaining({ action: "fs.read.outside-userdata", outcome: "denied", resource: rulePath }),
-      expect.objectContaining({ action: "fs.read.outside-userdata", outcome: "denied", resource: skillDir }),
       expect.objectContaining({ action: "fs.read.outside-userdata", outcome: "denied", resource: skillDir }),
     ])
   })
@@ -345,16 +187,9 @@ describe("editor scan quick publish", () => {
 
     await expect(readItemContent(rogueRulePath, security)).rejects.toThrow("目标不在当前编辑器扫描范围内。")
     await expect(listSkillFiles(rogueSkillDir, security)).rejects.toThrow("目标不在当前编辑器扫描范围内。")
-    await expect(prepareQuickPublishDraft({
-      itemType: "skill",
-      itemPath: rogueSkillDir,
-      itemName: "release-helper",
-      metadata: {},
-    }, security)).rejects.toThrow("目标不在当前编辑器扫描范围内。")
 
     expect(auditEvents).toEqual([
       expect.objectContaining({ action: "fs.read.outside-userdata", outcome: "failed", resource: rogueRulePath }),
-      expect.objectContaining({ action: "fs.read.outside-userdata", outcome: "failed", resource: rogueSkillDir }),
       expect.objectContaining({ action: "fs.read.outside-userdata", outcome: "failed", resource: rogueSkillDir }),
     ])
   })
@@ -528,25 +363,6 @@ describe("editor scan quick publish", () => {
     }))
   })
 
-  it.skipIf(process.platform === "win32")("rejects a symlinked resource identity during Skill publish preparation", async () => {
-    const root = await createTempDir()
-    const outside = await createTempDir()
-    const skillDir = path.join(root, "reviewer")
-    const externalIdentity = path.join(outside, "identity.json")
-    await mkdir(skillDir, { recursive: true })
-    await writeFile(path.join(skillDir, "SKILL.md"), "# Reviewer\n")
-    await writeFile(externalIdentity, JSON.stringify({ id: "wrong-skill" }))
-    await symlink(externalIdentity, path.join(skillDir, ".synapse.json"))
-
-    await expect(prepareQuickPublishDraft({
-      itemType: "skill",
-      itemPath: skillDir,
-      itemName: "reviewer",
-      metadata: {},
-      purpose: "publish",
-    })).rejects.toThrow("本地 Skill 关联文件不能是符号链接")
-  })
-
   it("bounds skill attachment listing by file count and depth", async () => {
     const root = await createTempDir()
     const skillDir = path.join(root, "large-skill")
@@ -584,180 +400,6 @@ describe("editor scan quick publish", () => {
     } finally {
       await chmod(skillsPath, 0o700)
     }
-  })
-
-  it("creates a skill draft with nested binary attachments from the scan scope", async () => {
-    const root = await createTempDir()
-    const skillDir = path.join(root, "release-helper")
-    await mkdir(path.join(skillDir, "bin"), { recursive: true })
-    await writeFile(path.join(skillDir, "SKILL.md"), "---\nname: release-helper\n---\n# Release Helper\n")
-    await writeFile(path.join(skillDir, ".synapse.json"), "{\"id\":\"skill-1\"}")
-    await writeFile(path.join(skillDir, ".secret"), "hidden")
-    await writeFile(path.join(skillDir, "notes.txt"), "notes")
-    await writeFile(path.join(skillDir, "bin", "tool.dat"), Uint8Array.from([0, 255, 42]))
-
-    const draft = await prepareQuickPublishDraft({
-      itemType: "skill",
-      itemPath: skillDir,
-      itemName: "release-helper",
-      metadata: {},
-    })
-
-    expect(draft.itemType).toBe("skill")
-    if (draft.itemType !== "skill") return
-
-    expect(draft.content).toContain("# Release Helper")
-    expect(draft.files.map((file) => file.originalName)).toEqual([
-      "bin/tool.dat",
-      "notes.txt",
-    ])
-    expect(Array.from(draft.files[0]?.bytes ?? [])).toEqual([0, 255, 42])
-    expect(draft.files.some((file) => file.originalName.includes(".synapse.json"))).toBe(false)
-    expect(draft.files.some((file) => file.originalName.includes(".secret"))).toBe(false)
-  })
-
-  it("runs manual quick-publish fixtures through scan and import payload builders", async () => {
-    const root = await createTempDir()
-    const rulesPath = path.join(root, "AGENTS.md")
-    const skillsPath = path.join(root, ".agents", "skills")
-    const normalSkillDir = path.join(skillsPath, "normal-import-skill")
-    const unknownSkillDir = path.join(skillsPath, "unknown-category-skill")
-    const partialSkillDir = path.join(skillsPath, "partial-frontmatter-skill")
-
-    await mkdir(path.join(normalSkillDir, "assets"), { recursive: true })
-    await mkdir(unknownSkillDir, { recursive: true })
-    await mkdir(partialSkillDir, { recursive: true })
-    await writeFile(
-      rulesPath,
-      [
-        "<!-- synapse-rule:unknown-category-rule:begin -->",
-        "---",
-        "name: unknown-category-rule",
-        "category: category-that-does-not-exist",
-        "---",
-        "",
-        "# Unknown Category Rule",
-        "",
-        "Use this rule to verify the unknown category notice.",
-        "<!-- synapse-rule:unknown-category-rule:end -->",
-        "<!-- synapse-rule:partial-frontmatter-rule:begin -->",
-        "---",
-        "name: partial-frontmatter-rule",
-        "tags:",
-        "  - manual-test",
-        "---",
-        "",
-        "# Partial Frontmatter Rule",
-        "",
-        "Use this rule to verify the partial frontmatter notice.",
-        "<!-- synapse-rule:partial-frontmatter-rule:end -->",
-      ].join("\n"),
-    )
-    await writeFile(
-      path.join(normalSkillDir, "SKILL.md"),
-      [
-        "---",
-        "name: normal-import-skill",
-        "title: Normal Import Skill",
-        "description: Normal skill import case.",
-        "category: automation",
-        "---",
-        "",
-        "# Normal Import Skill",
-        "",
-        "Use this skill to verify the import flow and attachment transfer.",
-      ].join("\n"),
-    )
-    await writeFile(path.join(normalSkillDir, "assets", "template.txt"), "attachment")
-    await writeFile(
-      path.join(unknownSkillDir, "SKILL.md"),
-      [
-        "---",
-        "name: unknown-category-skill",
-        "category: category-that-does-not-exist",
-        "---",
-        "",
-        "# Unknown Category Skill",
-      ].join("\n"),
-    )
-    await writeFile(
-      path.join(partialSkillDir, "SKILL.md"),
-      [
-        "---",
-        "name: partial-frontmatter-skill",
-        "tags:",
-        "  - manual-test",
-        "---",
-        "",
-        "# Partial Frontmatter Skill",
-      ].join("\n"),
-    )
-
-    const rules = await scanCodexRules(rulesPath)
-    const unknownRule = rules.find((rule) => rule.name === "unknown-category-rule")
-    const partialRule = rules.find((rule) => rule.name === "partial-frontmatter-rule")
-
-    expect(buildRuleQuickPublishPayload({
-      itemType: "rule",
-      itemPath: rulesPath,
-      itemName: unknownRule?.name ?? "",
-      content: unknownRule?.content ?? "",
-      metadata: unknownRule?.metadata ?? {},
-    }).notices).toEqual([
-      { id: "unknown-category", message: "未识别分类，已留空。" },
-    ])
-    expect(buildRuleQuickPublishPayload({
-      itemType: "rule",
-      itemPath: rulesPath,
-      itemName: partialRule?.name ?? "",
-      content: partialRule?.content ?? "",
-      metadata: partialRule?.metadata ?? {},
-    }).notices).toEqual([
-      { id: "frontmatter-partial", message: "元数据未完全识别，请检查已填内容。" },
-    ])
-
-    const skillScan = await scanSkillDirectories([skillsPath])
-    expect(skillScan.skills.map((skill) => skill.name).sort()).toEqual([
-      "normal-import-skill",
-      "partial-frontmatter-skill",
-      "unknown-category-skill",
-    ])
-
-    const normalSkillDraft = await prepareQuickPublishDraft({
-      itemType: "skill",
-      itemPath: normalSkillDir,
-      itemName: "normal-import-skill",
-      metadata: {},
-    })
-    expect(normalSkillDraft.itemType).toBe("skill")
-    if (normalSkillDraft.itemType !== "skill") return
-    const normalSkillResult = buildSkillQuickPublishPayload(normalSkillDraft)
-    expect(normalSkillResult.notices).toEqual([])
-    expect(normalSkillResult.payload.files.map((file) => file.originalName)).toEqual(["assets/template.txt"])
-
-    const unknownSkillDraft = await prepareQuickPublishDraft({
-      itemType: "skill",
-      itemPath: unknownSkillDir,
-      itemName: "unknown-category-skill",
-      metadata: {},
-    })
-    expect(unknownSkillDraft.itemType).toBe("skill")
-    if (unknownSkillDraft.itemType !== "skill") return
-    expect(buildSkillQuickPublishPayload(unknownSkillDraft).notices).toEqual([
-      { id: "unknown-category", message: "未识别分类，已留空。" },
-    ])
-
-    const partialSkillDraft = await prepareQuickPublishDraft({
-      itemType: "skill",
-      itemPath: partialSkillDir,
-      itemName: "partial-frontmatter-skill",
-      metadata: {},
-    })
-    expect(partialSkillDraft.itemType).toBe("skill")
-    if (partialSkillDraft.itemType !== "skill") return
-    expect(buildSkillQuickPublishPayload(partialSkillDraft).notices).toEqual([
-      { id: "frontmatter-partial", message: "元数据未完全识别，请检查已填内容。" },
-    ])
   })
 
   it("uses skill frontmatter description as the list preview", async () => {
@@ -843,100 +485,6 @@ describe("editor scan quick publish", () => {
 
     expect(result.skills).toHaveLength(EDITOR_SCAN_SKILL_PREVIEW_LIMITS.maxSkillsPerRoot)
     expect(result.skillScanError).toContain("Skill 数量超过扫描上限")
-  })
-
-  it("uses ruleContent when preparing a rule draft", async () => {
-    const root = await createTempDir()
-    const filePath = path.join(root, "AGENTS.md")
-    await writeFile(filePath, "# Whole File\n\nThis should not be published.")
-
-    const draft = await prepareQuickPublishDraft({
-      itemType: "rule",
-      itemPath: filePath,
-      itemName: "release-rule",
-      ruleContent: "# Release Rule\n\nPublish this block.",
-      metadata: { name: "release-rule" },
-    })
-
-    expect(draft).toEqual({
-      itemType: "rule",
-      itemPath: filePath,
-      itemName: "release-rule",
-      content: "# Release Rule\n\nPublish this block.",
-      metadata: { name: "release-rule" },
-    })
-  })
-
-  it("rejects oversized skill attachments before reading them into the draft", async () => {
-    const root = await createTempDir()
-    const skillDir = path.join(root, "release-helper")
-    await mkdir(skillDir, { recursive: true })
-    await writeFile(path.join(skillDir, "SKILL.md"), "# Release Helper\n")
-    await writeFile(path.join(skillDir, "large.bin"), new Uint8Array((10 * 1024 * 1024) + 1))
-
-    await expect(prepareQuickPublishDraft({
-      itemType: "skill",
-      itemPath: skillDir,
-      itemName: "release-helper",
-      metadata: {},
-    })).rejects.toThrow("超过 10MB")
-  })
-
-  it("allows skill attachment names without filename-based blocking", async () => {
-    const root = await createTempDir()
-    const skillDir = path.join(root, "release-helper")
-    await mkdir(skillDir, { recursive: true })
-    await writeFile(path.join(skillDir, "SKILL.md"), "# Release Helper\n")
-    await writeFile(path.join(skillDir, "id_rsa"), "private key")
-
-    const draft = await prepareQuickPublishDraft({
-      itemType: "skill",
-      itemPath: skillDir,
-      itemName: "release-helper",
-      metadata: {},
-    })
-
-    expect(draft.itemType).toBe("skill")
-    if (draft.itemType !== "skill") return
-    expect(draft.files.map((file) => file.originalName)).toEqual(["id_rsa"])
-  })
-
-  it("skips symlinked files when preparing a skill draft", async () => {
-    const root = await createTempDir()
-    const skillDir = path.join(root, "release-helper")
-    const outsideFilePath = path.join(root, "secret.txt")
-    await mkdir(skillDir, { recursive: true })
-    await writeFile(path.join(skillDir, "SKILL.md"), "# Release Helper\n")
-    await writeFile(path.join(skillDir, "notes.txt"), "notes")
-    await writeFile(outsideFilePath, "secret")
-    await symlink(outsideFilePath, path.join(skillDir, "linked-secret.txt"))
-
-    const draft = await prepareQuickPublishDraft({
-      itemType: "skill",
-      itemPath: skillDir,
-      itemName: "release-helper",
-      metadata: {},
-    })
-
-    expect(draft.itemType).toBe("skill")
-    if (draft.itemType !== "skill") return
-    expect(draft.files.map((file) => file.originalName)).toEqual(["notes.txt"])
-  })
-
-  it("rejects symlinked skill main files when preparing a skill draft", async () => {
-    const root = await createTempDir()
-    const skillDir = path.join(root, "release-helper")
-    const outsideFilePath = path.join(root, "secret.md")
-    await mkdir(skillDir, { recursive: true })
-    await writeFile(outsideFilePath, "# Secret\n")
-    await symlink(outsideFilePath, path.join(skillDir, "SKILL.md"))
-
-    await expect(prepareQuickPublishDraft({
-      itemType: "skill",
-      itemPath: skillDir,
-      itemName: "release-helper",
-      metadata: {},
-    })).rejects.toThrow("Skill 主文件不能是符号链接")
   })
 
   it("keeps the exact content for each Codex rule segment", async () => {

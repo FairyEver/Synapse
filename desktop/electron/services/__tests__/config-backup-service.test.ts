@@ -13,10 +13,6 @@ const mocks = vi.hoisted(() => ({
     load: vi.fn(),
     replace: vi.fn(),
   },
-  identity: {
-    exportIdentity: vi.fn(),
-    importIdentity: vi.fn(),
-  },
   logger: {
     error: vi.fn(),
     info: vi.fn(),
@@ -42,29 +38,18 @@ vi.mock("../log-store", () => ({
   createMainLogger: () => mocks.logger,
 }))
 
-vi.mock("../user-identity-service", () => ({
-  normalizeUserId: (value: string) => (/^[0-9a-f]{32}$/i.test(value) ? value.toLowerCase() : null),
-  userIdentityService: mocks.identity,
-}))
-
 import { configStore } from "../config-store"
 import {
   configBackupService,
   createConfigBackupPayload,
   setConfigBackupDataRepository,
 } from "../config-backup-service"
-import { userIdentityService } from "../user-identity-service"
 
 describe("ConfigBackupService quick inputs", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     vi.mocked(configStore.load).mockResolvedValue(createDefaultConfig())
     vi.mocked(configStore.replace).mockResolvedValue(createDefaultConfig())
-    vi.mocked(userIdentityService.exportIdentity).mockResolvedValue(createIdentity())
-    vi.mocked(userIdentityService.importIdentity).mockResolvedValue({
-      status: "ready",
-      identity: createIdentity(),
-    })
     setConfigBackupDataRepository(null)
   })
 
@@ -206,7 +191,7 @@ describe("ConfigBackupService quick inputs", () => {
     }
   })
 
-  it("migrates legacy repository variables and preserves custom directories global lists sort order and agent defaults when importing a backup", async () => {
+  it("silently ignores retired repository, identity, favorites, recentlyViewed, and sortOrder fields while preserving agent defaults when importing an older backup", async () => {
     const filePath = await writeBackupFile({
       favorites: { rule: ["rule-1"], skill: ["skill-1"], prompt: ["prompt-1"] },
       recentlyViewed: { rule: ["rule-2"], skill: ["skill-2"], prompt: ["prompt-2"] },
@@ -238,17 +223,7 @@ describe("ConfigBackupService quick inputs", () => {
       await configBackupService.readImport(filePath)
 
       expect(configStore.replace).toHaveBeenCalledWith(expect.objectContaining({
-        activeRepoUuid: "repo-1",
-        repositories: [expect.objectContaining({
-          uuid: "repo-1",
-          rulesDir: "custom-rules",
-          skillsDir: "custom-skills",
-        })],
         global: expect.objectContaining({
-          variables: [{ name: "API_HOST", value: "https://example.test", description: "API" }],
-          favorites: { rule: ["rule-1"], skill: ["skill-1"], prompt: ["prompt-1"] },
-          recentlyViewed: { rule: ["rule-2"], skill: ["skill-2"], prompt: ["prompt-2"] },
-          contentSortOrder: "name-asc",
           defaultQuickInputsSeededVersion: "0.2.238",
         }),
         agent: {
@@ -258,8 +233,12 @@ describe("ConfigBackupService quick inputs", () => {
           allowedWriteDirectories: [],
         },
       }))
-      const importedConfig = vi.mocked(configStore.replace).mock.calls[0]?.[0] as SynapseConfig | undefined
-      expect(importedConfig?.repositories[0]).not.toHaveProperty("variables")
+      const importedConfig = vi.mocked(configStore.replace).mock.calls[0]?.[0] as Record<string, unknown> | undefined
+      expect(importedConfig).not.toHaveProperty("repositories")
+      expect(importedConfig).not.toHaveProperty("activeRepoUuid")
+      expect((importedConfig?.global as Record<string, unknown> | undefined)).not.toHaveProperty("favorites")
+      expect((importedConfig?.global as Record<string, unknown> | undefined)).not.toHaveProperty("recentlyViewed")
+      expect((importedConfig?.global as Record<string, unknown> | undefined)).not.toHaveProperty("contentSortOrder")
     } finally {
       await rm(path.dirname(filePath), { recursive: true, force: true })
     }
@@ -389,7 +368,7 @@ describe("ConfigBackupService quick inputs", () => {
     }
   })
 
-  it("rejects oversized imports before replacing config or identity", async () => {
+  it("rejects oversized imports before replacing config", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "synapse-config-backup-large-"))
     const filePath = path.join(dir, "backup.json")
     await writeFile(filePath, "{", "utf8")
@@ -399,7 +378,6 @@ describe("ConfigBackupService quick inputs", () => {
       await expect(configBackupService.readImport(filePath)).rejects.toThrow("备份文件超过")
 
       expect(configStore.replace).not.toHaveBeenCalled()
-      expect(userIdentityService.importIdentity).not.toHaveBeenCalled()
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -577,19 +555,9 @@ describe("ConfigBackupService quick inputs", () => {
     }
   })
 
-  it("preserves user variable definitions without exporting secret values", async () => {
-    const repository = {
-      uuid: "repo-1",
-      name: "Repo",
-      localPath: "/repo",
-      contentDirs: { rule: "rules", skill: "skills", prompt: "prompts" },
-      rulesDir: "custom-rules",
-      skillsDir: "custom-skills",
-    }
+  it("preserves user variable definitions without exporting secret values or retired repository/identity fields", async () => {
     const config: SynapseConfig = {
       ...createDefaultConfig(),
-      activeRepoUuid: "repo-1",
-      repositories: [repository],
       global: {
         ...createDefaultConfig().global,
         variables: [{ name: "API_HOST", value: "sk-secret-host", description: "API" }],
@@ -599,7 +567,9 @@ describe("ConfigBackupService quick inputs", () => {
 
     const backup = await createConfigBackupPayload(new Date("2026-05-25T00:00:00.000Z"))
 
-    expect(backup.config.repositories).toEqual([repository])
+    expect(backup).not.toHaveProperty("identity")
+    expect(backup.config).not.toHaveProperty("repositories")
+    expect(backup.config).not.toHaveProperty("activeRepoUuid")
     expect(backup.config.global.variables).toEqual([
       { name: "API_HOST", value: "", description: "API" },
     ])
@@ -626,22 +596,40 @@ describe("ConfigBackupService quick inputs", () => {
   })
 
   it("redacts selected backup paths in rollback logs", async () => {
-    const filePath = await writeBackupFile({})
-    vi.mocked(userIdentityService.importIdentity).mockRejectedValueOnce(new Error("identity failed"))
+    setConfigBackupDataRepository({
+      exportAll: vi.fn(async () => ({ format: "synapse-backup-v1" as const, exportedAt: new Date().toISOString(), namespaces: [] })),
+      importAll: vi.fn().mockRejectedValueOnce(new Error("data repo failed")),
+    })
+    const filePath = await writeBackupFile({}, {
+      dataRepository: {
+        format: "synapse-backup-v1" as const,
+        exportedAt: "2026-06-25T00:00:00.000Z",
+        namespaces: [],
+      },
+    })
 
     try {
-      await expect(configBackupService.readImport(filePath)).rejects.toThrow("identity failed")
+      await expect(configBackupService.readImport(filePath)).rejects.toThrow("data repo failed")
 
-      expect(mocks.logger.warn).toHaveBeenCalledWith("Identity import failed, rolling back config.", { filePath: "[path]" })
+      expect(mocks.logger.warn).toHaveBeenCalledWith("Data repository import failed, rolling back config.", { filePath: "[path]" })
       expect(JSON.stringify(mocks.logger.warn.mock.calls)).not.toContain(path.dirname(filePath))
     } finally {
       await rm(path.dirname(filePath), { recursive: true, force: true })
     }
   })
 
-  it("surfaces and logs rollback failures after identity import fails", async () => {
-    const filePath = await writeBackupFile({})
-    vi.mocked(userIdentityService.importIdentity).mockRejectedValueOnce(new Error("identity failed"))
+  it("surfaces and logs rollback failures after data repository import fails", async () => {
+    setConfigBackupDataRepository({
+      exportAll: vi.fn(async () => ({ format: "synapse-backup-v1" as const, exportedAt: new Date().toISOString(), namespaces: [] })),
+      importAll: vi.fn().mockRejectedValueOnce(new Error("data repo failed")),
+    })
+    const filePath = await writeBackupFile({}, {
+      dataRepository: {
+        format: "synapse-backup-v1" as const,
+        exportedAt: "2026-06-25T00:00:00.000Z",
+        namespaces: [],
+      },
+    })
     vi.mocked(configStore.replace)
       .mockResolvedValueOnce(createDefaultConfig())
       .mockRejectedValueOnce(new Error("rollback failed"))
@@ -649,10 +637,10 @@ describe("ConfigBackupService quick inputs", () => {
     try {
       await expect(configBackupService.readImport(filePath)).rejects.toThrow("旧配置恢复也失败")
 
-      expect(mocks.logger.warn).toHaveBeenCalledWith("Identity import failed, rolling back config.", { filePath: "[path]" })
+      expect(mocks.logger.warn).toHaveBeenCalledWith("Data repository import failed, rolling back config.", { filePath: "[path]" })
       expect(mocks.logger.error).toHaveBeenCalledWith("Config backup import rollback failed.", expect.objectContaining({
         filePath: "[path]",
-        identityErrorName: "Error",
+        dataRepositoryErrorName: "Error",
         rollbackErrorName: "Error",
       }))
       expect(JSON.stringify(mocks.logger.error.mock.calls)).not.toContain(path.dirname(filePath))

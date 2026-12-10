@@ -8,6 +8,19 @@ import type { AuditSink, PermissionGuard } from "../../../runtime/security"
 import { shellIpcModule } from "../ipc"
 
 const electronMock = vi.hoisted(() => ({
+  app: {
+    getPath: vi.fn(() => "/tmp/synapse-shell-test"),
+    getName: vi.fn(() => "synapse-test"),
+    getVersion: vi.fn(() => "0.0.0-test"),
+    isPackaged: false,
+  },
+  BrowserWindow: {
+    fromWebContents: vi.fn(() => null),
+    getFocusedWindow: vi.fn(() => null),
+  },
+  dialog: {
+    showOpenDialog: vi.fn(),
+  },
   shell: {
     openExternal: vi.fn(),
     openPath: vi.fn(),
@@ -15,9 +28,7 @@ const electronMock = vi.hoisted(() => ({
   },
 }))
 
-vi.mock("electron", () => ({
-  shell: electronMock.shell,
-}))
+vi.mock("electron", () => electronMock)
 
 describe("shellIpcModule", () => {
   beforeEach(() => {
@@ -149,6 +160,17 @@ describe("shellIpcModule", () => {
       outcome: "allowed",
       metadata: { source: "shell.showItemInFolder" },
     }))
+  })
+
+  it("opens the native directory picker through shell.chooseDirectory", async () => {
+    const { harness } = createHarness()
+    electronMock.dialog.showOpenDialog.mockResolvedValueOnce({
+      canceled: false,
+      filePaths: ["/Users/test/workspace"],
+    })
+
+    await expect(harness.invoke("synapse:app:shell:directory:choose", undefined))
+      .resolves.toBe("/Users/test/workspace")
   })
 })
 

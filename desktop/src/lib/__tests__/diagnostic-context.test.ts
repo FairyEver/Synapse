@@ -12,7 +12,6 @@ describe("diagnostic context", () => {
     resetDiagnosticContextForTests()
 
     updateDiagnosticContext({
-      activeRepositoryUuid: "repo-1",
       activeAppId: "agent",
       windowType: "main",
     })
@@ -24,7 +23,6 @@ describe("diagnostic context", () => {
 
     expect(getDiagnosticSnapshot()).toMatchObject({
       context: {
-        activeRepositoryUuid: "repo-1",
         activeAppId: "agent",
         windowType: "main",
       },

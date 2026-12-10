@@ -100,10 +100,8 @@ function createSynapseBridgeMocks() {
     message: "",
   }
   return {
-    settings: {
-      repository: {
-        chooseDirectory: vi.fn<() => Promise<string | null>>().mockResolvedValue("/Users/example/new-kb"),
-      },
+    shell: {
+      chooseDirectory: vi.fn<() => Promise<string | null>>().mockResolvedValue("/Users/example/new-kb"),
     },
     knowledgeBase: {
       createManaged: vi.fn<(payload: SynapseKnowledgeBaseCreateManagedPayload) => Promise<SynapseKnowledgeBaseCreateManagedResult>>().mockResolvedValue({

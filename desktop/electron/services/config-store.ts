@@ -68,11 +68,10 @@ async function migrateConfigIfNeeded(
     return { legacyExisted: false, migrated: false }
   }
 
-  // Check if config already exists in DataRepository with actual user data
+  // Check if config already exists in DataRepository
   const existing = await namespace.getSingleton()
-  const hasActualUserData = existing !== null && existing.repositories.length > 0
-  if (hasActualUserData) {
-    // Config already migrated (has repositories), just rename the legacy file
+  if (existing !== null) {
+    // Config already migrated, just rename the legacy file
     try {
       await rename(legacyConfigPath, `${legacyConfigPath}.migrated`)
       logger.info("Legacy config file already migrated, renamed to .migrated")
@@ -190,8 +189,7 @@ class ConfigStore {
     if (JSON.stringify(normalizedConfig) !== JSON.stringify(config)) {
       await namespace.setSingleton(normalizedConfig)
       logger.info("Config normalized after load.", {
-        activeRepoUuid: normalizedConfig.activeRepoUuid,
-        repositoryCount: normalizedConfig.repositories.length,
+        projectCount: normalizedConfig.global.projects.length,
       })
     }
 
@@ -211,8 +209,7 @@ class ConfigStore {
     this.cachedConfig = nextConfig
 
     logger.info("Config persisted after update.", {
-      activeRepoUuid: nextConfig.activeRepoUuid,
-      repositoryCount: nextConfig.repositories.length,
+      projectCount: nextConfig.global.projects.length,
     })
 
     return structuredClone(nextConfig)
@@ -232,8 +229,7 @@ class ConfigStore {
     this.cachedConfig = nextConfig
 
     logger.info("Config replaced from backup.", {
-      activeRepoUuid: nextConfig.activeRepoUuid,
-      repositoryCount: nextConfig.repositories.length,
+      projectCount: nextConfig.global.projects.length,
     })
 
     return structuredClone(nextConfig)
@@ -298,8 +294,7 @@ class ConfigStore {
     this.cachedConfig = normalizedConfig
 
     logger.info("Config imported from backup.", {
-      activeRepoUuid: normalizedConfig.activeRepoUuid,
-      repositoryCount: normalizedConfig.repositories.length,
+      projectCount: normalizedConfig.global.projects.length,
     })
 
     return structuredClone(normalizedConfig)

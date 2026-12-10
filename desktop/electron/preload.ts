@@ -32,15 +32,7 @@ import type {
   CustomWebAppNavigationAction,
   CustomWebAppViewState,
 } from "@synapse/shared/custom-apps-contracts" with { "resolution-mode": "import" }
-import type { SynapseContentChangedEvent } from "../src/types/content"
 import type { DatabaseChangeEvent } from "../src/types/database"
-import type { InstallStatusChangedEvent } from "../src/types/install-status"
-import type {
-  SynapsePendingPushUpdatedEvent,
-  SynapseRepositoryProgressEvent,
-  SynapseRepositorySyncSnapshotUpdatedEvent,
-  SynapseRepositoryUpdatedEvent,
-} from "../src/types/repository"
 import type { SynapseAppUpdateOpenRequest, SynapseAppUpdateState } from "../src/types/update"
 import type { AutomationChangedEvent } from "../src/types/automation"
 import type { WorkflowEvent } from "../src/types/workflow"
@@ -86,7 +78,6 @@ const EVENT_CHANNELS = {
     pong: "synapse:app:diagnostics:operation:pong",
   },
   apps: {
-    contentOpenRequest: "synapse:app:apps:operation:content_open_request",
     gitOpenRequest: "synapse:app:apps:operation:git_open_request",
     terminalOpenRequest: "synapse:app:apps:operation:terminal_open_request",
     mailInternalOpenRequest: "synapse:app:apps:operation:mail_internal_open_request",
@@ -434,10 +425,6 @@ const synapseBridge: SynapseBridge = {
     getPendingMainNavigation: invoke(IPC_CHANNELS.apps.getPendingMainNavigation),
     acknowledgeMainNavigation: invoke(IPC_CHANNELS.apps.acknowledgeMainNavigation),
     onMainNavigationRequested: createRawPayloadSubscription(subscribe, IPC_CHANNELS.apps.mainNavigationRequested),
-    onContentOpenRequest: createRawPayloadSubscription(
-      subscribe,
-      EVENT_CHANNELS.apps.contentOpenRequest,
-    ),
     onGitOpenRequest: createRawPayloadSubscription(
       subscribe,
       EVENT_CHANNELS.apps.gitOpenRequest,
@@ -1018,45 +1005,14 @@ const synapseBridge: SynapseBridge = {
       "live.stateChanged",
     ),
   },
-  resourceRepository: {
-    item: {
-      list: invoke(IPC_CHANNELS.content.list),
-      create: invoke(IPC_CHANNELS.content.create),
-      update: invoke(IPC_CHANNELS.content.update),
-      restore: invoke(IPC_CHANNELS.content.restore),
-      purge: invoke(IPC_CHANNELS.content.purge),
-      download: invoke(IPC_CHANNELS.content.download),
-      onChanged: createDomainEventPayloadSubscription<SynapseContentChangedEvent>(
-        subscribe,
-        "content",
-        "content.changed",
-      ),
-    },
-    operation: {
-      getContent: invoke(IPC_CHANNELS.content.getContent),
-      getDetail: invoke(IPC_CHANNELS.content.getDetail),
-      getAttachmentFile: invoke(IPC_CHANNELS.content.getAttachmentFile),
-      deleteContent: invoke(IPC_CHANNELS.content.deleteContent),
-      listDeleted: invoke(IPC_CHANNELS.content.listDeleted),
-      openDetailWindow: invoke(IPC_CHANNELS.content.openDetailWindow),
-      openCreateWindow: invoke(IPC_CHANNELS.content.openCreateWindow),
-      openEditWindow: invoke(IPC_CHANNELS.content.openEditWindow),
-      readEditorInitPayload: invoke(IPC_CHANNELS.content.readEditorInitPayload),
-      getEditorAdapters: invoke(IPC_CHANNELS.content.getEditorAdapters),
-      installToEditor: invoke(IPC_CHANNELS.content.installToEditor),
-      readEditorInstallFormValues: invoke(IPC_CHANNELS.content.readEditorInstallFormValues),
-      getIconPromptTemplate: invoke(IPC_CHANNELS.content.getIconPromptTemplate),
-      readIconImage: invoke(IPC_CHANNELS.content.readIconImage),
-      resolveEditorInstallTarget: invoke(IPC_CHANNELS.content.resolveEditorInstallTarget),
-    },
-  },
   installers: {
     inspectGlobalSkillInstallations: invoke(IPC_CHANNELS.installers.inspectGlobalSkillInstallations),
     inspectSkillEnvSource: invoke(IPC_CHANNELS.installers.inspectSkillEnvSource),
     installSourceToEditor: invoke(IPC_CHANNELS.installers.installSourceToEditor),
     installSourceToEditorTargets: invoke(IPC_CHANNELS.installers.installSourceToEditorTargets),
     prepareLocalSkillSource: invoke(IPC_CHANNELS.installers.prepareLocalSkillSource),
-    prepareInlineRuleSource: invoke(IPC_CHANNELS.installers.prepareInlineRuleSource),
+    resolveEditorInstallTarget: invoke(IPC_CHANNELS.installers.resolveEditorInstallTarget),
+    readEditorInstallFormValues: invoke(IPC_CHANNELS.installers.readEditorInstallFormValues),
   },
   synapseSkill: {
     prepareInstallSource: invoke(IPC_CHANNELS["synapse-skill"].prepareInstallSource),
@@ -1072,18 +1028,6 @@ const synapseBridge: SynapseBridge = {
     resetApp: invoke(IPC_CHANNELS.config.resetApp),
     update: invoke(IPC_CHANNELS.config.update),
   },
-  identity: {
-    adoptExistingUserId: (userId, repoId) =>
-      invoke(IPC_CHANNELS.identity.adoptExistingUserId)({ repoId, userId }),
-    generateNewId: invoke(IPC_CHANNELS.identity.generateNewId),
-    getLocalState: invoke(IPC_CHANNELS.identity.getLocalState),
-  },
-  userProfile: {
-    getRepoState: (repoId) => invoke(IPC_CHANNELS["user-profile"].getRepoState)({ repoId }),
-    listRepoProfiles: (repoId) => invoke(IPC_CHANNELS["user-profile"].listRepoProfiles)({ repoId }),
-    updateDisplayName: (repoId, displayName) =>
-      invoke(IPC_CHANNELS["user-profile"].updateDisplayName)({ displayName, repoId }),
-  },
   log: {
     clear: invoke(IPC_CHANNELS.log.clear),
     export: invoke(IPC_CHANNELS.log.export),
@@ -1093,6 +1037,7 @@ const synapseBridge: SynapseBridge = {
     write: (payload) => invoke(IPC_CHANNELS.log.write)(payload),
   },
   editor: {
+    getAdapters: invoke(IPC_CHANNELS.editor.getAdapters),
     getGlobalDirectories: invoke(IPC_CHANNELS.editor.getGlobalDirectories),
     createDirectory: (dirPath: string) => invoke(IPC_CHANNELS.editor.createDirectory)({ dirPath }),
   },
@@ -1103,29 +1048,12 @@ const synapseBridge: SynapseBridge = {
       invoke(IPC_CHANNELS["editor-scan"].readItemContent)({ filePath }),
     listSkillFiles: (dirPath: string) =>
       invoke(IPC_CHANNELS["editor-scan"].listSkillFiles)({ dirPath }),
-    prepareQuickPublishDraft: (request) =>
-      invoke(IPC_CHANNELS["editor-scan"].prepareQuickPublishDraft)(request),
-    finalizeQuickPublish: (request) =>
-      invoke(IPC_CHANNELS["editor-scan"].finalizeQuickPublish)(request),
     trashItem: (request) =>
       invoke(IPC_CHANNELS["editor-scan"].trashItem)(request),
   },
   editorCopy: {
     resolveTarget: invoke(IPC_CHANNELS["editor-copy"].resolveTarget),
     copy: invoke(IPC_CHANNELS["editor-copy"].copy),
-  },
-  editorInstallStatus: {
-    resolveForContent: invoke(IPC_CHANNELS["editor-install-status"].resolveForContent),
-  },
-  installStatus: {
-    getAll: invoke(IPC_CHANNELS["install-status"].getAll),
-    uninstall: (payload: { contentId: string; editorId: string }) =>
-      invoke(IPC_CHANNELS["install-status"].uninstall)(payload),
-    onChanged: createDomainEventPayloadSubscription<InstallStatusChangedEvent>(
-      subscribe,
-      "install-status",
-      "install-status.changed",
-    ),
   },
   knowledgeBase: {
     createManaged: (payload) =>
@@ -1182,6 +1110,7 @@ const synapseBridge: SynapseBridge = {
     filePathForDroppedFile: (file: File) => webUtils.getPathForFile(file) || null,
   },
   shell: {
+    chooseDirectory: invoke(IPC_CHANNELS.shell.chooseDirectory),
     openSkillDirectory: (directoryPath: string) => {
       return invoke(IPC_CHANNELS.shell.openSkillDirectory)({ directoryPath })
     },
@@ -1192,48 +1121,6 @@ const synapseBridge: SynapseBridge = {
       return invoke(IPC_CHANNELS.shell.showItemInFolder)({ fullPath: filePath })
     },
     filePathForDroppedFile: (file: File) => webUtils.getPathForFile(file) || null,
-  },
-  settings: {
-    repository: {
-      checkInitializationPreview: (repositoryUuid) =>
-        invoke(IPC_CHANNELS.repository.checkInitializationPreview)({ repositoryUuid }),
-      createLocalRepository: (payload) =>
-        invoke(IPC_CHANNELS.repository.createLocalRepository)(payload),
-      chooseDirectory: invoke(IPC_CHANNELS.repository.chooseDirectory),
-      flushPendingPushes: (repositoryUuid) =>
-        invoke(IPC_CHANNELS.repository.flushPendingPushes)({ repositoryUuid }),
-      getPendingPushes: (repositoryUuid) =>
-        invoke(IPC_CHANNELS.repository.getPendingPushes)({ repositoryUuid }),
-      getSyncSnapshots: invoke(IPC_CHANNELS.repository.getSyncSnapshots),
-      getStates: invoke(IPC_CHANNELS.repository.getStates),
-      initializeStructure: (repositoryUuid, options) =>
-        invoke(IPC_CHANNELS.repository.initializeStructure)({ options, repositoryUuid }),
-      onPendingPushesUpdated: createDomainEventPayloadSubscription<SynapsePendingPushUpdatedEvent>(
-        subscribe,
-        "repository",
-        "repository.pendingPushesUpdated",
-      ),
-      onSyncSnapshotUpdated: createDomainEventPayloadSubscription<SynapseRepositorySyncSnapshotUpdatedEvent>(
-        subscribe,
-        "repository",
-        "repository.syncSnapshotUpdated",
-      ),
-      runMaintenance: (repositoryUuid) =>
-        invoke(IPC_CHANNELS.repository.runMaintenance)({ repositoryUuid }),
-      sync: (repositoryUuid) => invoke(IPC_CHANNELS.repository.sync)({ repositoryUuid }),
-      onProgress: createDomainEventPayloadSubscription<SynapseRepositoryProgressEvent>(
-        subscribe,
-        "repository",
-        "repository.progress",
-      ),
-      onUpdated: createDomainEventPayloadSubscription<SynapseRepositoryUpdatedEvent>(
-        subscribe,
-        "repository",
-        "repository.updated",
-      ),
-      validateDirectory: (targetPath) =>
-        invoke(IPC_CHANNELS.repository.validateDirectory)({ targetPath }),
-    },
   },
   updater: {
     acknowledgeOpenRequest: (id) =>

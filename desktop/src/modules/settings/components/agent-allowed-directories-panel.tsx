@@ -31,7 +31,7 @@ function AgentAllowedDirectoriesPanel() {
   const addDirectory = useCallback(async () => {
     setIsSelecting(true)
     try {
-      const selectedPath = await requireBridgeDomain("settings").repository.chooseDirectory()
+      const selectedPath = await requireBridgeDomain("shell").chooseDirectory()
       if (!selectedPath) return
       if (directorySet.has(selectedPath)) {
         warning("该路径已在列表中。")

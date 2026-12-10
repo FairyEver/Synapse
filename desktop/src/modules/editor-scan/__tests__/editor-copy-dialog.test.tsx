@@ -5,7 +5,7 @@ import { act, type ButtonHTMLAttributes, type ReactNode } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { EditorCopyDialog } from "../components/editor-copy-dialog"
-import type { EditorWriteTargetSelection } from "@/modules/content/components/editor-write-target-selector"
+import type { EditorWriteTargetSelection } from "@/modules/installers/shared/editor-write-target-selector"
 import type { ScanItemForDetail } from "@/types/editor-scan"
 
 const mocks = vi.hoisted(() => ({
@@ -52,7 +52,7 @@ vi.mock("@/definitions/generated/renderer-registry", () => ({
   installFormDefinitionByEditorId: new Map(),
 }))
 
-vi.mock("@/modules/content/hooks/use-editor-adapters-for-content-type", () => ({
+vi.mock("@/modules/installers/shared/use-editor-adapters-for-content-type", () => ({
   useEditorAdaptersForContentType: () => ({
     error: null,
     filteredAdapters: [{
@@ -68,7 +68,7 @@ vi.mock("@/modules/content/hooks/use-editor-adapters-for-content-type", () => ({
   }),
 }))
 
-vi.mock("@/modules/content/components/editor-write-target-selector", () => ({
+vi.mock("@/modules/installers/shared/editor-write-target-selector", () => ({
   EditorWriteTargetSelector: ({
     onSelectionChange,
   }: {

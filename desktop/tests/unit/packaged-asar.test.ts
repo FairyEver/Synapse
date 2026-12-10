@@ -1096,6 +1096,12 @@ describe("packaged asar verification", () => {
     "dist-electron/app-capabilities/connectors/shared/wecom-mail.js",
     "node_modules/@wecom/cli/package.json",
     "node_modules/@wecom/cli-darwin-arm64/bin/wecom-cli",
+    "dist-electron/app-capabilities/rule-installer/main/index.js",
+    "dist-electron/synapse-capabilities/shared/content-domain.js",
+    "dist-electron/synapse-capabilities/shared/repository-domain.js",
+    "dist-electron/electron/modules/content/ipc.js",
+    "dist-electron/electron/modules/repository/ipc.js",
+    "dist-electron/electron/modules/identity/ipc.js",
   ])("rejects stale retired runtime code at %s", async (retiredPackedPath) => {
     const root = await mkdtemp(path.join(os.tmpdir(), "synapse-packaged-asar-"))
     try {
@@ -1126,6 +1132,28 @@ describe("packaged asar verification", () => {
 
       await expect(execFileAsync(process.execPath, [path.join(process.cwd(), "scripts/checks/verify-packaged-asar.mjs"), root, "--resources-only"])).rejects.toMatchObject({
         stderr: expect.stringContaining("forbidden extra resource (retired Enterprise WeChat Skills): synapse-skill/wecom"),
+      })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it.each([
+    ["content", "retired Resource Repository content Skills"],
+    ["repository", "retired Resource Repository settings Skills"],
+  ])("rejects retired Resource Repository Skill resources under synapse-skill/%s", async (segment, label) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "synapse-packaged-asar-"))
+    try {
+      const resourcesPath = path.join(root, "resources")
+      await mkdir(resourcesPath, { recursive: true })
+      await writeFile(path.join(resourcesPath, "app.asar"), createAsarBuffer())
+      await writeUnpackedFixture(resourcesPath, redactionUnpackedSegments)
+      await writeUnpackedFixture(resourcesPath, currentClaudeBinarySegments())
+      await writeExtraResourceFixtures(resourcesPath)
+      await writeUnpackedFixture(resourcesPath, ["synapse-skill", segment, "index.md"], "# Retired Skill\n")
+
+      await expect(execFileAsync(process.execPath, [path.join(process.cwd(), "scripts/checks/verify-packaged-asar.mjs"), root, "--resources-only"])).rejects.toMatchObject({
+        stderr: expect.stringContaining(`forbidden extra resource (${label}): synapse-skill/${segment}`),
       })
     } finally {
       await rm(root, { recursive: true, force: true })

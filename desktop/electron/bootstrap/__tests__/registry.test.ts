@@ -185,10 +185,6 @@ describe("buildServiceRegistry (T1.8)", () => {
         "knowledge-base.storage-migration-service",
         "knowledge-base.transfer-service",
         "provider",
-        "repo.maintenance",
-        "repo.pending-pushes",
-        "repo.sync-coordinator",
-        "repo.watch",
         "terminal.git-service",
         "ui.tray",
       ].sort(),
@@ -455,13 +451,6 @@ describe("buildServiceRegistry (T1.8)", () => {
       "core.audit-sink",
       "core.data-repository",
     ])
-    expect(byId.get("repo.watch")?.dependsOn).toEqual(["core.config", "core.event-bus"])
-    expect(byId.get("repo.maintenance")?.dependsOn).toEqual(["repo.watch", "repo.pending-pushes"])
-    expect(byId.get("repo.pending-pushes")?.dependsOn).toEqual(["core.database"])
-    expect(byId.get("repo.sync-coordinator")?.dependsOn).toEqual([
-      "core.event-bus",
-      "repo.pending-pushes",
-    ])
     expect(byId.get("ui.tray")?.dependsOn).toEqual(["core.app-icon"])
 
     // Every registered service starts pending.
@@ -486,7 +475,6 @@ describe("buildServiceRegistry (T1.8)", () => {
     expect(idx("core.html-generator-file")).toBeLessThan(idx("core.database"))
     expect(idx("core.drive-sync")).toBeLessThan(idx("core.database"))
     expect(idx("core.config")).toBeLessThan(idx("core.diagnostics"))
-    expect(idx("core.config")).toBeLessThan(idx("repo.watch"))
     expect(idx("core.data-repository")).toBeLessThan(idx("core.project-containers"))
     expect(idx("core.data-repository")).toBeLessThan(idx("core.audit-sink"))
     expect(idx("core.data-repository")).toBeLessThan(idx("core.system-notifier.integration"))
@@ -506,11 +494,6 @@ describe("buildServiceRegistry (T1.8)", () => {
     expect(idx("core.audit-sink")).toBeLessThan(idx("core.automation"))
     expect(idx("core.action-runtime")).toBeLessThan(idx("core.automation"))
     expect(idx("core.event-bus")).toBeLessThan(idx("core.automation"))
-    expect(idx("repo.watch")).toBeLessThan(idx("repo.maintenance"))
-    expect(idx("core.database")).toBeLessThan(idx("repo.pending-pushes"))
-    expect(idx("repo.pending-pushes")).toBeLessThan(idx("repo.maintenance"))
-    expect(idx("core.event-bus")).toBeLessThan(idx("repo.sync-coordinator"))
-    expect(idx("repo.pending-pushes")).toBeLessThan(idx("repo.sync-coordinator"))
     expect(idx("core.database")).toBeLessThan(idx("core.diagnostics"))
     expect(idx("core.app-icon")).toBeLessThan(idx("ui.tray"))
     expect(idx("git.command-runner")).toBeLessThan(idx("git.access-service"))

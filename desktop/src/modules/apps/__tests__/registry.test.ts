@@ -23,7 +23,6 @@ describe("system app registry", () => {
       "automation",
       "launcher",
       "settings",
-      "resource-repository",
       "skill-hub",
       "git",
       "database",
@@ -48,9 +47,7 @@ describe("system app registry", () => {
     expect(getSystemAppManifest("database")).toMatchObject({
       namespace: "database",
     })
-    expect(getSystemAppManifest("resource-repository")).toMatchObject({
-      namespace: "resource_repository",
-    })
+    expect(getSystemAppManifest("resource-repository")).toBeNull()
     expect(getSystemAppManifest("skill-hub")).toMatchObject({
       name: "SkillHub",
       namespace: "skill_hub",
@@ -86,7 +83,7 @@ describe("system app registry", () => {
     expect(launchableAppIds).not.toContain("launcher")
     expect(launchableAppIds).not.toContain("workflow")
     expect(launchableAppIds).toContain("database")
-    expect(launchableAppIds).toContain("resource-repository")
+    expect(launchableAppIds).not.toContain("resource-repository")
     expect(launchableAppIds).toEqual(
       listSystemApps()
         .filter((app) => app.id !== "launcher" && app.visibility !== "workflow-entry-enabled")

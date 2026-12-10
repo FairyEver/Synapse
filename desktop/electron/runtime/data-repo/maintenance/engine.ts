@@ -23,8 +23,23 @@ const TELEMETRY_OUTBOX_TABLE = "ns_telemetry_outbox"
 const TELEMETRY_ENVIRONMENT_TABLE = "ns_telemetry_event_environments"
 const AGENT_EVENTS_TABLE = "ns_agent_events"
 const CONVERSATIONS_TABLE = "ns_conversations"
-// These exact local namespaces belonged to a removed app; no other data is retired.
-const RETIRED_BINDINGS_TABLE = "ns_app_tunnel_bindings"
+// These exact local namespaces belonged to removed apps; no other data is retired.
+const RETIRED_SQLITE_NAMESPACES = [
+  { table: "ns_app_tunnel_bindings", namespace: "app.tunnel.bindings" },
+  { table: "ns_repo_pending_pushes", namespace: "repo.pending-pushes" },
+  { table: "ns_repo_repositories", namespace: "repo.repositories" },
+] as const
+type RetiredSqliteTable = (typeof RETIRED_SQLITE_NAMESPACES)[number]["table"]
+const RETIRED_DATA_FILES = [
+  "app.tunnel.credentials.bin",
+  "app.tunnel.credentials.json",
+  "core.identity.json",
+] as const
+const RETIRED_USERDATA_ENTRIES = [
+  "user-identity.json",
+  "user-identity.json.migrated",
+  "content-index",
+] as const
 
 export async function runDataMaintenance(
   options: RunDataMaintenanceOptions,
@@ -43,29 +58,38 @@ export async function runDataMaintenance(
     const freePagesBefore = pragmaNumber(database, "freelist_count")
     let remaining = options.policy.maxDeletions
 
-    for (const filename of ["app.tunnel.credentials.bin", "app.tunnel.credentials.json"]) {
-      await rm(path.join(path.dirname(options.databasePath), filename), { force: true })
+    const dataDir = path.dirname(options.databasePath)
+    for (const filename of RETIRED_DATA_FILES) {
+      await rm(path.join(dataDir, filename), { force: true })
     }
-    if (tableExists(database, RETIRED_BINDINGS_TABLE)) {
-      remaining = await deleteInBatches({
-        database,
-        tableName: RETIRED_BINDINGS_TABLE,
-        selectSql: `SELECT id FROM ${RETIRED_BINDINGS_TABLE} ORDER BY id LIMIT ?`,
-        selectParams: [],
-        limit: remaining,
-        batchSize: options.policy.batchSize,
-        onBatch: (count) => {
-          deleted.retiredNamespaceRecords += count
-          options.onProgress?.({ phase: "retired-namespaces", deleted: { ...deleted } })
-        },
-        yieldBetweenBatches,
-      })
-      if (!database.prepare(`SELECT 1 FROM ${RETIRED_BINDINGS_TABLE} LIMIT 1`).get()) {
-        database.exec(`DROP TABLE ${RETIRED_BINDINGS_TABLE}`)
+    if (path.basename(dataDir) === "data-v1") {
+      const userDataDir = path.dirname(dataDir)
+      for (const entry of RETIRED_USERDATA_ENTRIES) {
+        await rm(path.join(userDataDir, entry), { force: true, recursive: true })
       }
     }
-    if (!tableExists(database, RETIRED_BINDINGS_TABLE) && tableExists(database, "__synapse_meta")) {
-      database.prepare("DELETE FROM __synapse_meta WHERE namespace = ?").run("app.tunnel.bindings")
+    for (const retired of RETIRED_SQLITE_NAMESPACES) {
+      if (tableExists(database, retired.table)) {
+        remaining = await deleteInBatches({
+          database,
+          tableName: retired.table,
+          selectSql: `SELECT id FROM ${retired.table} ORDER BY id LIMIT ?`,
+          selectParams: [],
+          limit: remaining,
+          batchSize: options.policy.batchSize,
+          onBatch: (count) => {
+            deleted.retiredNamespaceRecords += count
+            options.onProgress?.({ phase: "retired-namespaces", deleted: { ...deleted } })
+          },
+          yieldBetweenBatches,
+        })
+        if (!database.prepare(`SELECT 1 FROM ${retired.table} LIMIT 1`).get()) {
+          database.exec(`DROP TABLE ${retired.table}`)
+        }
+      }
+      if (!tableExists(database, retired.table) && tableExists(database, "__synapse_meta")) {
+        database.prepare("DELETE FROM __synapse_meta WHERE namespace = ?").run(retired.namespace)
+      }
     }
 
     if (remaining > 0 && tableExists(database, OUTBOX_TABLE)) {
@@ -255,7 +279,7 @@ export async function runDataMaintenance(
 
 interface DeleteInBatchesOptions {
   readonly database: DatabaseSync
-  readonly tableName: typeof OUTBOX_TABLE | typeof TELEMETRY_ENVIRONMENT_TABLE | typeof AGENT_EVENTS_TABLE | typeof RETIRED_BINDINGS_TABLE
+  readonly tableName: typeof OUTBOX_TABLE | typeof TELEMETRY_ENVIRONMENT_TABLE | typeof AGENT_EVENTS_TABLE | RetiredSqliteTable
   readonly selectSql: string
   readonly selectParams: readonly (string | number)[]
   readonly limit: number

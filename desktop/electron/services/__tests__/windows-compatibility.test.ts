@@ -6,10 +6,10 @@ describe("inspectWindowsConfiguredPaths", () => {
   it("accepts Windows extended-length drive and UNC prefixes", () => {
     const summary = inspectWindowsConfiguredPaths([
       {
-        kind: "repository",
-        id: "repo-1",
-        name: "Repo",
-        path: "\\\\?\\C:\\very\\long\\repo",
+        kind: "app",
+        id: "app-1",
+        name: "App",
+        path: "\\\\?\\C:\\very\\long\\app",
       },
       {
         kind: "project",

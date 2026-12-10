@@ -258,7 +258,6 @@ class DiagnosticsService {
     const config = await this.loadConfig(checks)
     const knowledgeBaseStorage = await this.collectKnowledgeBaseStorageDiagnostics(config)
     const activeProject = resolveActiveProject(config, payload.projectId)
-    const activeRepository = config.repositories.find((item) => item.uuid === config.activeRepoUuid)
 
     checks.push(this.ok("system.process", "系统", "进程", "系统信息已读取", platformInfo))
     checks.push(this.ok("app.version", "应用", "版本", this.deps.appInfo.getVersion(), {
@@ -307,8 +306,6 @@ class DiagnosticsService {
       },
       knowledgeBaseStorage,
       activeContext: {
-        repositoryUuid: activeRepository?.uuid,
-        repositoryName: activeRepository?.name,
         projectId: activeProject?.id,
         projectName: activeProject?.name,
       },
@@ -569,9 +566,7 @@ class DiagnosticsService {
     try {
       const config = await this.deps.configStore.load()
       checks.push(this.ok("config.load", "日志与配置", "配置", "配置已读取", {
-        repositoryCount: config.repositories.length,
         projectCount: config.global.projects.length,
-        activeRepoUuid: config.activeRepoUuid,
       }))
       return config
     } catch (error) {
@@ -808,15 +803,6 @@ class DiagnosticsService {
       return this.ok("path.temp.write", "路径与权限", "临时目录写入", "通过", { path: tempPath })
     })
 
-    for (const repository of config.repositories) {
-      await this.capture(checks, `repository.path.${repository.uuid}`, "路径与权限", repository.name, async () => {
-        const pathStats = await this.statPath(repository.localPath)
-        return pathStats.isDirectory()
-          ? this.ok(`repository.path.${repository.uuid}`, "路径与权限", repository.name, "目录可访问", { path: repository.localPath })
-          : this.degraded(`repository.path.${repository.uuid}`, "路径与权限", repository.name, "路径不是目录", { path: repository.localPath })
-      })
-    }
-
     for (const project of config.global.projects) {
       await this.capture(checks, `project.path.${project.id}`, "路径与权限", project.name, async () => {
         const pathTarget = this.resolveProjectPathForDiagnostics(project, config)
@@ -1030,12 +1016,6 @@ class DiagnosticsService {
 
     await this.capture(checks, "windows.configured-paths", "Windows 兼容性", "配置路径", async () => {
       const pathSummary = inspectWindowsConfiguredPaths([
-        ...config.repositories.map((repository) => ({
-          kind: "repository" as const,
-          id: repository.uuid,
-          name: repository.name,
-          path: repository.localPath,
-        })),
         ...config.global.projects.map((project) => ({
           kind: "project" as const,
           id: project.id,
@@ -1431,20 +1411,10 @@ class DiagnosticsService {
 
   private async createConfigDiagnosticsPayload(generatedAt: string): Promise<unknown> {
     const config = await this.deps.configStore.load()
-    const favoriteCount = Object.values(config.global.favorites).reduce((sum, values) => sum + values.length, 0)
-    const recentlyViewedCount = Object.values(config.global.recentlyViewed).reduce((sum, values) => sum + values.length, 0)
     const secrets = await this.collectSecretInventorySummary()
     return {
       schemaVersion: 2,
       generatedAt,
-      repositories: {
-        count: config.repositories.length,
-        activeConfigured: Boolean(config.activeRepoUuid),
-        contentDirectoryCount: config.repositories.reduce(
-          (sum, repository) => sum + Object.values(repository.contentDirs).filter(Boolean).length,
-          0,
-        ),
-      },
       projects: {
         count: config.global.projects.length,
         managedKnowledgeBaseCount: config.global.projects.filter(isManagedKnowledgeBaseProject).length,
@@ -1461,9 +1431,6 @@ class DiagnosticsService {
       ui: {
         themeMode: config.global.themeMode,
         quickInputCount: config.global.quickInputs.length,
-        favoriteCount,
-        recentlyViewedCount,
-        contentSortOrder: config.global.contentSortOrder,
       },
     }
   }
@@ -1890,16 +1857,11 @@ function isPathInsideDirectory(targetPath: string, directoryPath: string): boole
 
 function createEmptyConfig(): SynapseConfig {
   return {
-    activeRepoUuid: null,
-    repositories: [],
     global: {
       themeMode: "system",
       projects: [],
       quickInputs: [],
       defaultQuickInputsSeededVersion: null,
-      favorites: { rule: [], skill: [], prompt: [] },
-      recentlyViewed: { rule: [], skill: [], prompt: [] },
-      contentSortOrder: "modified-desc",
       variables: [],
       knowledgeBaseStorage: { mode: "default" },
       dockAppIds: [...DEFAULT_DOCK_APP_IDS],
